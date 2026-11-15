@@ -22,6 +22,7 @@ use n0xis_sources::{ImageName, StartReason, SymbolTable};
 use serde::Serialize;
 
 use crate::annotation_syms::LocalLayer;
+use crate::aot_syms::AotName;
 use crate::static_names::{NameLayer, SizeLayer, StaticNames};
 
 /// `n0xis.why.v1`.
@@ -252,6 +253,13 @@ pub enum NameSource {
     Pdb,
     /// A managed index.
     Managed,
+    /// A NativeAOT image's own method metadata. `behind_stub`: the metadata
+    /// names the unboxing stub at that address, which jumps here, and nothing
+    /// in it names this start itself.
+    NativeAot {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        behind_stub: Option<Va>,
+    },
     /// One of the image's symbol tables.
     Image { table: SymbolTable },
     /// A stub that only jumps through `slot`, named after the import the slot
@@ -480,6 +488,8 @@ pub(crate) fn name_source(layer: NameLayer) -> NameSource {
         NameLayer::Local(LocalLayer::Flirt) => NameSource::Flirt { given_by: Given::Project },
         NameLayer::Pdb => NameSource::Pdb,
         NameLayer::Managed => NameSource::Managed,
+        NameLayer::NativeAot(AotName::Method) => NameSource::NativeAot { behind_stub: None },
+        NameLayer::NativeAot(AotName::BehindStub(stub)) => NameSource::NativeAot { behind_stub: Some(stub) },
         NameLayer::Image(ImageName::Table(table)) => NameSource::Image { table },
         NameLayer::Image(ImageName::Stub { slot }) => NameSource::Stub { slot },
         NameLayer::Signatures => NameSource::Flirt { given_by: Given::Argument },

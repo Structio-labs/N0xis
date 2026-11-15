@@ -28,6 +28,7 @@
 //! *means*.
 
 pub mod annotation_syms;
+pub mod aot_syms;
 pub mod arch;
 pub mod contradictions;
 pub mod discovered;

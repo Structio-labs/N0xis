@@ -128,6 +128,7 @@ impl ProjectRoot {
             ("decomp-cache", self.decomp_cache_dir()),
             (store::DISCOVERED.dir_name(), self.dir.join(store::DISCOVERED.dir_name())),
             (store::KEPT_ANSWERS.dir_name(), self.dir.join(store::KEPT_ANSWERS.dir_name())),
+            (store::AOT_NAMES.dir_name(), self.dir.join(store::AOT_NAMES.dir_name())),
         ]
     }
 

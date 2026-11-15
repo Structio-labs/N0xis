@@ -95,6 +95,12 @@ pub const DISCOVERED: Store = Store::new("discover-cache");
 /// decompile asks of every callee: one entry an image.
 pub const KEPT_ANSWERS: Store = Store::new("answers-cache");
 
+/// The managed method names a NativeAOT image's own metadata gives its code,
+/// read once per image (seconds on a large one) and kept by the digest of its
+/// file, so a later command pays a file read instead of the metadata walk. An
+/// image with no such metadata keeps that answer too.
+pub const AOT_NAMES: Store = Store::new("aot-names");
+
 impl Store {
     pub const fn new(dir: &'static str) -> Self {
         Self { dir }

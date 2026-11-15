@@ -4458,8 +4458,8 @@ fn cmd_discover(a: DiscoverArgs, pretty: bool) -> bool {
         // does not, so it had to ask. Without it a user who has just imported an
         // index sees the C# name in `decomp` and `ir manifest` and a wall of
         // `sub_` in the function list, for the same addresses.
-        let il2cpp = n0xis_frontend::il2cpp_caps::attach_for(&json!({}), &src);
-        let managed = il2cpp.symbols();
+        let managed_names = n0xis_frontend::aot_syms::ManagedNames::for_target(&json!({}), &src);
+        let managed = managed_names.layer();
         return match &src {
             Src::Static(pe) => {
                 let flirt = flirt_db
@@ -4525,8 +4525,8 @@ fn cmd_discover(a: DiscoverArgs, pretty: bool) -> bool {
     // recovered classes never reached the list on any target discovered this way.
     let local = n0xis_frontend::annotation_syms::LocalNames::load(&n0xis_frontend::annotation_syms::scope_of(&src));
     // The managed layer too, for the same reason as the `.pdata` path above.
-    let il2cpp = n0xis_frontend::il2cpp_caps::attach_for(&json!({}), &src);
-    let managed = il2cpp.symbols();
+    let managed_names = n0xis_frontend::aot_syms::ManagedNames::for_target(&json!({}), &src);
+    let managed = managed_names.layer();
     match &src {
         Src::Static(pe) => {
             let flirt = flirt_db

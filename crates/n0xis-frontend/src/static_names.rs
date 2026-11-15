@@ -19,6 +19,7 @@ use n0xis_contracts::{Symbol, Va};
 use n0xis_sources::{ImageName, ImageSource, StartReason, SymbolProvider};
 
 use crate::annotation_syms::{LocalLayer, LocalNames};
+use crate::aot_syms::{AotName, AotNames};
 use crate::pdb_syms::PdbSymbols;
 
 /// One source of names, in the composition.
@@ -27,8 +28,34 @@ enum Layer<'a> {
     Local(&'a LocalNames),
     Pdb(&'a PdbSymbols),
     Managed(&'a dyn SymbolProvider),
+    NativeAot(&'a AotNames),
     Image(&'a ImageSource),
     Signatures(&'a dyn SymbolProvider),
+}
+
+/// The managed layer a target has: an imported IL2CPP index, or the names a
+/// NativeAOT image's own metadata gives (see [`crate::aot_syms::ManagedNames`],
+/// which chooses).
+#[derive(Clone, Copy)]
+pub enum Managed<'a> {
+    Index(&'a dyn SymbolProvider),
+    NativeAot(&'a AotNames),
+}
+
+impl<'a> Managed<'a> {
+    pub fn provider(self) -> &'a dyn SymbolProvider {
+        match self {
+            Managed::Index(i) => i,
+            Managed::NativeAot(a) => a,
+        }
+    }
+
+    fn layer(self) -> Layer<'a> {
+        match self {
+            Managed::Index(i) => Layer::Managed(i),
+            Managed::NativeAot(a) => Layer::NativeAot(a),
+        }
+    }
 }
 
 /// Which layer of the composition gave a name.
@@ -41,6 +68,8 @@ pub enum NameLayer {
     Pdb,
     /// A managed index (IL2CPP).
     Managed,
+    /// A NativeAOT image's own method metadata, and how.
+    NativeAot(AotName),
     /// The image's own tables, or the import a stub is named after.
     Image(ImageName),
     /// A signature database named on the command (`--flirt`).
@@ -72,6 +101,7 @@ impl<'a> Layer<'a> {
             Layer::Local(l) => l,
             Layer::Pdb(p) => p,
             Layer::Managed(m) | Layer::Signatures(m) => m,
+            Layer::NativeAot(a) => a,
             Layer::Image(i) => i,
         }
     }
@@ -85,6 +115,10 @@ impl<'a> Layer<'a> {
             }
             Layer::Pdb(p) => p.symbol_at(va).map(|s| (s, NameLayer::Pdb)),
             Layer::Managed(m) => m.symbol_at(va).map(|s| (s, NameLayer::Managed)),
+            Layer::NativeAot(a) => {
+                let (_, how) = a.name_at(va)?;
+                a.symbol_at(va).map(|s| (s, NameLayer::NativeAot(how)))
+            }
             Layer::Image(i) => i.named_at(va).map(|(s, by)| (s, NameLayer::Image(by))),
             Layer::Signatures(s) => s.symbol_at(va).map(|sym| (sym, NameLayer::Signatures)),
         }
@@ -97,6 +131,8 @@ impl<'a> Layer<'a> {
             Layer::Local(l) => l.symbol_size(va).map(|n| (n, SizeLayer::Local)),
             Layer::Pdb(p) => p.symbol_size(va).map(|n| (n, SizeLayer::Pdb)),
             Layer::Managed(m) => m.symbol_size(va).map(|n| (n, SizeLayer::Managed)),
+            // The metadata states where a method starts, never its length.
+            Layer::NativeAot(_) => None,
             Layer::Signatures(s) => s.symbol_size(va).map(|n| (n, SizeLayer::Signatures)),
         }
     }
@@ -140,19 +176,20 @@ pub struct StaticNames<'a> {
 
 impl<'a> StaticNames<'a> {
     /// In this order: the project's own names (the user's renames, the classes
-    /// `analyze` recovered), the image's PDB, a managed index, the image's own
+    /// `analyze` recovered), the image's PDB, the managed names (an IL2CPP
+    /// index, or a NativeAOT image's own metadata), the image's own
     /// symbol tables, then signature matches, which only fill what nothing else
     /// names.
     pub fn new(
         local: &'a LocalNames,
         pdb: Option<&'a PdbSymbols>,
-        managed: Option<&'a dyn SymbolProvider>,
+        managed: Option<Managed<'a>>,
         image: &'a ImageSource,
         signatures: Option<&'a dyn SymbolProvider>,
     ) -> Self {
         let mut layers: Vec<Layer<'a>> = vec![Layer::Local(local)];
         layers.extend(pdb.map(Layer::Pdb));
-        layers.extend(managed.map(Layer::Managed));
+        layers.extend(managed.map(Managed::layer));
         layers.push(Layer::Image(image));
         layers.extend(signatures.map(Layer::Signatures));
         StaticNames { layers }
@@ -162,9 +199,9 @@ impl<'a> StaticNames<'a> {
     /// snapshot, a remote one: the project's own, then a managed index. The
     /// same rules as with an image, so a name and the layer that gave it are
     /// read one way for every source.
-    pub fn without_image(local: &'a LocalNames, managed: Option<&'a dyn SymbolProvider>) -> Self {
+    pub fn without_image(local: &'a LocalNames, managed: Option<Managed<'a>>) -> Self {
         let mut layers: Vec<Layer<'a>> = vec![Layer::Local(local)];
-        layers.extend(managed.map(Layer::Managed));
+        layers.extend(managed.map(Managed::layer));
         StaticNames { layers }
     }
 
@@ -224,7 +261,10 @@ impl<'a> StaticNames<'a> {
                 Layer::Local(l) => out.extend(l.function_addresses().into_iter().map(|va| va.0)),
                 Layer::Pdb(p) => out.extend(p.functions().into_iter().map(|(start, _)| start.0)),
                 Layer::Image(i) => out.extend(i.declared_function_starts().into_iter().map(|va| va.0)),
-                Layer::Managed(_) | Layer::Signatures(_) => {}
+                // The metadata's starts are not added: the layer was brought
+                // in to name functions, and letting it add starts would
+                // change what the function list holds, a separate question.
+                Layer::Managed(_) | Layer::NativeAot(_) | Layer::Signatures(_) => {}
             }
         }
         out

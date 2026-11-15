@@ -1000,8 +1000,8 @@ fn with_cfg_ctx(
     // it means names at all, since `LiveProcess` provides none — which is the
     // long-standing "no symbols on --pid" blind spot, closed here for IL2CPP
     // targets. Every downstream pass gains this without a line of its own.
-    let attach = crate::il2cpp_caps::attach_for(args, &resolved.src);
-    let managed = attach.symbols();
+    let attach = crate::aot_syms::ManagedNames::for_target(args, &resolved.src);
+    let managed = attach.layer();
 
     // RTTI (ROADMAP Phase 10 item 7): pre-scan `.rdata` for MSVC vtables once so
     // any function-scoped pass can name a vtable constant `&Class::vtable`. Only
@@ -1079,7 +1079,7 @@ fn with_cfg_ctx(
         }
         Src::Live(l) => {
             let full;
-            let sym: &dyn n0xis_sources::SymbolProvider = match managed {
+            let sym: &dyn n0xis_sources::SymbolProvider = match managed.map(crate::static_names::Managed::provider) {
                 Some(m) => { full = n0xis_sources::ChainedSymbols::new(&local, m); &full }
                 None => &local,
             };
@@ -1216,8 +1216,8 @@ fn with_src_ctx_names(
     // names were sitting in the project all along. A call graph is exactly
     // where managed names pay off most, since it is read as a whole rather than
     // one address at a time.
-    let attach = crate::il2cpp_caps::attach_for(args, &src);
-    let managed = attach.symbols();
+    let attach = crate::aot_syms::ManagedNames::for_target(args, &src);
+    let managed = attach.layer();
 
     // Project-local names as the primary provider, so `xref to/from` and call-graph
     // traces render user renames and recovered RTTI class names too — the

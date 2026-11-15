@@ -149,6 +149,12 @@ impl LocalNames {
         LocalNames { user, rtti, flirt, fingerprint }
     }
 
+    /// A provider with no names, for a test that must not read a project.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        LocalNames { user: Arc::default(), rtti: Arc::default(), flirt: Arc::default(), fingerprint: String::new() }
+    }
+
     /// No local names at all.
     pub fn is_empty(&self) -> bool {
         self.user.is_empty() && self.rtti.is_empty() && self.flirt.is_empty()
