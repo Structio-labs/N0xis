@@ -418,24 +418,11 @@ impl Pass for DecompPass {
             .map(str::to_string)
             .chain(crate::ir::abi_return_register(ctx))
             .collect();
-        let from_caller = entry_values_read_unlisted(if matches!(input.style, DecompStyle::Ssa) { &opt.blocks } else { &ssa.blocks }, &names, &could_be_param);
-        let marked = from_caller.len();
-        let names = names.with_from_caller(from_caller);
-
-        let (pseudo, has_loop, fallback_count, delta, printed, unsaid) = match input.style {
-            // (the arms below produce `pseudo`; block-label stripping is applied
-            // to it after the match, gated on `input.strip_block_labels`)
-            DecompStyle::Goto => {
-                let names = names.without_local_declarations();
-                let lines = render_goto(&cfg, &ssa.blocks, &names);
-                let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
-                (lines, false, 0, Vec::new(), names.printed_vars(), unsaid)
-            }
-            DecompStyle::Structured => {
-                let out = structure(&cfg, &ssa.blocks, &names);
-                let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
-                (out.lines, out.has_loop, out.fallback_count, Vec::new(), names.printed_vars(), unsaid)
-            }
+        // The default style leaves SSA before anything reads what it prints: a read
+        // the leaving turns into the entry value it always was is marked as one.
+        let shown = match input.style {
+            DecompStyle::Goto => Shown::Goto,
+            DecompStyle::Structured => Shown::Structured,
             DecompStyle::Ssa => {
                 // Coalesce SSA-version phi-webs into named variables (Rung 3b/3c),
                 // then destruct the phis coalescing didn't merge by inserting
@@ -443,7 +430,32 @@ impl Pass for DecompPass {
                 // Both run against the exact blocks this style renders — the
                 // raw/structured styles show the un-coalesced SSA on purpose.
                 let var_names = crate::coalesce::coalesce_vars(&opt.blocks, &types.signature);
-                let (dcfg, dblocks) = crate::coalesce::destruct_ssa(&cfg, &opt.blocks, &var_names);
+                let (float_ret, float_ret_second) = crate::ir::float_return_registers(ctx);
+                let results_in: Vec<&str> = float_ret.into_iter().chain(float_ret_second).collect();
+                let arrivals = crate::coalesce::Arrivals { unlisted_entry: &|v| unlisted_entry(v, &names, &could_be_param), results_in: &results_in };
+                let (cfg, blocks) = crate::coalesce::destruct_ssa(&cfg, &opt.blocks, &var_names, &arrivals);
+                Shown::Left { var_names, cfg: Box::new(cfg), blocks }
+            }
+        };
+        let from_caller = entry_values_read_unlisted(if let Shown::Left { blocks, .. } = &shown { blocks } else { &ssa.blocks }, &names, &could_be_param);
+        let marked = from_caller.len();
+        let names = names.with_from_caller(from_caller);
+
+        let (pseudo, has_loop, fallback_count, delta, printed, unsaid) = match shown {
+            // (the arms below produce `pseudo`; block-label stripping is applied
+            // to it after the match, gated on `input.strip_block_labels`)
+            Shown::Goto => {
+                let names = names.without_local_declarations();
+                let lines = render_goto(&cfg, &ssa.blocks, &names);
+                let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
+                (lines, false, 0, Vec::new(), names.printed_vars(), unsaid)
+            }
+            Shown::Structured => {
+                let out = structure(&cfg, &ssa.blocks, &names);
+                let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
+                (out.lines, out.has_loop, out.fallback_count, Vec::new(), names.printed_vars(), unsaid)
+            }
+            Shown::Left { var_names, cfg: dcfg, blocks: dblocks } => {
                 let names = names.with_coalescing(var_names);
                 let out = structure(&dcfg, &dblocks, &names);
                 let delta = if input.explain { opt.delta } else { Vec::new() };
@@ -812,6 +824,23 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
     unsaid + unset.len()
 }
 
+/// What a [`DecompStyle`] prints: the SSA as it stands, or the SSA left — its
+/// versions coalesced into names, and the phis coalescing did not merge turned
+/// into copies.
+enum Shown {
+    Goto,
+    Structured,
+    Left { var_names: HashMap<String, String>, cfg: Box<CfgArtifact>, blocks: Vec<SsaBlock> },
+}
+
+/// Is `v` the entry value of a register a reader would take for a parameter,
+/// which the signature does not list? Its value is what the caller happened to
+/// leave there: a read says so (`/*from caller*/`), and leaving SSA copies
+/// nothing out of it.
+fn unlisted_entry(v: &str, names: &RenderNames, could_be_param: &std::collections::HashSet<String>) -> bool {
+    v.strip_suffix(".0").is_some_and(|r| could_be_param.contains(r)) && !names.is_param(v)
+}
+
 /// The entry values these blocks read that the signature does not list.
 ///
 /// A register's value on arrival is a parameter or it is not; one that is not reads
@@ -823,7 +852,7 @@ fn entry_values_read_unlisted(blocks: &[SsaBlock], names: &RenderNames, could_be
     let mut look = |e: &n0xis_arch::MicroExpr| {
         let mut read = std::collections::BTreeSet::new();
         crate::ssa::collect_expr_vars(e, &mut read);
-        out.extend(read.into_iter().filter(|v| v.strip_suffix(".0").is_some_and(|r| could_be_param.contains(r)) && !names.is_param(v)));
+        out.extend(read.into_iter().filter(|v| unlisted_entry(v, names, could_be_param)));
     };
     for b in blocks {
         for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {

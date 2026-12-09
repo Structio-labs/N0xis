@@ -387,6 +387,193 @@ pub(crate) fn is_synthetic_va(va: Va) -> bool {
     va.get() >= SYNTHETIC_VA_BASE
 }
 
+/// What a version holds when nothing gave it a value: no statement of this
+/// function, and no caller through a parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Nothing {
+    /// What a call left behind ([`n0xis_arch::CALL_CLOBBER`]): the ABI says the
+    /// register holds nothing past the call.
+    Clobbered,
+    /// The entry value of a register the signature does not take: what the
+    /// caller happened to leave there, which a read of it says
+    /// (`/*from caller*/`, see `decomp::entry_values_read_unlisted`).
+    FromCaller(String),
+    /// Paths that disagree: a clobber along some and the caller's leftover
+    /// along others (or two registers' leftovers, met through a copy).
+    Mixed,
+}
+
+impl Nothing {
+    /// The two arms of a phi meet: one reason if they agree, `Mixed` if not.
+    fn meet(a: Option<Nothing>, b: &Nothing) -> Option<Nothing> {
+        Some(match a {
+            None => b.clone(),
+            Some(a) if a == *b => a,
+            Some(_) => Nothing::Mixed,
+        })
+    }
+
+    /// The expression a read of such a version prints, which says the value is
+    /// not known rather than naming a version no line defines.
+    fn said(&self) -> MicroExpr {
+        match self {
+            Nothing::Clobbered => MicroExpr::Unknown(n0xis_arch::CALL_CLOBBER.to_string()),
+            // Every path brings the same entry value: the read is of it.
+            Nothing::FromCaller(entry) => MicroExpr::var(entry),
+            Nothing::Mixed => MicroExpr::Unknown(UNSET_ON_EVERY_PATH.to_string()),
+        }
+    }
+}
+
+/// What a read prints of a value a call clobbered on some paths and the caller
+/// left on the others: neither marker alone is true of it.
+pub(crate) const UNSET_ON_EVERY_PATH: &str = "no value on any path";
+
+/// A phi input that holds a value — the only thing an edge copy is made from,
+/// so a copy out of a version nothing defines cannot be written.
+struct Held(String);
+
+impl Held {
+    fn read(self) -> MicroExpr {
+        MicroExpr::Var(self.0)
+    }
+}
+
+/// The versions of one body that hold no value ([`Nothing`]).
+///
+/// Leaving SSA turns every phi input into a copy along its edge. An input a call
+/// clobbered is defined by a statement the text hides (it is not something the
+/// program computed), and an input that is the entry value of a register the
+/// signature does not take is defined by no line at all; copied, both printed
+/// `rcx.5 = rcx.316;` out of a name the body never assigns. They became common
+/// once switch cases that were roots of their own were reached and merged: the
+/// merge's phis carry exactly these.
+struct Unset {
+    nothing: HashMap<String, Nothing>,
+}
+
+/// What leaving SSA is told of the body's convention, to know a version that
+/// holds no value from one that does.
+pub(crate) struct Arrivals<'a> {
+    /// Is `v` the entry value of a register a reader would take for a
+    /// parameter, which the signature does not list (`decomp::unlisted_entry`)?
+    pub unlisted_entry: &'a dyn Fn(&str) -> bool,
+    /// The registers a callee can leave its result in that a call does not
+    /// define: the floating-point return registers. The lift marks them
+    /// clobbered at every call, and after a call to `cosf` the one is the
+    /// result — a read of it is the call's value, which no marker may replace.
+    pub results_in: &'a [&'a str],
+}
+
+impl Unset {
+    fn of(blocks: &[SsaBlock], arrivals: &Arrivals) -> Self {
+        let clobbered: HashSet<&str> = blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => Some(dst.as_str()),
+                _ => None,
+            })
+            .filter(|v| !arrivals.results_in.contains(&v.split('.').next().unwrap_or(v)))
+            .collect();
+        let leaf = |v: &str| -> Option<Nothing> {
+            if clobbered.contains(v) {
+                Some(Nothing::Clobbered)
+            } else if v.ends_with(".0") && (arrivals.unlisted_entry)(v) {
+                Some(Nothing::FromCaller(v.to_string()))
+            } else {
+                None
+            }
+        };
+        // Where a version takes the value of others: a phi, and a plain copy
+        // (a phi of one arm).
+        let joins: Vec<(&str, Vec<&str>)> = blocks
+            .iter()
+            .flat_map(|b| {
+                let phis = b.phis.iter().filter(|p| !p.dst.is_empty() && !is_flags(&p.dst)).map(|p| (p.dst.as_str(), p.inputs.iter().map(|i| i.value.as_str()).collect()));
+                let copies = b.stmts.iter().filter_map(|s| match &s.stmt {
+                    MicroStmt::Assign { dst, value: MicroExpr::Var(src) } if !is_flags(dst) => Some((dst.as_str(), vec![src.as_str()])),
+                    _ => None,
+                });
+                phis.chain(copies)
+            })
+            .collect();
+        // A join holds nothing when none of its inputs holds anything. Loops make
+        // this a greatest fixed point: every join starts as holding nothing, and
+        // one input with a value (a statement's, a parameter's, a join's that
+        // has one) clears it, until nothing changes.
+        let mut empty: HashSet<&str> = joins.iter().map(|(d, _)| *d).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (dst, inputs) in &joins {
+                if empty.contains(dst) && inputs.iter().any(|i| leaf(i).is_none() && !empty.contains(i)) {
+                    empty.remove(dst);
+                    changed = true;
+                }
+            }
+        }
+        // Then why: the reasons of the inputs, met. A join only a cycle feeds
+        // (no input leads back to a reason) keeps none and is left as it is.
+        let mut why: HashMap<&str, Nothing> = HashMap::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (dst, inputs) in joins.iter().filter(|(d, _)| empty.contains(d)) {
+                let met = inputs.iter().fold(None, |acc, i| match leaf(i).or_else(|| why.get(i).cloned()) {
+                    Some(r) => Nothing::meet(acc, &r),
+                    None => acc,
+                });
+                if let Some(r) = met
+                    && why.get(dst) != Some(&r)
+                {
+                    why.insert(dst, r);
+                    changed = true;
+                }
+            }
+        }
+        let mut nothing: HashMap<String, Nothing> = clobbered.iter().map(|v| (v.to_string(), Nothing::Clobbered)).collect();
+        // An entry version is defined by no line, so it is named here by the
+        // joins that take it, the only place a copy could be made of it.
+        for (_, inputs) in &joins {
+            for i in inputs {
+                if let Some(r @ Nothing::FromCaller(_)) = leaf(i) {
+                    nothing.insert(i.to_string(), r);
+                }
+            }
+        }
+        nothing.extend(why.into_iter().map(|(d, r)| (d.to_string(), r)));
+        Self { nothing }
+    }
+
+    /// `v` as a copy's source, if it holds a value.
+    fn held(&self, v: &str) -> Option<Held> {
+        (!self.nothing.contains_key(v)).then(|| Held(v.to_string()))
+    }
+
+    /// The blocks with every read of a version that holds nothing saying so
+    /// ([`Nothing::said`]), and without the copies out of one, which give
+    /// their destination nothing to hold.
+    fn said_at_reads(&self, blocks: &[SsaBlock]) -> Vec<SsaBlock> {
+        let mut say = |e: MicroExpr| match &e {
+            MicroExpr::Var(v) => self.nothing.get(v).map_or(e, Nothing::said),
+            _ => e,
+        };
+        blocks
+            .iter()
+            .map(|b| {
+                let mut b = b.clone();
+                b.stmts.retain(|s| !matches!(&s.stmt, MicroStmt::Assign { value: MicroExpr::Var(src), .. } if self.held(src).is_none()));
+                for s in &mut b.stmts {
+                    s.stmt = crate::optimize::map_stmt_exprs(&s.stmt, &mut say);
+                }
+                b.condition = b.condition.as_ref().map(|c| crate::optimize::map_expr(c, &mut say));
+                b
+            })
+            .collect()
+    }
+}
+
 /// Complete SSA destruction: eliminate every phi that [`coalesce_vars`] did
 /// **not** merge, so no phi destination is ever read without a visible
 /// definition (the `rax.6` "undefined variable" artifact). A coalesced phi
@@ -404,14 +591,25 @@ pub(crate) fn is_synthetic_va(va: Va) -> bool {
 /// block that carries the copy. In structured output that split block becomes
 /// the matching `if`/`else` arm. Returns modified copies of the CFG and SSA
 /// blocks (the caller keeps the originals for the other render styles).
-pub fn destruct_ssa(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &HashMap<String, String>) -> (CfgArtifact, Vec<SsaBlock>) {
+///
+/// An input that holds no value ([`Unset`]: a call's clobber, the entry value of
+/// a register the signature does not take, a phi of only those) is copied along
+/// no edge, and a read of a version that holds none says so in its place: no
+/// line the text prints copies or reads a name no line assigns.
+pub fn destruct_ssa(
+    cfg: &CfgArtifact,
+    blocks: &[SsaBlock],
+    names: &HashMap<String, String>,
+    arrivals: &Arrivals,
+) -> (CfgArtifact, Vec<SsaBlock>) {
+    let unset = Unset::of(blocks, arrivals);
     let mut cfg = cfg.clone();
-    let mut blocks = blocks.to_vec();
+    let mut blocks = unset.said_at_reads(blocks);
     let disp = |n: &str| names.get(n).cloned().unwrap_or_else(|| n.to_string());
     let id_to_idx: HashMap<usize, usize> = blocks.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
 
     // The copies each edge must carry: (from_idx, phi_block_idx) -> [(dst, val)].
-    let mut edge_copies: BTreeMap<(usize, usize), Vec<(String, String)>> = BTreeMap::new();
+    let mut edge_copies: BTreeMap<(usize, usize), Vec<(String, Held)>> = BTreeMap::new();
     for (bi, b) in blocks.iter().enumerate() {
         for phi in &b.phis {
             if phi.dst.is_empty() {
@@ -427,7 +625,11 @@ pub fn destruct_ssa(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &HashMap<Stri
                 if disp(&inp.value) == dn {
                     continue; // this arm already agrees — no copy needed.
                 }
-                edge_copies.entry((fi, bi)).or_default().push((phi.dst.clone(), inp.value.clone()));
+                // An arm that brings no value brings nothing to copy: the
+                // destination holds no value along it, which is what a name
+                // left unassigned on a path says.
+                let Some(held) = unset.held(&inp.value) else { continue };
+                edge_copies.entry((fi, bi)).or_default().push((phi.dst.clone(), held));
             }
         }
     }
@@ -441,7 +643,7 @@ pub fn destruct_ssa(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &HashMap<Stri
         let to_start = blocks[to_idx].start;
         let copy_stmts: Vec<SsaStmt> = copies
             .into_iter()
-            .map(|(dst, val)| SsaStmt { va: to_start, stmt: MicroStmt::Assign { dst, value: MicroExpr::var(val) } })
+            .map(|(dst, held)| SsaStmt { va: to_start, stmt: MicroStmt::Assign { dst, value: held.read() } })
             .collect();
         let distinct_succ: HashSet<u64> = cfg.blocks[from_idx].successors.iter().map(|s| s.to.get()).collect();
 
@@ -566,7 +768,7 @@ mod tests {
         };
         let cfg = mk_cfg(&[b0.clone(), b2.clone(), b3.clone()]);
         let names: HashMap<String, String> = HashMap::new();
-        let (dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b2, b3], &names);
+        let (dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b2, b3], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
 
         // A split block was appended (both views stay index-aligned).
         assert_eq!(dblocks.len(), 4);
@@ -625,7 +827,7 @@ mod tests {
         let cfg = mk_cfg(&[b0.clone(), b1.clone(), b2.clone()]);
         // The loop counter coalesces to one name -> the phi is satisfied.
         let names = coalesce_vars(&[b0.clone(), b1.clone(), b2.clone()], &empty_sig());
-        let (_dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b1, b2], &names);
+        let (_dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b1, b2], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
         assert_eq!(dblocks.len(), 3, "no split blocks should be added for a coalesced phi");
     }
 
@@ -829,6 +1031,87 @@ mod tests {
         assert_eq!(map.get("rcx.0").map(String::as_str), Some("rcx"));
         assert_eq!(map.get("rcx.2").map(String::as_str), Some("rcx"));
         assert_eq!(map.get("rcx.3").map(String::as_str), Some("rcx"));
+    }
+
+    #[test]
+    fn an_arm_that_holds_nothing_is_copied_along_no_edge_and_a_read_of_it_says_so() {
+        // b0: if (rdi) -> b1 else -> b2
+        // b1: call; rcx.1, xmm0.1 clobbered; rdx.1 = 5           -> b3
+        // b2: (nothing)                                          -> b3
+        // b3: rcx.2 = φ(rcx.1, rcx.0); rdx.2 = φ(rdx.1, rdx.0); xmm0.2 = φ(xmm0.1, xmm0.0)
+        //     sink(rcx.2, rdx.2, xmm0.1)
+        // rcx holds nothing along either arm (a clobber, an entry the signature
+        // does not take); rdx holds 5 along one; xmm0 is the float return
+        // register, which after a call may be the call's result.
+        let clobber = |r: &str| assign(r, MicroExpr::Unknown(n0xis_arch::CALL_CLOBBER.to_string()));
+        let b0 = SsaBlock {
+            id: 0,
+            start: Va(0x1000),
+            end: Va(0x1004),
+            terminator: "cjmp".into(),
+            successors: vec![succ_to(0x1010, "cjmp-true"), succ_to(0x1020, "cjmp-false")],
+            phis: vec![],
+            stmts: vec![],
+            condition: Some(MicroExpr::binary(BinOp::Ne, MicroExpr::var("rdi.0"), MicroExpr::constant(0, 64))),
+        };
+        let b1 = SsaBlock {
+            id: 1,
+            start: Va(0x1010),
+            end: Va(0x1018),
+            terminator: "jmp".into(),
+            successors: vec![succ_to(0x1030, "jmp")],
+            phis: vec![],
+            stmts: vec![clobber("rcx.1"), clobber("xmm0.1"), assign("rdx.1", MicroExpr::constant(5, 64))],
+            condition: None,
+        };
+        let b2 = SsaBlock { id: 2, start: Va(0x1020), end: Va(0x1024), terminator: "jmp".into(), successors: vec![succ_to(0x1030, "jmp")], phis: vec![], stmts: vec![], condition: None };
+        let phi = |r: &str, from1: &str| Phi {
+            var: r.into(),
+            dst: format!("{r}.2"),
+            inputs: vec![PhiInput { from_block: 1, value: from1.into() }, PhiInput { from_block: 2, value: format!("{r}.0") }],
+        };
+        let sink = MicroStmt::Call {
+            target: CallTarget::Direct { va: Va(0x9000) },
+            args: vec![MicroExpr::var("rcx.2"), MicroExpr::var("rdx.2"), MicroExpr::var("xmm0.1")],
+            ret: None,
+        };
+        let b3 = SsaBlock {
+            id: 3,
+            start: Va(0x1030),
+            end: Va(0x1038),
+            terminator: "ret".into(),
+            successors: vec![],
+            phis: vec![phi("rcx", "rcx.1"), phi("rdx", "rdx.1"), phi("xmm0", "xmm0.1")],
+            stmts: vec![SsaStmt { va: Va(0x1030), stmt: sink }],
+            condition: None,
+        };
+        let blocks = [b0, b1, b2, b3];
+        let cfg = mk_cfg(&blocks);
+        // rdi is the one parameter; rcx, rdx and xmm0 could be ones and are not.
+        let unlisted = |v: &str| ["rcx.0", "rdx.0", "xmm0.0"].contains(&v);
+        let arrivals = Arrivals { unlisted_entry: &unlisted, results_in: &["xmm0"] };
+        let (_dcfg, dblocks) = destruct_ssa(&cfg, &blocks, &HashMap::new(), &arrivals);
+
+        let copies: Vec<(String, MicroExpr)> = dblocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value: v @ MicroExpr::Var(_) } => Some((dst.clone(), v.clone())),
+                _ => None,
+            })
+            .collect();
+        // One copy: rdx's arm that holds 5, and xmm0's that may hold a result.
+        // None out of the clobber of rcx nor out of an entry the signature does not take.
+        assert_eq!(copies, vec![("rdx.2".to_string(), MicroExpr::var("rdx.1")), ("xmm0.2".to_string(), MicroExpr::var("xmm0.1"))]);
+        let args = dblocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.stmt {
+            MicroStmt::Call { args, .. } => Some(args.clone()),
+            _ => None,
+        });
+        let unknown = |s: &str| MicroExpr::Unknown(s.to_string());
+        // rcx.2 held a clobber along one arm and the caller's leftover along the
+        // other; rdx.2 holds 5 along one, so it stays a name; the float return
+        // register read after a call is that call's, and stays a name.
+        assert_eq!(args, Some(vec![unknown(UNSET_ON_EVERY_PATH), MicroExpr::var("rdx.2"), MicroExpr::var("xmm0.1")]));
     }
 }
 
