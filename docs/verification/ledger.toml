@@ -284,3 +284,11 @@ oracle = "objdump of each arm of oracle/unreached_arms.c (gcc and clang, -O1 and
 status = "verified"
 test = ["every_arm_calls_sink_with_the_arguments_objdump_shows"]
 measured = "2026-12-09, 0e7b66c against 96303ea: oracle arms right 31 -> 54, wrong 20 -> 0; on a 73 MB .NET 10 NativeAOT image (private) 30 functions with such blocks, 49 argument positions, wrong 28 -> 0, and 13 others wrong 65 -> 0 (79 not checked by hand); decomp-behaviour 365 bodies, no outcome moved. Return types of 300 register-jump methods against the image's metadata: other than Boolean right 38 -> 43 and wrong 7 -> 6, Void wrong 26 -> 25, Boolean printed uint32_t 27 -> 54 (declared 8 bits, written 32)."
+
+[[claim]]
+id = "aot.declared-prototype"
+layer = "the decompiled body"
+says = "A body named from NativeAOT metadata at its exact start prints the metadata's return type (void, bool, fixed-width integers, float/double, a pointer for a reference type; a value type keeps the inferred width and names the declared type in a comment) and `this` for an instance method; a call to it takes the declared type, a small one held whole as the callee extends it."
+oracle = "the bytes: callers of Void methods do not read the return register after the call; Boolean methods' return paths write only 0 or 1; signed small returns are sign-extended and unsigned ones zero-extended before ret (objdump); parameter type names agree with an independent metadata reader"
+status = "measured-private"
+measured = "2026-12-09, 494b946 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): 300 register-jump methods, right 50 -> 300, wrong 85 -> 0, against the metadata; a random 300 right 42 -> 106, wrong 55 -> 1 (an IntPtr the check did not know), the rest Void printed void; callers of 40 Void methods: 36 of 37 call sites never read rax (the 37th writes it first); 30 Boolean methods, 22 return paths, all 0/1; parameter types 91 of 100 agree with the independent reader, 7 differ only in spelling (!0 for T); decomp-behaviour unchanged. Held by unit tests on planted metadata and crates/n0xis-core/tests/aot_live.rs (oracle feature, N0XIS_AOT_TEST_DLL)."
