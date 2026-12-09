@@ -4,9 +4,8 @@ A reverse-engineering toolkit: disassembler, SSA decompiler, C++ class recovery 
 analysis for PE and ELF. Static files and running processes go through one pipeline, and every
 answer is JSON a script can act on.
 
-Three front ends share that core: the CLI, where a command answers with one JSON object (a `serve` session with a ready envelope, then one per request); a
-desktop GUI in its own repository, **[n0xis-gui](https://github.com/Structio-labs/n0xis-gui)**; and
-an MCP server, `n0xis-mcp` — 27 tools returning the same envelope over JSON-RPC on stdio.
+Two front ends share that core: the CLI, where a command answers with one JSON object (a `serve` session with a ready envelope, then one per request); and a
+desktop GUI in its own repository, **[n0xis-gui](https://github.com/Structio-labs/n0xis-gui)**.
 
 ![A live run: find a program's decrypted settings in its memory, watch them with a hardware watchpoint, and get the decompiled loop that wrote them](docs/assets/live-loop.gif)
 
@@ -78,7 +77,8 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
 
 ## Install
 
-Prebuilt binaries for Linux and Windows, the MCP server and `sha256sums.txt`: **[latest release](https://github.com/Structio-labs/N0xis/releases/latest)**.
+Prebuilt binaries for Linux and Windows and `sha256sums.txt`: **[latest release](https://github.com/Structio-labs/N0xis/releases/latest)**.
+Releases before 0.4.0 also carry `n0xis-mcp` — 27 tools over MCP: it is deprecated and leaves in 0.4.0, since the CLI answers every command with the same JSON and `n0xis serve` keeps one image loaded for many questions.
 
 ```sh
 curl -LO https://github.com/Structio-labs/N0xis/releases/latest/download/n0xis-linux-x86_64

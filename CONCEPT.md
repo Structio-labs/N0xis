@@ -12,8 +12,8 @@
 ## 1. What N0xis is
 
 N0xis is a **reverse-engineering and live-memory toolkit** for **Windows and
-Linux** (x64 throughout; ARM64 decoder + CFG), driven through a stable CLI — with
-an MCP server as a second frontend over the same contract. It analyzes both
+Linux** (x64 throughout; ARM64 decoder + CFG), driven through a stable CLI, whose `serve` session keeps one
+image loaded for a program that asks many questions. It analyzes both
 **files on disk** (static PE/ELF) and **live processes** (runtime memory) through
 one and the same analysis pipeline.
 
@@ -21,8 +21,7 @@ one and the same analysis pipeline.
 a terminal who reads the output, pipes it through `jq`, and writes their own
 scripts around it.
 That the same versioned JSON is also trivially machine-readable is a *property* of
-the contract, not a statement about the audience — MCP is one frontend of two,
-not the product. Large shipped native application binaries are the best-exercised target, not the definition.
+the contract, not a statement about the audience. Large shipped native application binaries are the best-exercised target, not the definition.
 There is no GUI **yet**: that is an unbuilt feature (see §2), not
 a claim that the tool is meant for bots.
 
@@ -36,7 +35,7 @@ It is a **synthesis of two worlds that today live apart**:
 
 The two are normally separate programs: a memory scanner finds runtime *values*
 without explaining the *code*, and a static analyzer explains code while treating
-the running process as a secondary input. N0xis fuses them, and does it **contract-first (CLI + MCP first)** —
+the running process as a secondary input. N0xis fuses them, and does it **contract-first (CLI first)** —
 a GUI is **deferred, not forbidden** (see §2).
 
 > **One deterministic, inspectable analysis engine for a whole binary — on disk or
@@ -51,12 +50,12 @@ and an optimizing decompiler normally exposes only its final C, not the
 reasoning. N0xis is built the other way round:
 
 - **Contract-first (GUI deferred, not forbidden).** Every capability is a CLI verb
-  + MCP tool that returns a versioned JSON artifact (`ok/data/meta`). A person reads
+  that returns a versioned JSON artifact (`ok/data/meta`). A person reads
   it or pipes it through `jq`; a script or an agent parses the same bytes. There is
   no hidden interactive state. A GUI is **not now,
   but not never** — the earlier "GUI-never" absolutism is retired. If a GUI lands it
   is a *thin visualization layer over these same `ok/data/meta` artifacts*, never a
-  rewrite of the CLI/MCP core.
+  rewrite of the CLI core.
 - **Explainable decompilation.** Every analysis pass emits an *inspectable*
   artifact: raw IR, SSA form, the propagation/DCE delta, recovered types, the
   structured control tree. You can ask "why is this condition `x > 4`?" or
@@ -125,8 +124,9 @@ These derive from the global engineering rules and are binding on every module:
 4. **Anti-hardcode.** No magic literals, paths, caps, ABI facts, or register
    names baked into logic. They live in named constants, an ISA descriptor, or
    config. Throwaway scripts are exempt.
-5. **Powerful CLI *and* MCP.** Both are first-class frontends over the same core
-   API. Neither is an afterthought.
+5. **A powerful CLI.** One front end over the core API, with a `serve` session for
+   many questions against one loaded image. (The MCP server `n0xis-mcp` covered 27 of
+   the commands; it is deprecated and leaves in 0.4.0.)
 6. **Never silently lose semantics.** Any instruction/pattern the analysis can't
    raise is preserved verbatim (as an `asm` node / comment) with a confidence
    marker — output is always *sound*, even when incomplete. Held to a standing
@@ -179,7 +179,7 @@ These derive from the global engineering rules and are binding on every module:
 ```
 FRONTENDS (output-side adapters)  ──── one stable core API + JSON contracts ────▶
     n0xis-cli    thin clap frontend (binary: n0xis, alias n0x)
-    n0xis-mcp    MCP server — agent tools
+    n0xis-mcp    MCP server — deprecated, leaves in 0.4.0
         │
         ▼
 n0xis-pipeline
@@ -215,7 +215,7 @@ n0xis-contracts  all wire schemas + shared types — single source of truth
 | `n0xis-pipeline` | Wires a source + arch + project into the core; `PassManager` schedules/caches passes (content-addressed artifacts). | all core-side crates | frontend concerns |
 | `n0xis-frontend` | The shared frontend seam: source resolution (all five target forms + the `.n0x/` session default), ISA selection, argument parsing, and the **capability registry** — one `Plugin` trait through which built-in analysis and external process plugins both register, with `build_registry()` as the single composition point. Exists because the CLI and MCP each used to carry their own copy of the first three, and had already drifted. | core, contracts, arch, sources, project | analysis internals, frontend-specific I/O |
 | `n0xis-cli` | Thin clap frontend → pipeline calls → JSON. The living command surface ([`docs/CLI_COMMANDS.md`](docs/CLI_COMMANDS.md)); the ported v0 commands live on inside that same current reference. | frontend, pipeline, contracts | analysis internals |
-| `n0xis-mcp` | MCP server exposing the same pipeline as agent tools (same `ok/data/meta` envelope). | frontend, pipeline, contracts | analysis internals |
+| `n0xis-mcp` | MCP server exposing 27 of the commands (same `ok/data/meta` envelope). Deprecated: leaves in 0.4.0. | frontend, pipeline, contracts | analysis internals |
 | `n0xis-bitsquid` | Bitsquid bundle format adapter (archives, resource types). Pluggable asset-format adapter. | contracts | core (never depended on by it) |
 | `n0xis-update` | Updates, and the only network client in the tree. Fetches and verifies a signed manifest, installs by rename, rolls back, runs the daily check. Linked by the two doors only (docs/design/UPDATE.md). | ureq (rustls), ring | contracts, arch, core, every analysis path |
 | `n0xis-feedback` | A feedback report's wire form for both sides: schema, limits, framing, proof of work. No I/O (docs/FEEDBACK.md). | serde, ring | contracts, arch, core, every analysis path |
@@ -336,11 +336,11 @@ process** and a **static file** — satisfying "works at runtime too" by constru
 
 | Axis | Common alternative design | N0xis |
 |---|---|---|
-| Primary interface | GUI; scripting bolted on | CLI + MCP contract (GUI deferred, not never) |
+| Primary interface | GUI; scripting bolted on | CLI contract (GUI deferred, not never) |
 | Decompiler internals | black-box microcode | every pass emits inspectable JSON |
 | Live + static | separate tools/flows | one pipeline, adapter-selected |
 | Determinism | mostly | strict, reproducible core |
-| Automation ergonomics | plugin-in-GUI | stable JSON schemas, CLI + MCP |
+| Automation ergonomics | plugin-in-GUI | stable JSON schemas, the CLI and its `serve` session |
 | Extensibility | plugin API | swappable adapters (source/arch/pass) |
 
 Raw decompiler maturity is a decades-long body of work and is not what this
@@ -412,7 +412,7 @@ The capability set this layer is built to cover:
 - **Hooks / timers** — value-change watchpoints (HW breakpoints, incl. conditional
   `--when reg=value`), periodic re-scan; a time-scaling hook is a later stretch.
 
-Every one of these is a CLI verb + MCP tool returning a schema'd artifact — so an
+Every one of these is a CLI verb returning a schema'd artifact — so an
 shell script (or an agent) can drive a full scan→filter→freeze loop headlessly.
 
 ## 10. Own table format — `.n0xt`
