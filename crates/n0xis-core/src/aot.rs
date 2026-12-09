@@ -428,6 +428,16 @@ fn pe_scan_regions(src: &dyn MemorySource, base: u64) -> Option<Vec<(u32, u32)>>
     Some(regions.into_iter().map(|(_, rva, vsize, _)| (rva, vsize)).collect())
 }
 
+/// Whether the PE mapped at `image_base` in `src` is a NativeAOT image: one of its
+/// data sections holds a `ReadyToRunHeader` that parses, the test [`parse_aot`]
+/// starts from. Nothing past the header is read, so an image built without
+/// stack-trace metadata is one too: what follows from the answer is the runtime's
+/// layout of its objects, which the metadata has nothing to do with.
+pub fn has_ready_to_run_header(src: &dyn MemorySource, image_base: Va) -> bool {
+    let base = image_base.0;
+    pe_scan_regions(src, base).is_some_and(|regions| find_header(src, base, &regions).is_some())
+}
+
 /// Top-level entry: locate + parse the stack-trace metadata for the NativeAOT
 /// image mapped at `image_base` in `src`. Works identically for a `--file` PE
 /// and a live `--pid` — bytes come through the same [`MemorySource`] seam.
@@ -1877,5 +1887,43 @@ mod tests {
         let read = read_type_map(&map, layout, &fixups, 0x100);
         assert_eq!(read.get(&0x1000), Some(&TypeMapEntry::Contradicted));
         assert_eq!(read.get(&0x2000), Some(&TypeMapEntry::Definition(0x30)));
+    }
+
+    /// A PE of one data section at RVA 0x1000 that holds `rdata`, mapped at `base`.
+    fn planted_pe(base: u64, rdata: Vec<u8>) -> n0xis_sources::Snapshot {
+        let mut head = vec![0u8; 0x1000];
+        head[..2].copy_from_slice(b"MZ");
+        head[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        head[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let coff = 0x44;
+        head[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+        head[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes());
+        head[coff + 16..coff + 18].copy_from_slice(&0xF0u16.to_le_bytes());
+        let section = coff + 20 + 0xF0;
+        head[section..section + 6].copy_from_slice(b".rdata");
+        head[section + 8..section + 12].copy_from_slice(&(rdata.len() as u32).to_le_bytes());
+        head[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        head[section + 36..section + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+        n0xis_sources::Snapshot::builder().region(Va(base), head).region(Va(base + 0x1000), rdata).build()
+    }
+
+    /// The test `xref string` asks before it reads a runtime's string objects:
+    /// a header that parses is one; the same bytes without its magic are not.
+    #[test]
+    fn a_ready_to_run_header_is_what_makes_an_image_native_aot() {
+        let base = 0x1_4000_0000u64;
+        let mut rdata = vec![0u8; HEADER_MAX + 0x100];
+        rdata[..4].copy_from_slice(&RTR_MAGIC);
+        rdata[4..6].copy_from_slice(&9u16.to_le_bytes()); // major
+        rdata[12..14].copy_from_slice(&1u16.to_le_bytes()); // one section
+        rdata[14] = 24; // a 64-bit row
+        let row = &mut rdata[16..40];
+        row[..4].copy_from_slice(&(READONLY_BLOB_REGION_START + BLOB_EMBEDDED_METADATA).to_le_bytes());
+        row[4..8].copy_from_slice(&1i32.to_le_bytes()); // has an end
+        row[8..16].copy_from_slice(&(base + 0x1100).to_le_bytes());
+        row[16..24].copy_from_slice(&(base + 0x1110).to_le_bytes());
+        assert!(has_ready_to_run_header(&planted_pe(base, rdata.clone()), Va(base)));
+        rdata[..4].fill(0);
+        assert!(!has_ready_to_run_header(&planted_pe(base, rdata), Va(base)));
     }
 }

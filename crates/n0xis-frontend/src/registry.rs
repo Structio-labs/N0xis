@@ -2849,13 +2849,22 @@ impl Plugin for AnalysisPasses {
                     }
                     let code: Vec<(Va, usize)> = code_windows.iter().copied().filter(|(_, s)| *s > 0).collect();
                     let mut merged: Option<n0xis_core::StringXrefArtifact> = None;
+                    // A NativeAOT image's literals are the runtime's string objects,
+                    // and its code names the object, not the text. Only an image
+                    // file is asked: a process is not read for its runtime here.
+                    let string_objects = match src {
+                        Src::Static(img) if n0xis_core::has_ready_to_run_header(ctx.source, img.image_base()) => {
+                            Some(n0xis_core::StringObjects { image: img.image().sections().iter().filter(|s| s.in_image).map(|s| (s.va, s.size)).collect() })
+                        }
+                        _ => None,
+                    };
                     for (data_start, data_size) in data_windows.into_iter().filter(|(_, s)| *s > 0) {
                         // Words of data that reach the text, which the image's tables
                         // say. A window of code asks about that code alone.
                         let terminated = !matches!(src, Src::Static(img) if n0xis_sources::rustc_evidence(img.image()).is_some());
                         let held = match src {
                             Src::Static(img) if explicit_code_start.is_none() && code_size_arg.is_none() => ctx.source.read(data_start, data_size).ok().and_then(|data| {
-                                let occurrences = n0xis_core::StringOccurrences::find(&data, data_start, &query, terminated);
+                                let occurrences = n0xis_core::StringOccurrences::find(&data, data_start, &query, terminated, string_objects.as_ref());
                                 img.words_where(&|v| occurrences.reaches(v))
                             }),
                             _ => None,
@@ -2879,6 +2888,7 @@ impl Plugin for AnalysisPasses {
                             references: code_refs,
                             words,
                             strings_are_terminated: terminated,
+                            string_objects: string_objects.clone(),
                         };
                         // Data sections are disjoint address ranges, so each
                         // contributes new literals and its own tally of

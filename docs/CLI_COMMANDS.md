@@ -743,6 +743,10 @@ counts from the start of the string the text is in to the text's last byte, as a
 leaves `"found\n"` as the end of `"not found\n"`: a row that does not land on the text's first byte has
 `string_offset`, negative where it starts before the text and positive where it is inside it.
 On an image rustc built, which cuts its strings by a length, a reference before the text does not count.
+On a NativeAOT image (one with a `ReadyToRunHeader`), a UTF-16 text that is a whole runtime string object
+(an 8-byte type pointer into the image, an int32 count equal to the text's length, the text, a NUL unit) is
+also reached by a reference to the object's first byte, which code passing the string names instead of the
+text: such a row has `lands_on: "string_object_header"` beside its negative `string_offset`.
 `found_unreferenced` counts every occurrence nothing reached, past `--limit` too, in what `data.searched` names
 (`code`, `data` as for `xref to`, `not_searched`).
 The query is looked for as UTF-8 and, when it is two code units or more, as UTF-16LE; a UTF-16LE hit says

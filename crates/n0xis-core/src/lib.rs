@@ -81,7 +81,7 @@ mod literals;
 pub use stack::{on_analysis_stack, ANALYSIS_STACK_BYTES};
 pub use ceiling::{lift_while_writing, parse_memory_size, set_memory_ceiling, CeilingAlloc, LiftedWhileWriting};
 pub use aob::{match_offsets, parse_aob, AobArtifact, AobByte, AobInput, AobScanPass, AobSweepInput, AobSweepPass, PastEnd};
-pub use aot::{parse_aot, AotArtifact, AotSymbol, RvaSize};
+pub use aot::{has_ready_to_run_header, parse_aot, AotArtifact, AotSymbol, RvaSize};
 #[cfg(feature = "oracle")]
 pub use aot::{audit_invoke_owners, AotOwnerAudit};
 pub use aslr::{rebase, rva_of, va_at};
@@ -155,10 +155,10 @@ pub use unnamed::{function_name, function_name_and_source, listed_name, unnamed_
 pub use valueset::{alias, AliasResult, ValueSet, ValueSetArtifact, ValueSetPass};
 pub use itanium_structure::{ImageWords, method_owners, read_slots, scan_itanium_structure};
 pub use xref::{CodeReferences, StatedValues, build_xref_index_with, indexed_kind, not_searched,
-    ElementRef, HeldIn, IndexedDispatch, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
+    ElementRef, HeldIn, IndexedDispatch, LandsOn, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
 pub use strings::{find_strings, utf16_strings, utf8_strings, FoundString, StringEncoding};
 pub use literals::{cut_run, CutBy, CutKind, LiteralCuts, LiteralEvidence, LiteralRefs, NotCut, CODE_PAIR_MAX_LEN, CODE_PAIR_WINDOW};
-pub use xref_string::{StringHit, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
+pub use xref_string::{StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
 
 use n0xis_arch::Arch;
 use n0xis_sources::{MemorySource, ModuleProvider, SymbolProvider};

@@ -21,6 +21,15 @@
 //! an occurrence is any reference from the start of its string to its own last
 //! byte, marked with where it lands ([`XrefEntry::string_offset`]). What is called
 //! unreferenced is what nothing in the [`StringSearched`] reaches.
+//!
+//! **A runtime's string object.** Where the text is a managed string, code does not
+//! name the text: it names the object, whose type pointer and length come before
+//! it. On an image whose runtime's objects are known ([`StringObjects`]), a
+//! reference to the start of the object reaches its text too, and says so
+//! ([`XrefEntry::lands_on`]). It was measured on a NativeAOT image: a literal that
+//! 25 instructions take the address of answered `count: 0, found_unreferenced: 4`,
+//! as the NUL unit that is the high half of the object's length was taken for the
+//! start of its string, after the header every reference lands on.
 
 use std::ops::ControlFlow;
 
@@ -28,7 +37,7 @@ use n0xis_contracts::Va;
 use serde::Serialize;
 
 use crate::sweep::{SWEEP_CHUNK, sweep_code};
-use crate::xref::{HeldIn, SearchedCode, SearchedData, XrefEntry};
+use crate::xref::{HeldIn, LandsOn, SearchedCode, SearchedData, XrefEntry};
 use crate::{Ctx, CoreError, Pass};
 
 /// What to search for and where.
@@ -52,6 +61,9 @@ pub struct StringXrefInput {
     /// Whether a string here ends at a NUL. Where it does not, a reference before the
     /// text says nothing of the text ([`StringOccurrences::find`]).
     pub strings_are_terminated: bool,
+    /// The runtime string objects UTF-16 text here may be the text of, where the
+    /// image's runtime is one whose layout is known; `None` on any other image.
+    pub string_objects: Option<StringObjects>,
 }
 
 impl StringXrefInput {
@@ -59,7 +71,18 @@ impl StringXrefInput {
     /// taken for an address.
     pub fn of_code(data_start: Va, data_size: usize, code: Vec<(Va, usize)>, query: String, limit: usize) -> Self {
         let words = SearchedData::NotSearched { why: "no words of data were read for this answer".to_string() };
-        Self { data_start, data_size, code, query, limit, held: Vec::new(), references: Default::default(), words, strings_are_terminated: true }
+        Self {
+            data_start,
+            data_size,
+            code,
+            query,
+            limit,
+            held: Vec::new(),
+            references: Default::default(),
+            words,
+            strings_are_terminated: true,
+            string_objects: None,
+        }
     }
 }
 
@@ -70,6 +93,48 @@ pub struct StringSearched {
     pub data: SearchedData,
     /// Forms of reference this answer does not look for.
     pub not_searched: Vec<&'static str>,
+}
+
+/// A .NET runtime's string objects on a 64-bit image, the layout a NativeAOT
+/// image's literals are frozen in: an 8-byte pointer to the string type, an int32
+/// count of UTF-16 code units, the text, and a NUL code unit. (An 8-byte header
+/// word before the object belongs to the runtime, not to what is referenced.)
+///
+/// A UTF-16 text whose whole string is laid out so — the pointer into the image,
+/// the count equal to the string's length to its NUL — is reached by a reference
+/// to the object's first byte as well as by one into the text.
+#[derive(Clone, Debug)]
+pub struct StringObjects {
+    /// The image's sections, `(start, size)`: what the type pointer must be into.
+    pub image: Vec<(Va, u64)>,
+}
+
+/// The bytes of a string object before its text: the type pointer and the count.
+const OBJECT_HEADER: usize = 12;
+
+impl StringObjects {
+    /// The index in `data` of the string object whose text starts at `start`
+    /// and holds `[start, end_of_match)`, where it is one.
+    fn around(&self, data: &[u8], start: usize, end_of_match: usize) -> Option<usize> {
+        let object = start.checked_sub(OBJECT_HEADER)?;
+        let header = data.get(object..start)?;
+        let type_pointer = u64::from_le_bytes(header[..8].try_into().ok()?);
+        if !self.image.iter().any(|&(at, size)| type_pointer >= at.0 && type_pointer - at.0 < size) {
+            return None;
+        }
+        let units = usize::try_from(i32::from_le_bytes(header[8..].try_into().ok()?)).ok()?;
+        let end = start.checked_add(units.checked_mul(2)?)?;
+        if end < end_of_match || data.get(end..end.checked_add(2)?)? != [0, 0] {
+            return None;
+        }
+        // The count is the text's length: no NUL unit before its end.
+        data[start..end].as_chunks::<2>().0.iter().all(|u| *u != [0, 0]).then_some(object)
+    }
+
+    /// What is not looked for: the start of an object is only found from a text
+    /// whose string start [`Encoded::find`] finds.
+    const NOT_SEARCHED: &'static str =
+        "a reference to a runtime string object whose text has a NUL unit before the match, or starts more than 4096 bytes before it";
 }
 
 /// Each place a query's text is in a window of data, in each encoding it is
@@ -92,6 +157,9 @@ struct Encoded {
     /// `(the occurrence, the start of its string)`, in address order.
     at: Vec<(u64, u64)>,
     len: u64,
+    /// `(the start of the string object an occurrence is the text of, the
+    /// occurrence's index in `at`)`, in address order ([`StringObjects`]).
+    objects: Vec<(u64, usize)>,
 }
 
 /// The furthest before a text a reference still reaches it from. A C literal longer
@@ -102,8 +170,9 @@ const MAX_BEFORE: usize = 4096;
 impl Encoded {
     /// `unit` is the encoding's code unit in bytes: a string starts after the
     /// last NUL unit at a whole number of units before the text.
-    fn find(data: &[u8], data_start: Va, needle: &[u8], terminated: bool, unit: usize) -> Self {
+    fn find(data: &[u8], data_start: Va, needle: &[u8], terminated: bool, unit: usize, string_objects: Option<&StringObjects>) -> Self {
         let mut at = Vec::new();
+        let mut objects = Vec::new();
         let mut pos = 0usize;
         if !needle.is_empty() {
             while let Some(rel) = data[pos..].windows(needle.len()).position(|w| w == needle) {
@@ -118,18 +187,26 @@ impl Encoded {
                 } else {
                     idx
                 };
+                if let Some(object) = string_objects.and_then(|o| o.around(data, start, idx + needle.len())) {
+                    objects.push((data_start.0 + object as u64, at.len()));
+                }
                 at.push((data_start.0 + idx as u64, data_start.0 + start as u64));
                 pos = idx + 1;
             }
         }
-        Self { at, len: needle.len() as u64 }
+        objects.sort_unstable();
+        Self { at, len: needle.len() as u64, objects }
     }
 
     /// The occurrences a reference to `target` reaches: those whose string starts
-    /// at or before it, and which do not end before it.
-    fn reached_by(&self, target: u64) -> impl Iterator<Item = usize> + '_ {
+    /// at or before it, and which do not end before it; and those whose string
+    /// object starts at it, with what it lands on.
+    fn reached_by(&self, target: u64) -> impl Iterator<Item = (usize, Option<LandsOn>)> + '_ {
         let first = self.at.partition_point(|&(occ, _)| occ + self.len <= target);
-        (first..self.at.len()).take_while(move |&i| self.at[i].1 <= target)
+        let text = (first..self.at.len()).take_while(move |&i| self.at[i].1 <= target).map(|i| (i, None));
+        let header = self.objects.partition_point(|&(object, _)| object < target);
+        let objects = self.objects[header..].iter().take_while(move |&&(object, _)| object == target).map(|&(_, i)| (i, Some(LandsOn::StringObjectHeader)));
+        text.chain(objects)
     }
 }
 
@@ -139,15 +216,18 @@ impl StringOccurrences {
     /// and a reference to them does not reach it: only one on the text's own bytes
     /// does. It was measured: taken as NUL-terminated, every `lea` of a neighbouring
     /// literal called the text referenced.
-    pub fn find(data: &[u8], data_start: Va, query: &str, terminated: bool) -> Self {
+    ///
+    /// `string_objects`: the runtime string objects a UTF-16 occurrence may be the
+    /// text of ([`StringObjects`]); a UTF-8 one never is.
+    pub fn find(data: &[u8], data_start: Va, query: &str, terminated: bool, string_objects: Option<&StringObjects>) -> Self {
         // A query of one code unit is not looked for wide: `a` in UTF-16LE is
         // `61 00`, the end of every C string ending in `a`, and each would be
         // called a wide `a`.
         let wide: Vec<u8> = if query.encode_utf16().nth(1).is_some() { query.encode_utf16().flat_map(u16::to_le_bytes).collect() } else { Vec::new() };
         Self {
             by: vec![
-                (crate::StringEncoding::Utf8, Encoded::find(data, data_start, query.as_bytes(), terminated, 1)),
-                (crate::StringEncoding::Utf16le, Encoded::find(data, data_start, &wide, terminated, 2)),
+                (crate::StringEncoding::Utf8, Encoded::find(data, data_start, query.as_bytes(), terminated, 1, None)),
+                (crate::StringEncoding::Utf16le, Encoded::find(data, data_start, &wide, terminated, 2, string_objects)),
             ],
         }
     }
@@ -161,8 +241,8 @@ impl StringOccurrences {
         out
     }
 
-    fn reached_by(&self, target: u64) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.by.iter().enumerate().flat_map(move |(e, (_, enc))| enc.reached_by(target).map(move |i| (e, i)))
+    fn reached_by(&self, target: u64) -> impl Iterator<Item = ((usize, usize), Option<LandsOn>)> + '_ {
+        self.by.iter().enumerate().flat_map(move |(e, (_, enc))| enc.reached_by(target).map(move |(i, lands_on)| ((e, i), lands_on)))
     }
 
     fn address(&self, (e, i): (usize, usize)) -> u64 {
@@ -237,6 +317,9 @@ impl StringXrefPass {
         if !input.strings_are_terminated {
             not_searched.push("a reference to bytes before the text: this image cuts its strings by a length, so those are other strings");
         }
+        if input.string_objects.is_some() {
+            not_searched.push(StringObjects::NOT_SEARCHED);
+        }
         let searched = StringSearched {
             code: input.code.iter().map(|&(start, size)| SearchedCode { start, size: size as u64 }).collect(),
             data: input.words.clone(),
@@ -247,16 +330,17 @@ impl StringXrefPass {
         }
 
         let data = ctx.source.read(input.data_start, input.data_size)?;
-        let occurrences = StringOccurrences::find(&data, input.data_start, &input.query, input.strings_are_terminated);
+        let occurrences = StringOccurrences::find(&data, input.data_start, &input.query, input.strings_are_terminated, input.string_objects.as_ref());
         // Every reference that reaches an occurrence, as (occurrence, row). One
         // sweep answers every occurrence at once. Each occurrence used to filter the
         // whole decoded window, which had to be held to be filtered again, and took
         // the code's length times the occurrences.
-        let row = |occ: (usize, usize), from: Va, target: Va, kind: &str, text: String| -> ((usize, usize), XrefEntry) {
+        let row = |(occ, lands_on): ((usize, usize), Option<LandsOn>), from: Va, target: Va, kind: &str, text: String| -> ((usize, usize), XrefEntry) {
             let offset = target.0 as i64 - occurrences.address(occ) as i64;
             let mut entry = crate::xref_entry(ctx, from, Some(target), None, kind, text);
             entry.sym = None; // the target is a string literal, not a named symbol
             entry.string_offset = (offset != 0).then_some(offset);
+            entry.lands_on = lands_on;
             (occ, entry)
         };
         let mut referencing: Vec<((usize, usize), XrefEntry)> = Vec::new();
@@ -419,6 +503,86 @@ mod tests {
         // A UTF-8 hit says nothing of its encoding, as before.
         let utf8 = serde_json::to_value(StringHit { address: Va(1), encoding: crate::StringEncoding::Utf8, preview: String::new(), xrefs: Vec::new() }).unwrap();
         assert!(utf8.get("encoding").is_none());
+    }
+
+    /// A runtime string object at 0x2008, after the runtime's 8-byte header word:
+    /// its type pointer `type_pointer`, its count `units`, the text, a NUL unit.
+    /// Code at 0x1000 takes the address of the object, then of the text.
+    fn string_object(type_pointer: u64, units: i32) -> (Snapshot, Vec<u8>) {
+        let mut data = vec![0u8; 8];
+        data.extend(type_pointer.to_le_bytes());
+        data.extend(units.to_le_bytes());
+        data.extend("PLANTED_TEXT".encode_utf16().flat_map(u16::to_le_bytes));
+        data.extend([0, 0]);
+        let lea = |next_ip: i32, target: i32| {
+            let mut insn = vec![0x48, 0x8D, 0x0D];
+            insn.extend((target - next_ip).to_le_bytes());
+            insn
+        };
+        let mut code = lea(0x1007, 0x2008);
+        code.extend(lea(0x100E, 0x2014));
+        code.push(0xC3);
+        let snap = Snapshot::builder().region(Va(0x1000), code).region(Va(0x2000), data.clone()).build();
+        (snap, data)
+    }
+
+    fn objects_here() -> Option<StringObjects> {
+        Some(StringObjects { image: vec![(Va(0x1000), 0x2000)] })
+    }
+
+    fn search(snap: &Snapshot, query: &str, string_objects: Option<StringObjects>) -> StringXrefArtifact {
+        let arch = X64::new();
+        let ctx = Ctx::new(snap, &arch);
+        let input = StringXrefInput { string_objects, ..StringXrefInput::of_code(Va(0x2000), 0x2E, vec![(Va(0x1000), 15)], query.into(), 10) };
+        StringXrefPass.run(&ctx, input).unwrap()
+    }
+
+    /// Code names a managed string by its object, whose type pointer and count
+    /// come before the text, so a reference to the object's start reaches the
+    /// text, and says it lands on the header. The NUL unit that is the high half
+    /// of the count was taken for the start of the string, and the object's 25
+    /// references on a NativeAOT image reached nothing (`count: 0`).
+    #[test]
+    fn a_reference_to_a_runtime_string_object_reaches_its_text() {
+        let (snap, _) = string_object(0x1000, 12);
+        let art = search(&snap, "PLANTED_TEXT", objects_here());
+        assert_eq!((art.count, art.found_unreferenced), (1, 0), "{art:?}");
+        let hit = &art.hits[0];
+        assert_eq!(hit.address, Va(0x2014));
+        let rows: Vec<(Va, Option<i64>, Option<LandsOn>)> = hit.xrefs.iter().map(|x| (x.from, x.string_offset, x.lands_on)).collect();
+        assert_eq!(rows, vec![(Va(0x1000), Some(-12), Some(LandsOn::StringObjectHeader)), (Va(0x1007), None, None)]);
+        let json = serde_json::to_value(&hit.xrefs).unwrap();
+        assert_eq!(json[0]["lands_on"], "string_object_header");
+        assert!(json[1].get("lands_on").is_none(), "a reference to the text is as it was: {json}");
+        assert!(art.searched.not_searched.contains(&StringObjects::NOT_SEARCHED));
+        // What it names is what [`Encoded::find`] walks back over.
+        assert!(StringObjects::NOT_SEARCHED.contains(&format!(" {MAX_BEFORE} bytes ")), "{}", StringObjects::NOT_SEARCHED);
+
+        // Inside the text, the header is further before the match.
+        let art = search(&snap, "TEXT", objects_here());
+        let header = art.hits[0].xrefs.iter().find(|x| x.lands_on.is_some()).expect("the header reaches the middle of the text");
+        assert_eq!(header.string_offset, Some(0x2008 - 0x2024));
+
+        // A word of data holding the object reaches the text as well.
+        let (_, data) = string_object(0x1000, 12);
+        assert!(StringOccurrences::find(&data, Va(0x2000), "PLANTED_TEXT", true, objects_here().as_ref()).reaches(0x2008));
+    }
+
+    /// Only a whole object is one: a count that is not the text's length, or a type
+    /// pointer into no section, leaves the header reaching nothing; and on an image
+    /// with no known runtime string objects nothing changes.
+    #[test]
+    fn only_a_whole_string_object_is_reached_by_its_header() {
+        let only_the_text = |art: &StringXrefArtifact| art.hits.iter().flat_map(|h| &h.xrefs).map(|x| (x.from, x.lands_on)).collect::<Vec<_>>();
+        for (type_pointer, units, why) in [(0x1000, 11, "a count short of the text"), (0x1000, 13, "a count past its NUL"), (0x9000, 12, "a type pointer into no section")] {
+            let (snap, _) = string_object(type_pointer, units);
+            assert_eq!(only_the_text(&search(&snap, "PLANTED_TEXT", objects_here())), vec![(Va(0x1007), None)], "{why}");
+        }
+        let (snap, data) = string_object(0x1000, 12);
+        let art = search(&snap, "PLANTED_TEXT", None);
+        assert_eq!(only_the_text(&art), vec![(Va(0x1007), None)]);
+        assert!(!art.searched.not_searched.contains(&StringObjects::NOT_SEARCHED));
+        assert!(!StringOccurrences::find(&data, Va(0x2000), "PLANTED_TEXT", true, None).reaches(0x2008));
     }
 
     #[test]

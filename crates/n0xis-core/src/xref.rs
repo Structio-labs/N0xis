@@ -78,6 +78,23 @@ pub struct XrefEntry {
     /// it, so what is referenced is its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub string_offset: Option<i64>,
+    /// `xref string`: the reference lands on the start of the runtime string object
+    /// the text is in, not on its text ([`crate::StringObjects`]). Absent for a
+    /// reference to the text, which is every reference on an image with no such
+    /// objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands_on: Option<LandsOn>,
+}
+
+/// What a reference reaching a string lands on, where that is not the text
+/// ([`XrefEntry::lands_on`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LandsOn {
+    /// The first byte of a runtime string object: its type pointer, which its
+    /// length and then its text follow. Code that passes a managed string passes
+    /// this address, never the text's.
+    StringObjectHeader,
 }
 
 /// A word of an image's data that holds an address ([`XrefEntry::held`]). Its
@@ -386,6 +403,7 @@ pub fn xref_entry(ctx: &Ctx, from: Va, to: Option<Va>, to_function: Option<u32>,
         sym: to.and_then(|t| crate::ir::symbol_on_entry(ctx, t)).map(|sy| sy.name),
         held: None,
         string_offset: None,
+        lands_on: None,
     }
 }
 
