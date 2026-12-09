@@ -465,7 +465,7 @@ mod tests {
         // "not in this binary" and "here, but nothing scanned points at it" are
         // opposite facts. Sharing one zero between them is what turned a swept
         // -too-little scan into a confident claim about a target's codegen.
-        let snap = Snapshot::builder().region(Va(0x1000), vec![0x90, 0xC3]).region(Va(0x2000), b"orphan-string ".to_vec()).build();
+        let snap = Snapshot::builder().region(Va(0x1000), vec![0x90, 0xC3]).region(Va(0x2000), b"orphan-string\0".to_vec()).build();
         let arch = X64::new();
         let ctx = Ctx::new(&snap, &arch);
         let art = StringXrefPass
