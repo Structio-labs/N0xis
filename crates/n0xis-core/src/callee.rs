@@ -1769,7 +1769,8 @@ mod tests {
         let leaves = image(reads_r8_after_a_call(), &[0xff, 0xe0], RET);
         for snap in [writes, calls, leaves] {
             let text = body(&snap).pseudo.join("\n");
-            assert!(text.contains("r8.1") && !text.contains("r8.0") && !text.contains("r8)"), "{text}");
+            // Not kept, and said so: the read names no version nothing assigns (D13).
+            assert!(text.contains("/*call-clobbered*/") && !text.contains("r8.0") && !text.contains("r8)"), "{text}");
         }
     }
 

@@ -1603,7 +1603,8 @@ mod tests {
         // here does, keeps it.
         // call +0x100; mov %rcx,%rax; ret
         let (q, text, flagged) = of(vec![0xe8, 0, 1, 0, 0, 0x48, 0x89, 0xc8, 0xc3]);
-        assert!(text.contains("rcx.1"), "{text}");
+        // The read says the value is unknown rather than naming a version nothing on the page assigns (D13).
+        assert!(text.contains("/*call-clobbered*/"), "{text}");
         assert!(q < 1.0, "{q}: {text}");
         // That is not a matter of coverage: every instruction was lifted.
         assert!(!flagged, "{text}");
