@@ -212,10 +212,8 @@ impl Pass for DecompPass {
         // argument is `this`, a name given beneath the user's own, so a rename
         // of that register still wins.
         let declared = crate::declared::declared_at(ctx, cfg.start);
-        if declared.as_ref().is_some_and(|d| d.instance)
-            && let Some(first) = crate::typeinfer::abi_arg_regs(ctx).first()
-        {
-            input.var_names.entry(first.to_string()).or_insert_with(|| "this".to_string());
+        if let Some(this) = crate::declared::this_register(ctx, cfg.start) {
+            input.var_names.entry(this.to_string()).or_insert_with(|| "this".to_string());
         }
         // Apply user C-type overrides FIRST (while names are still the synthesized
         // keys the overrides are stored under): a local gets a `type_override`, a
@@ -1469,6 +1467,50 @@ mod tests {
         let want: Vec<(u64, u64)> = entries.iter().enumerate().map(|(i, &to)| (i as u64, to)).collect();
         assert_eq!(said, want, "{body}");
         assert!(!body.contains("default ->"), "every edge out of the dispatch is an entry of the table: {body}");
+    }
+
+    /// The image's metadata declares the method at 0x1000 an instance method or a
+    /// static one; nothing else is known of it.
+    struct Declares(bool);
+    impl n0xis_sources::SymbolProvider for Declares {
+        fn symbol_at(&self, _va: Va) -> Option<n0xis_contracts::Symbol> {
+            None
+        }
+
+        fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+
+        fn declared_prototype(&self, va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+            (va == Va(0x1000)).then_some(n0xis_contracts::DeclaredPrototype { ret: n0xis_contracts::DeclaredType::Void, instance: self.0 })
+        }
+    }
+
+    /// The prototype line of `code` at 0x1000 (Win64), declared as `declares` says.
+    fn declared_prototype_line(code: Vec<u8>, declares: &Declares) -> String {
+        let snap = Snapshot::builder().region(Va(0x1000), code).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch).with_symbols(declares);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let input = DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        DecompPass.run(&ctx, input).unwrap().pseudo[0].trim_end_matches(" {").to_string()
+    }
+
+    /// An instance method whose body never reads `rcx` (a non-capturing lambda, an
+    /// instance method of the compiler's singleton) printed `(void)`: the prototype
+    /// is the declaration's, and `this` is its first parameter. A static method with
+    /// the same body takes nothing. And where the body reads the float register of
+    /// the first position, that position is still `this`'s.
+    #[test]
+    fn a_declared_instance_method_takes_this_whether_or_not_it_reads_it() {
+        let ret_only = vec![0x31, 0xc0, 0xc3]; // xor %eax,%eax; ret
+        let instance = declared_prototype_line(ret_only.clone(), &Declares(true));
+        assert_eq!(instance, "void sub_1000(uint64_t this)");
+        let static_one = declared_prototype_line(ret_only, &Declares(false));
+        assert_eq!(static_one, "void sub_1000(void)");
+        // cvttss2si %xmm0,%eax; ret
+        let reads_xmm0 = declared_prototype_line(vec![0xf3, 0x0f, 0x2c, 0xc0, 0xc3], &Declares(true));
+        assert!(reads_xmm0.contains("(uint64_t this)"), "{reads_xmm0}");
     }
 
     /// A rotated fill loop: the test comes after the statements. Printed as

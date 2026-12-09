@@ -28,6 +28,19 @@ pub(crate) fn declared_at(ctx: &Ctx, va: Va) -> Option<DeclaredPrototype> {
     ctx.symbols?.declared_prototype(va)
 }
 
+/// The register that carries `this` into the function starting at `va`, where the
+/// image declares it an instance method: the first integer argument register.
+///
+/// A parameter by declaration, whether or not the body reads it: the prototype
+/// states the signature, and every caller passes `this` there. A non-capturing
+/// lambda is an instance method of the compiler's singleton whose body never
+/// reads `rcx`, and its prototype printed `(void)`. One door for both what the
+/// parameter list holds and what the parameter is named.
+pub(crate) fn this_register(ctx: &Ctx, va: Va) -> Option<&'static str> {
+    declared_at(ctx, va).filter(|d| d.instance)?;
+    crate::typeinfer::abi_arg_regs(ctx).first().copied()
+}
+
 /// The return type a declaration states, on a target whose pointers are
 /// `word` bits; `None` where it names a type without a width here.
 pub(crate) fn return_type(ret: &DeclaredType, word: Bits) -> Option<ReturnType> {

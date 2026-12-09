@@ -1640,7 +1640,10 @@ fn infer_with(
 
     let arg_regs = abi_arg_regs(ctx);
     let used = crate::callee::params_read(ctx, cfg, blocks, flow, &arg_regs);
-    let arity = recover_arity(&used, &arg_regs);
+    // An instance method takes `this` whether its body reads it or not
+    // ([`crate::declared::this_register`]): the declaration states the slot.
+    let declared_this = crate::declared::this_register(ctx, cfg.start).and_then(|r| arg_regs.iter().position(|a| *a == r));
+    let arity = recover_arity(&used, &arg_regs).max(declared_this.map_or(0, |i| i + 1));
     // On a stack-argument ABI — i386 `cdecl`/`stdcall` — no register carries an
     // argument, so `recover_arity` can only ever answer zero and the signature
     // then *states* `(void)` for a function that plainly has parameters. A
@@ -1738,9 +1741,11 @@ fn infer_with(
             // below the highest keeps the integer register's name, exactly as
             // before: a gap is a parameter this pass cannot see, not a
             // parameter that is not there.
+            // The position a declared `this` holds is the integer register's,
+            // whatever the body reads of the float register beside it.
             (0..arity.max(float_arity))
                 .map(|i| match float_arg_regs.get(i) {
-                    Some(&f) if used.contains(&format!("{f}.0")) => ParamInfo {
+                    Some(&f) if used.contains(&format!("{f}.0")) && declared_this != Some(i) => ParamInfo {
                         reg: f,
                         name: f.to_string(),
                         ty: float_param_width(blocks, &format!("{f}.0")).unwrap_or_else(|| floating(64)),
