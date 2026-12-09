@@ -267,3 +267,11 @@ says = "A NativeAOT method named from the reflection InvokeMap is named after th
 oracle = "the image's own vtables (a virtual method's body sits in the slots of its owner and the owner's subclasses), strings each body takes the address of (a logging path `<Stem>.cs` beside the method's own name), objdump"
 status = "measured-private"
 measured = "2026-12-09, 5c78f00 against 96303ea, on a 73 MB .NET 10 NativeAOT image (private): bodies named after a type off their vtable chain 12 035 -> 0 of 14 214 judged; 116 638 InvokeMap names, 0 refused (105 634 through the TypeMap, 11 004 through the generic definition); by the strings in bodies, 113 -> 150 agree and 98 -> 61 disagree of 211, 0 from agree to disagree, the 61 left being classes kept in a file of another name. Held by crates/n0xis-core/tests/aot_live.rs (oracle feature, needs N0XIS_AOT_TEST_DLL), which fails on the old rule."
+
+[[claim]]
+id = "xref.string-object"
+layer = "cross-references"
+says = "On an image file with a NativeAOT header, `xref string` reports every instruction that takes the address of a literal's string object (8-byte type pointer into the image, int32 length equal to the text's, UTF-16 text, NUL unit), marked `lands_on: string_object_header`; on a process or a snapshot it names that form in `not_searched`."
+oracle = "objdump: every `lea ... # <object or text address>` in the image; the object's layout read from the file's bytes"
+status = "measured-private"
+measured = "2026-12-09, 36b489d against 96303ea, on a 73 MB .NET 10 NativeAOT image (private): 30 literals sampled by the image's string-type pointer, right 0 -> 30 (each reference objdump lists, none it does not); the lead's own 10 queries, every objdump reference listed by the new build and none by the old (25 of 25 for one literal); a PE of another runtime, 5 queries, byte-identical output. Unit tests on planted bytes hold the object rule, its refusals and the process case."
