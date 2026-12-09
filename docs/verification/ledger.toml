@@ -292,3 +292,12 @@ says = "A body named from NativeAOT metadata at its exact start prints the metad
 oracle = "the bytes: callers of Void methods do not read the return register after the call; Boolean methods' return paths write only 0 or 1; signed small returns are sign-extended and unsigned ones zero-extended before ret (objdump); parameter type names agree with an independent metadata reader"
 status = "measured-private"
 measured = "2026-12-09, 494b946 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): 300 register-jump methods, right 50 -> 300, wrong 85 -> 0, against the metadata; a random 300 right 42 -> 106, wrong 55 -> 1 (an IntPtr the check did not know), the rest Void printed void; callers of 40 Void methods: 36 of 37 call sites never read rax (the 37th writes it first); 30 Boolean methods, 22 return paths, all 0/1; parameter types 91 of 100 agree with the independent reader, 7 differ only in spelling (!0 for T); decomp-behaviour unchanged. Held by unit tests on planted metadata and crates/n0xis-core/tests/aot_live.rs (oracle feature, N0XIS_AOT_TEST_DLL)."
+
+[[claim]]
+id = "decomp.label-relative-table"
+layer = "control flow"
+says = "A jump through a table of int32 offsets from a code label (`lea rT,[rip+table]; mov|movsxd rE,[rT+rI*4]; lea rB,[rip+label]; add rE,rB; jmp rE`) goes to label + entry for each entry the dominating guard admits, and is kept only when every target is an instruction start inside the function's stated extent; otherwise it is refused with its reason."
+oracle = "the processor running oracle/label_switch.S (both orders of the two lea, mov and movsxd, entries before the label); objdump and the table's bytes for a real image"
+status = "verified"
+test = ["a_label_relative_table_dispatches_where_the_processor_dispatches"]
+measured = "2026-12-09, 41fc5e8 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): unresolved 7 756 -> 34 (16 not this shape, 12 refused for no guard the reader follows, 6 register not set); of 96 previously resolved, 80 were the label's code read as entries and are now right, 16 unchanged; the lead's own reader on 60 random jumps right 0 -> 60 (old 4 wrong), on 54 of the 80 wrong 54 -> 0; decomp-behaviour unchanged (no compiler here emits the shape)."
