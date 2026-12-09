@@ -1770,6 +1770,90 @@ mod tests {
         (b, typedef)
     }
 
+    /// A metadata blob (7-bit tags) with `System.Object`, `System.ValueType`,
+    /// `System.Enum`, `System.Void`, `System.Boolean` and four types of an
+    /// application — a class, a struct, an enum and an interface — and one
+    /// method signature returning each, plus one returning an array of the
+    /// struct. Returns the blob and, per returned type, its signature's offset.
+    fn typed_metadata() -> (Vec<u8>, Vec<(&'static str, u32)>) {
+        // The values ECMA-335 gives them, written out rather than taken from
+        // the reader, so a reader with the wrong bit fails here.
+        const HAS_THIS: u32 = 0x20;
+        const INTERFACE: u32 = 0x20;
+        let mut b = METADATA_SIGNATURE.to_le_bytes().to_vec();
+        let handle = |off: u32, tag: u8| (off << 7) | u32::from(tag);
+        let root = b.len() as u32;
+        uns(&mut b, 0);
+        uns(&mut b, 0);
+        let ns = |b: &mut Vec<u8>, name: &[u8]| {
+            let name = string_record(b, name);
+            let off = b.len() as u32;
+            uns(b, handle(root, ht::NAMESPACE_DEFINITION));
+            uns(b, name);
+            off
+        };
+        let system = ns(&mut b, b"System");
+        let app = ns(&mut b, b"App");
+        let typedef = |b: &mut Vec<u8>, flags: u32, base: u32, ns: u32, name: &[u8]| {
+            let name = string_record(b, name);
+            let off = b.len() as u32;
+            for v in [flags, if base == 0 { 0 } else { handle(base, ht::TYPE_DEFINITION) }, ns, name, 0, 0, 0, 0, 0] {
+                uns(b, v); // flags, base, namespace, name, size, pack, enclosing, nested, methods
+            }
+            off
+        };
+        let object = typedef(&mut b, 0, 0, system, b"Object");
+        let value_type = typedef(&mut b, 0, object, system, b"ValueType");
+        let enum_ = typedef(&mut b, 0, value_type, system, b"Enum");
+        let void = typedef(&mut b, 0, value_type, system, b"Void");
+        let boolean = typedef(&mut b, 0, value_type, system, b"Boolean");
+        let widget = typedef(&mut b, 0, object, app, b"Widget");
+        let point = typedef(&mut b, 0, value_type, app, b"Point");
+        let mode = typedef(&mut b, 0, enum_, app, b"Mode");
+        let thing = typedef(&mut b, INTERFACE, 0, app, b"IThing");
+        let points = b.len() as u32;
+        uns(&mut b, handle(point, ht::TYPE_DEFINITION));
+        let sig = |b: &mut Vec<u8>, cc: u32, ret: u32| {
+            let off = b.len() as u32;
+            for v in [cc, 0, ret, 0] {
+                uns(b, v); // callingConvention, genericParameterCount, returnType, no parameters
+            }
+            off
+        };
+        let returning = [
+            ("void", sig(&mut b, 0, handle(void, ht::TYPE_DEFINITION))),
+            ("bool", sig(&mut b, HAS_THIS, handle(boolean, ht::TYPE_DEFINITION))),
+            ("class", sig(&mut b, HAS_THIS, handle(widget, ht::TYPE_DEFINITION))),
+            ("struct", sig(&mut b, 0, handle(point, ht::TYPE_DEFINITION))),
+            ("enum", sig(&mut b, 0, handle(mode, ht::TYPE_DEFINITION))),
+            ("interface", sig(&mut b, 0, handle(thing, ht::TYPE_DEFINITION))),
+            ("array", sig(&mut b, 0, handle(points, ht::SZARRAY_SIGNATURE))),
+        ];
+        (b, returning.to_vec())
+    }
+
+    /// A signature's return type is a pointer for what the runtime passes as
+    /// an address — a class, an interface, an array — and a name only for a
+    /// value type, an enum included, whose layout is not read; a primitive by
+    /// its `System` name has its width, and `HasThis` is `this`.
+    #[test]
+    fn a_class_is_a_pointer_and_a_value_type_only_a_name() {
+        let (blob, returning) = typed_metadata();
+        let meta = Meta { b: &blob, layout: HandleLayout::Tag7Offset25 };
+        let proto = |what: &str| {
+            let off = returning.iter().find(|(w, _)| *w == what).unwrap().1;
+            AotSymbol::new(&meta, off, 0x1000, Va(0x1000), "App.X.M".into(), "stacktrace").prototype
+        };
+        let p = |ret: DeclaredType, instance: bool| DeclaredPrototype { ret, instance };
+        assert_eq!(proto("void"), p(DeclaredType::Void, false));
+        assert_eq!(proto("bool"), p(DeclaredType::Scalar(Scalar::Bool), true));
+        assert_eq!(proto("class"), p(DeclaredType::Pointer("Widget".into()), true));
+        assert_eq!(proto("struct"), p(DeclaredType::Opaque("Point".into()), false));
+        assert_eq!(proto("enum"), p(DeclaredType::Opaque("Mode".into()), false));
+        assert_eq!(proto("interface"), p(DeclaredType::Pointer("IThing".into()), false));
+        assert_eq!(proto("array"), p(DeclaredType::Pointer("Point[]".into()), false));
+    }
+
     /// The RVA→token map with one entry whose owning type is `token`.
     fn one_entry_map(token: u32) -> Vec<u8> {
         let mut m = 1i32.to_le_bytes().to_vec();
