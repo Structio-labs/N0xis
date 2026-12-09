@@ -188,7 +188,13 @@ struct Encoded {
     /// `(the start of the string object an occurrence is the text of, the
     /// occurrence's index in `at`)`, in address order ([`StringObjects`]).
     objects: Vec<(u64, usize)>,
+    /// The code unit in bytes, and whether a string here ends at a NUL one.
+    unit: usize,
+    terminated: bool,
 }
+
+/// The most a hit's preview shows of the bytes at the match.
+const PREVIEW_BYTES: usize = 64;
 
 /// The furthest before a text a reference still reaches it from. A C literal longer
 /// than this is rare, and a run of text this long with no NUL in it is rarely one
@@ -223,7 +229,27 @@ impl Encoded {
             }
         }
         objects.sort_unstable();
-        Self { at, len: needle.len() as u64, objects }
+        Self { at, len: needle.len() as u64, objects, unit, terminated }
+    }
+
+    /// Where the preview of the occurrence at `idx` of `data` ends, as an index of
+    /// `data`: [`PREVIEW_BYTES`] on, or before that the NUL unit that ends its text,
+    /// at a whole number of units after the match. It ran on into whatever followed:
+    /// a runtime string object's text, the NUL, the next object's header and text
+    /// (`EnableCheats............EnableCh`). A string object's text ends at that same
+    /// NUL, as the length it states is taken only where it reaches exactly there
+    /// ([`StringObjects::around`]). Where strings here are cut by a length and not a
+    /// NUL, the bytes do not say where one ends, and the preview is as it was.
+    fn preview_end(&self, data: &[u8], idx: usize) -> usize {
+        let cap = idx.saturating_add(PREVIEW_BYTES).min(data.len());
+        if !self.terminated {
+            return cap;
+        }
+        let mut end = idx + self.len as usize;
+        while end + self.unit <= cap && data[end..end + self.unit].iter().any(|&b| b != 0) {
+            end += self.unit;
+        }
+        end.min(cap)
     }
 
     /// The occurrences a reference to `target` reaches: those whose string starts
@@ -273,6 +299,18 @@ impl StringOccurrences {
         self.by.iter().enumerate().flat_map(move |(e, (_, enc))| enc.reached_by(target).map(move |(i, lands_on)| ((e, i), lands_on)))
     }
 
+    /// The preview of an occurrence in `data`, which starts at `data_start`: the
+    /// bytes at the match to [`Encoded::preview_end`], in its encoding.
+    fn preview(&self, (e, i): (usize, usize), data: &[u8], data_start: Va) -> String {
+        let (encoding, enc) = &self.by[e];
+        let idx = (enc.at[i].0 - data_start.0) as usize;
+        let bytes = &data[idx..enc.preview_end(data, idx)];
+        match encoding {
+            crate::StringEncoding::Utf8 => preview_ascii(bytes),
+            crate::StringEncoding::Utf16le => preview_utf16le(bytes),
+        }
+    }
+
     fn address(&self, (e, i): (usize, usize)) -> u64 {
         self.by[e].1.at[i].0
     }
@@ -291,7 +329,8 @@ pub struct StringHit {
     #[serde(skip_serializing_if = "is_utf8")]
     pub encoding: crate::StringEncoding,
     /// Up to 64 bytes at the match, non-printable bytes shown as `.`; for a
-    /// UTF-16LE hit, up to 32 code units.
+    /// UTF-16LE hit, up to 32 code units. It stops at the string's end where the
+    /// bytes say where that is ([`StringOccurrences::preview`]).
     pub preview: String,
     pub xrefs: Vec<XrefEntry>,
 }
@@ -413,12 +452,7 @@ impl StringXrefPass {
                 found_unreferenced += 1;
             } else if hits.len() < input.limit {
                 let encoding = occurrences.by[occ.0].0;
-                let idx = (address - input.data_start.0) as usize;
-                let end = (idx + 64).min(data.len());
-                let preview = match encoding {
-                    crate::StringEncoding::Utf8 => preview_ascii(&data[idx..end]),
-                    crate::StringEncoding::Utf16le => preview_utf16le(&data[idx..end]),
-                };
+                let preview = occurrences.preview(occ, &data, input.data_start);
                 hits.push(StringHit { address: Va(address), encoding, preview, xrefs });
             }
         }
@@ -624,6 +658,51 @@ mod tests {
         let art = search(&snap, "PLANTED_TEXT", RuntimeStrings::NotRead);
         assert_eq!(art.hits.iter().flat_map(|h| &h.xrefs).filter(|x| x.lands_on.is_some()).count(), 0);
         assert!(art.searched.not_searched.contains(&StringObjects::NOT_READ_LIVE), "{:?}", art.searched.not_searched);
+    }
+
+    /// A preview stops where its string does. It ran on for 64 bytes, past the NUL
+    /// into what followed: on a NativeAOT image a literal's preview read
+    /// `EnableCheats............EnableCh`, the next string object's header and text.
+    /// Planted here: two C strings, then two runtime string objects back to back,
+    /// each object's text followed by its NUL unit and then the next object.
+    #[test]
+    fn a_preview_stops_at_the_end_of_its_string() {
+        let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let object = |text: &str| {
+            let mut o = vec![0u8; 8]; // the runtime's header word
+            o.extend(0x1000u64.to_le_bytes()); // the type pointer, into the image
+            o.extend((text.encode_utf16().count() as i32).to_le_bytes());
+            o.extend(wide(text));
+            o.extend([0, 0]);
+            o
+        };
+        let mut data = b"Hello, world!\0Next one\0\0".to_vec(); // to 0x2018
+        data.extend(object("PLANTED_TEXT")); // the object at 0x2020, its text at 0x202c
+        data.extend(object("SECOND"));
+        assert_eq!(data.len(), 0x68);
+        let lea = |next_ip: i32, target: i32| {
+            let mut insn = vec![0x48, 0x8D, 0x0D];
+            insn.extend((target - next_ip).to_le_bytes());
+            insn
+        };
+        let mut code = lea(0x1007, 0x2000);
+        code.extend(lea(0x100E, 0x2020)); // the object
+        code.extend(lea(0x1015, 0x202c)); // its text
+        code.push(0xC3);
+        let snap = Snapshot::builder().region(Va(0x1000), code).region(Va(0x2000), data).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        let preview = |query: &str, string_objects: RuntimeStrings| {
+            let input = StringXrefInput { string_objects, ..StringXrefInput::of_code(Va(0x2000), 0x68, vec![(Va(0x1000), 0x16)], query.into(), 10) };
+            let art = StringXrefPass.run(&ctx, input).unwrap();
+            assert_eq!(art.count, 1, "{query}: {art:?}");
+            art.hits[0].preview.clone()
+        };
+        assert_eq!(preview("Hello, world!", RuntimeStrings::NoneInThisImage), "Hello, world!");
+        assert_eq!(preview("world", RuntimeStrings::NoneInThisImage), "world!", "from the match to the end of its string");
+        assert_eq!(preview("PLANTED_TEXT", objects_here()), "PLANTED_TEXT", "an object's text, to the length it states");
+        assert_eq!(preview("PLANTED_TEXT", RuntimeStrings::NoneInThisImage), "PLANTED_TEXT", "wide text, to its NUL unit");
+        assert_eq!(preview("TEXT", objects_here()), "TEXT");
     }
 
     #[test]
