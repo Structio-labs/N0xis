@@ -275,3 +275,12 @@ says = "On an image file with a NativeAOT header, `xref string` reports every in
 oracle = "objdump: every `lea ... # <object or text address>` in the image; the object's layout read from the file's bytes"
 status = "measured-private"
 measured = "2026-12-09, 36b489d against 96303ea, on a 73 MB .NET 10 NativeAOT image (private): 30 literals sampled by the image's string-type pointer, right 0 -> 30 (each reference objdump lists, none it does not); the lead's own 10 queries, every objdump reference listed by the new build and none by the old (25 of 25 for one literal); a PE of another runtime, 5 queries, byte-identical output. Unit tests on planted bytes hold the object rule, its refusals and the process case."
+
+[[claim]]
+id = "decomp.unreached-block-arguments"
+layer = "the decompiled body"
+says = "In the default style, a call in a block no branch the engine read leads to (behind an unresolved indirect jump) prints the arguments that block passes, as objdump shows them, not values from another block."
+oracle = "objdump of each arm of oracle/unreached_arms.c (gcc and clang, -O1 and -O2): the registers and constants set before each call"
+status = "verified"
+test = ["every_arm_calls_sink_with_the_arguments_objdump_shows"]
+measured = "2026-12-09, 0e7b66c against 96303ea: oracle arms right 31 -> 54, wrong 20 -> 0; on a 73 MB .NET 10 NativeAOT image (private) 30 functions with such blocks, 49 argument positions, wrong 28 -> 0, and 13 others wrong 65 -> 0 (79 not checked by hand); decomp-behaviour 365 bodies, no outcome moved. Return types of 300 register-jump methods against the image's metadata: other than Boolean right 38 -> 43 and wrong 7 -> 6, Void wrong 26 -> 25, Boolean printed uint32_t 27 -> 54 (declared 8 bits, written 32)."
