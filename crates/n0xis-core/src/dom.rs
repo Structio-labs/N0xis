@@ -155,6 +155,33 @@ impl DomTree {
     }
 }
 
+/// Immediate dominators over blocks entered from several places at once: a
+/// virtual entry leads to every one of `roots`, and a block whose immediate
+/// dominator is that entry, a root among them, has none. So does a block no root
+/// reaches. The result is a forest, which [`dominance_frontier`] and
+/// [`dom_children`] read as they read [`DomTree::forward`]'s tree.
+pub fn idom_from_roots(n: usize, pred: &[Vec<usize>], roots: &[usize]) -> Vec<Option<usize>> {
+    let entry = n;
+    let mut succ: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    let mut pred_in: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    for (i, ps) in pred.iter().enumerate().take(n) {
+        for &p in ps.iter().filter(|&&p| p < n) {
+            succ[p].push(i);
+            pred_in[i].push(p);
+        }
+    }
+    for &r in roots.iter().filter(|&&r| r < n) {
+        succ[entry].push(r);
+        pred_in[r].push(entry);
+    }
+    let mut idom = immediate_tree(entry, &succ, &pred_in);
+    idom.truncate(n);
+    for d in idom.iter_mut().filter(|d| **d == Some(entry)) {
+        *d = None;
+    }
+    idom
+}
+
 /// A block with no immediate dominator yet.
 const NO_BLOCK: usize = usize::MAX;
 

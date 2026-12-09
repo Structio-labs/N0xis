@@ -21,7 +21,7 @@ use n0xis_arch::{Arch, BinOp, CallTarget, CmpKind, MicroExpr, MicroStmt, Unlifte
 use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
-use crate::dom::{DomTree, block_graph, dom_children, dominance_frontier};
+use crate::dom::{DomTree, block_graph, dom_children, dominance_frontier, idom_from_roots};
 use crate::ir::{Callsite, CfgArtifact, Successor};
 use crate::lift::{LiftedFunction, LiftPass};
 use crate::{Ctx, CoreError, Pass};
@@ -488,17 +488,19 @@ fn rename_tree(
     ret_sites: &mut Vec<RetSite>,
 ) {
     let pushed = rename_block(
-        root, arch, cfg, lifted, succ, phis, stacks, counters, defs, out_stmts, end_flags_name, visited, float_ret,
-        float_ret2, ret_sites,
+        root, arch, cfg, lifted, phis, stacks, counters, defs, out_stmts, end_flags_name, visited, float_ret, float_ret2,
+        ret_sites,
     );
+    feed_successors(root, cfg, succ, phis, stacks);
     let mut open = vec![(root, pushed, 0usize)];
     while let Some((b, pushed, next)) = open.last_mut() {
         if let Some(&c) = children[*b].get(*next) {
             *next += 1;
             let pushed = rename_block(
-                c, arch, cfg, lifted, succ, phis, stacks, counters, defs, out_stmts, end_flags_name, visited, float_ret,
+                c, arch, cfg, lifted, phis, stacks, counters, defs, out_stmts, end_flags_name, visited, float_ret,
                 float_ret2, ret_sites,
             );
+            feed_successors(c, cfg, succ, phis, stacks);
             open.push((c, pushed, 0));
         } else {
             // Restore the stacks for siblings.
@@ -520,7 +522,6 @@ fn rename_block(
     arch: &dyn Arch,
     cfg: &CfgArtifact,
     lifted: &LiftedFunction,
-    succ: &[Vec<usize>],
     phis: &mut [Vec<Phi>],
     stacks: &mut HashMap<String, Vec<String>>,
     counters: &mut HashMap<String, u32>,
@@ -572,7 +573,18 @@ fn rename_block(
     }
     end_flags_name[b] = stacks.get(FLAGS_VAR).and_then(|s| s.last()).cloned();
 
-    // 3. Feed this block's current values into each successor's phis.
+    pushed
+}
+
+/// Feeds the values a block leaves into each successor's phis, while the stacks
+/// still say what it leaves.
+fn feed_successors(
+    b: usize,
+    cfg: &CfgArtifact,
+    succ: &[Vec<usize>],
+    phis: &mut [Vec<Phi>],
+    stacks: &HashMap<String, Vec<String>>,
+) {
     for &s in &succ[b] {
         for phi in phis[s].iter_mut() {
             if let Some(top) = stacks.get(&phi.var).and_then(|st| st.last()) {
@@ -580,8 +592,6 @@ fn rename_block(
             }
         }
     }
-
-    pushed
 }
 
 /// One `ret` and the SSA value of the ABI's float return register that reaches
@@ -815,19 +825,21 @@ fn retarget_float_returns(
     (retargeted, pair)
 }
 
-/// The condition of a block the renaming never reached: a landing pad entered by the
-/// unwinder, and what only it leads to. Its statements stay in machine order under
-/// their register's bare name, and the flags set in the block itself still say what
-/// its branch tests, while nothing between has changed what they read. Flags from
-/// before the block are not known to anything here.
-fn unrenamed_condition(arch: &dyn Arch, jcc: &str, stmts: &[SsaStmt]) -> Option<MicroExpr> {
-    let at = stmts.iter().rposition(|s| matches!(&s.stmt, MicroStmt::Assign { dst, .. } if dst == FLAGS_VAR))?;
+/// The condition of a block the dominator walk never reached: a landing pad entered
+/// by the unwinder, the target of an indirect jump nothing resolved, and what only
+/// they lead to. The flags set in the block itself still say what its branch tests,
+/// while nothing between has changed what they read. Flags from before the block are
+/// not known to anything here. A register written again between is a change by its
+/// register, not by its version: the condition stays as narrow as it was when these
+/// blocks kept the lift's bare register names.
+fn unreached_condition(arch: &dyn Arch, jcc: &str, stmts: &[SsaStmt]) -> Option<MicroExpr> {
+    let at = stmts.iter().rposition(|s| matches!(&s.stmt, MicroStmt::Assign { dst, .. } if ssa_root(dst) == FLAGS_VAR))?;
     let MicroStmt::Assign { value, .. } = &stmts[at].stmt else { return None };
     let mut read = BTreeSet::new();
     collect_expr_vars(value, &mut read);
     let reads_memory = expr_reads_memory(value);
     let undisturbed = stmts[at + 1..].iter().all(|s| match &s.stmt {
-        MicroStmt::Assign { dst, .. } => !read.contains(dst),
+        MicroStmt::Assign { dst, .. } => !read.iter().any(|r| ssa_root(r) == ssa_root(dst)),
         MicroStmt::Nop => true,
         MicroStmt::Store { .. } => !reads_memory,
         _ => false,
@@ -1387,6 +1399,58 @@ fn saved_entries(blocks: &[SsaBlock], stack_pointer: Option<&str>, word_bytes: O
     (saved, stored_at)
 }
 
+/// Iterated-dominance-frontier phi placement (Cytron et al.): the registers
+/// each block merges, given where each is defined.
+fn place_phis(n: usize, df: &[BTreeSet<usize>], defsites: &HashMap<String, BTreeSet<usize>>) -> Vec<Vec<Phi>> {
+    let mut phi_vars_per_block: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    for (var, sites) in defsites {
+        let mut worklist: Vec<usize> = sites.iter().copied().collect();
+        let mut on_worklist: BTreeSet<usize> = sites.clone();
+        let mut has_phi: BTreeSet<usize> = BTreeSet::new();
+        while let Some(b) = worklist.pop() {
+            for &d in &df[b] {
+                if has_phi.insert(d) {
+                    phi_vars_per_block[d].insert(var.clone());
+                    if on_worklist.insert(d) {
+                        worklist.push(d);
+                    }
+                }
+            }
+        }
+    }
+    phi_vars_per_block
+        .into_iter()
+        .map(|vs| vs.into_iter().map(|var| Phi { var, dst: String::new(), inputs: Vec::new() }).collect())
+        .collect()
+}
+
+/// Where the renaming of the blocks the entry does not reach starts: each such
+/// block with no known predecessor, and, for a cycle of them nothing else leads
+/// into, its lowest block, whose edges from the cycle are then not followed.
+/// Nothing says where such a cycle is entered; its lowest block is a choice, and
+/// an edge not followed only leaves a value unknown that was known.
+fn unreached_roots(succ: &[Vec<usize>], pred: &[Vec<usize>], reached: &[bool]) -> Vec<usize> {
+    let n = reached.len();
+    let mut roots: Vec<usize> = (0..n).filter(|&i| !reached[i] && pred[i].is_empty()).collect();
+    let mut covered = vec![false; n];
+    let mut stack = roots.clone();
+    loop {
+        while let Some(b) = stack.pop() {
+            if std::mem::replace(&mut covered[b], true) {
+                continue;
+            }
+            stack.extend(succ[b].iter().copied().filter(|&s| !reached[s] && !covered[s]));
+        }
+        match (0..n).find(|&i| !reached[i] && !covered[i]) {
+            Some(i) => {
+                roots.push(i);
+                stack.push(i);
+            }
+            None => return roots,
+        }
+    }
+}
+
 fn build_ssa(
     arch: &dyn Arch,
     cfg: &CfgArtifact,
@@ -1428,28 +1492,7 @@ fn build_ssa(
         }
     }
 
-    // Iterated-dominance-frontier phi placement (Cytron et al.).
-    let mut phi_vars_per_block: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
-    for var in &vars {
-        let sites = defsites.get(var).cloned().unwrap_or_default();
-        let mut worklist: Vec<usize> = sites.iter().copied().collect();
-        let mut on_worklist: BTreeSet<usize> = sites.clone();
-        let mut has_phi: BTreeSet<usize> = BTreeSet::new();
-        while let Some(b) = worklist.pop() {
-            for &d in &df[b] {
-                if has_phi.insert(d) {
-                    phi_vars_per_block[d].insert(var.clone());
-                    if on_worklist.insert(d) {
-                        worklist.push(d);
-                    }
-                }
-            }
-        }
-    }
-    let mut phis: Vec<Vec<Phi>> = phi_vars_per_block
-        .into_iter()
-        .map(|vs| vs.into_iter().map(|var| Phi { var, dst: String::new(), inputs: Vec::new() }).collect())
-        .collect();
+    let mut phis = place_phis(n, &df, &defsites);
 
     let mut stacks: HashMap<String, Vec<String>> = HashMap::new();
     let mut counters: HashMap<String, u32> = HashMap::new();
@@ -1484,25 +1527,101 @@ fn build_ssa(
         &mut ret_sites,
     );
 
+    // The blocks the walk never reached — the target of an indirect jump nothing
+    // resolved, a landing pad only the unwinder enters, and what only they lead
+    // to — are renamed too, as a function of their own: entered, from somewhere
+    // no branch the engine read says, at each block with no known predecessor.
+    // There every register is a fresh version defined nowhere, what the block's
+    // own statements write is what it reads after, and a block they lead to
+    // merges what its known predecessors leave with phis, as any block does.
+    //
+    // Left with the lift's bare register names, these blocks were read by every
+    // later pass as if `rcx` were one SSA name: one block's `mov %r15,%rcx` made
+    // copy propagation rewrite every other such block's `rcx` to `r15`, and the
+    // call's own argument, then read by nothing, was removed as dead. On a jump
+    // table nothing resolved, that printed each arm's call with the arguments of
+    // another (D12).
+    //
+    // What they leave is fed into the phis of a reached block they jump to: that
+    // edge is one the engine read, and a phi missing its input was collapsed by
+    // copy propagation to what the other edges bring, while what an arm computed
+    // for the join was removed as read by nothing. A `ret` here is still no
+    // evidence of a float return, as before these blocks were renamed.
+    let reached = visited.clone();
+    let walked_rets = ret_sites.len();
+    if reached.iter().any(|r| !r) {
+        let roots = unreached_roots(&succ, &pred, &reached);
+        let mut is_root = vec![false; n];
+        for &r in &roots {
+            is_root[r] = true;
+        }
+        let region_pred: Vec<Vec<usize>> =
+            (0..n).map(|i| if reached[i] || is_root[i] { Vec::new() } else { pred[i].clone() }).collect();
+        let region_idom = idom_from_roots(n, &region_pred, &roots);
+        let region_df = dominance_frontier(n, &region_pred, &region_idom);
+        let region_children = dom_children(&region_idom);
+        // A root defines every register: what was there when it was entered.
+        let region_sites: HashMap<String, BTreeSet<usize>> = vars
+            .iter()
+            .map(|v| {
+                let mut sites: BTreeSet<usize> = roots.iter().copied().collect();
+                sites.extend(defsites.get(v).into_iter().flatten().copied().filter(|&b| !reached[b]));
+                (v.clone(), sites)
+            })
+            .collect();
+        for (i, block_phis) in place_phis(n, &region_df, &region_sites).into_iter().enumerate() {
+            if !reached[i] {
+                phis[i] = block_phis;
+            }
+        }
+        // The walk starts at every block the virtual entry dominates directly: each
+        // root, and each block paths from two roots first meet at. Such a meeting
+        // block has a phi for every register, roots defining them all, so what is
+        // pushed under its phis is never read; it stands there so that nothing
+        // from the reached blocks could be.
+        let tops: Vec<usize> = (0..n).filter(|&i| !reached[i] && region_idom[i].is_none()).collect();
+        for &top in &tops {
+            for v in &vars {
+                let name = fresh(v, &mut counters);
+                defs.insert(name.clone(), MicroExpr::Unknown(format!("{v}@unreached")));
+                stacks.entry(v.clone()).or_default().push(name);
+            }
+            rename_tree(
+                top,
+                arch,
+                cfg,
+                lifted,
+                &succ,
+                &region_children,
+                &mut phis,
+                &mut stacks,
+                &mut counters,
+                &mut defs,
+                &mut out_stmts,
+                &mut end_flags_name,
+                &mut visited,
+                float_ret,
+                float_ret2,
+                &mut ret_sites,
+            );
+            for v in &vars {
+                if let Some(stack) = stacks.get_mut(v) {
+                    stack.pop();
+                }
+            }
+        }
+        ret_sites.truncate(walked_rets);
+        debug_assert!(visited.iter().all(|&v| v), "every block is renamed");
+    }
+
     let unknown = MicroExpr::Unknown("no-flags-reached".to_string());
     let mut blocks: Vec<SsaBlock> = cfg
         .blocks
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            // Blocks the dominator-tree walk never reached (unreachable code)
-            // still get an artifact entry — never silently dropped — just
-            // without renaming applied (nothing sound to rename against).
-            let stmts = if visited[i] {
-                std::mem::take(&mut out_stmts[i])
-            } else {
-                lifted.blocks[i]
-                    .stmts
-                    .iter()
-                    .map(|s| SsaStmt { va: s.va, stmt: s.stmt.clone() })
-                    .collect()
-            };
-            let condition = if b.terminator == "cjmp" && visited[i] {
+            let stmts = std::mem::take(&mut out_stmts[i]);
+            let condition = if b.terminator == "cjmp" && reached[i] {
                 let mnemonic = b.insns.last().map(|ins| ins.mnemonic.clone());
                 mnemonic.map(|m| {
                     let flags_value = end_flags_name[i].as_ref().and_then(|n| defs.get(n)).unwrap_or(&unknown);
@@ -1510,7 +1629,7 @@ fn build_ssa(
                 })
             } else if b.terminator == "cjmp" {
                 let mnemonic = b.insns.last().map(|ins| ins.mnemonic.clone());
-                mnemonic.and_then(|m| unrenamed_condition(arch, &m, &stmts))
+                mnemonic.and_then(|m| unreached_condition(arch, &m, &stmts))
             } else {
                 None
             };
@@ -1520,7 +1639,7 @@ fn build_ssa(
                 end: b.end,
                 terminator: b.terminator.clone(),
                 successors: b.successors.clone(),
-                phis: if visited[i] { std::mem::take(&mut phis[i]) } else { Vec::new() },
+                phis: std::mem::take(&mut phis[i]),
                 stmts,
                 condition,
             }
@@ -1728,14 +1847,14 @@ mod tests {
             dst: FLAGS_VAR.to_string(),
             value: MicroExpr::compare(CmpKind::Result, MicroExpr::var("r15"), MicroExpr::constant(0, 64)),
         };
-        let cond = unrenamed_condition(&arch, "je", &[at(flags.clone())]);
+        let cond = unreached_condition(&arch, "je", &[at(flags.clone())]);
         assert_eq!(cond, Some(MicroExpr::binary(n0xis_arch::BinOp::Eq, MicroExpr::var("r15"), MicroExpr::constant(0, 64))));
         // Nothing set in the block: what they say is not known here.
-        assert_eq!(unrenamed_condition(&arch, "je", &[]), None);
+        assert_eq!(unreached_condition(&arch, "je", &[]), None);
         // What the flags read was written since, under one bare name: no version
         // tells the two apart, so the condition cannot be spelled.
         let later = at(MicroStmt::Assign { dst: "r15".to_string(), value: MicroExpr::constant(1, 64) });
-        assert_eq!(unrenamed_condition(&arch, "je", &[at(flags), later]), None);
+        assert_eq!(unreached_condition(&arch, "je", &[at(flags), later]), None);
         // `lock decq (%rax); jne` in such a block: its flags are of what it read
         // before the store, and the store is after them.
         let dec = at(MicroStmt::Assign {
@@ -1743,14 +1862,14 @@ mod tests {
             value: MicroExpr::intrinsic("__flags_dec", vec![MicroExpr::var("old")]),
         });
         let store = at(MicroStmt::Store { addr: MicroExpr::var("rax"), value: MicroExpr::var("old"), bits: 64 });
-        assert!(matches!(unrenamed_condition(&arch, "jne", &[dec, store]), Some(MicroExpr::Binary(n0xis_arch::BinOp::Ne, ..))));
+        assert!(matches!(unreached_condition(&arch, "jne", &[dec, store]), Some(MicroExpr::Binary(n0xis_arch::BinOp::Ne, ..))));
         // A flag read from memory, past a store.
         let from_memory = MicroStmt::Assign {
             dst: FLAGS_VAR.to_string(),
             value: MicroExpr::compare(CmpKind::Cmp, MicroExpr::load(MicroExpr::var("rdi"), 64, false), MicroExpr::constant(0, 64)),
         };
         let store = at(MicroStmt::Store { addr: MicroExpr::var("rsi"), value: MicroExpr::constant(1, 64), bits: 64 });
-        assert_eq!(unrenamed_condition(&arch, "je", &[at(from_memory), store]), None);
+        assert_eq!(unreached_condition(&arch, "je", &[at(from_memory), store]), None);
     }
 
     #[test]

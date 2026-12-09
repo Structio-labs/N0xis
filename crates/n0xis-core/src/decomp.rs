@@ -733,8 +733,22 @@ enum PhiGivesValue {
 /// versions are bookkeeping the text does not show. A statement the renderer drops
 /// (a flags write, a call's clobbering of a register) gives its name no line, which
 /// is how a body comes to read `rcx.1`: nothing on the page says what it holds.
+///
+/// A version nothing defines, neither a statement nor a phi, is what a register held
+/// when a block no branch the engine read leads to was entered: one per such block
+/// (see `build_ssa`). It is counted once per register, as the lift's bare name it
+/// replaced was, so that a body behind a jump nothing resolved is not marked once for
+/// every block of it.
 fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue) -> usize {
     let mut given: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut defined: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for b in blocks {
+        defined.extend(b.phis.iter().map(|p| p.dst.as_str()));
+        defined.extend(b.stmts.iter().filter_map(|s| match &s.stmt {
+            n0xis_arch::MicroStmt::Assign { dst, .. } | n0xis_arch::MicroStmt::Call { ret: Some(dst), .. } => Some(dst.as_str()),
+            _ => None,
+        }));
+    }
     for b in blocks {
         if matches!(phis, PhiGivesValue::Yes) {
             given.extend(b.phis.iter().map(|p| names.var_display(&p.dst)));
@@ -757,7 +771,10 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
         for v in read {
             let entry = v.ends_with(".0");
             let bookkeeping = names.is_stack_variable(&v);
-            let shown = names.var_display(&v);
+            let shown = match v.split_once('.') {
+                Some((register, _)) if !defined.contains(v.as_str()) => names.var_display(register),
+                _ => names.var_display(&v),
+            };
             if !entry && !bookkeeping && !given.contains(&shown) {
                 unset.insert(shown);
             }
