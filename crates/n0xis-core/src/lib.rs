@@ -158,7 +158,7 @@ pub use xref::{CodeReferences, StatedValues, build_xref_index_with, indexed_kind
     ElementRef, HeldIn, IndexedDispatch, LandsOn, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
 pub use strings::{find_strings, utf16_strings, utf8_strings, FoundString, StringEncoding};
 pub use literals::{cut_run, CutBy, CutKind, LiteralCuts, LiteralEvidence, LiteralRefs, NotCut, CODE_PAIR_MAX_LEN, CODE_PAIR_WINDOW};
-pub use xref_string::{StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
+pub use xref_string::{RuntimeStrings, StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
 
 use n0xis_arch::Arch;
 use n0xis_sources::{MemorySource, ModuleProvider, SymbolProvider};

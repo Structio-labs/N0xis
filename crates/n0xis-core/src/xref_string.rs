@@ -61,9 +61,33 @@ pub struct StringXrefInput {
     /// Whether a string here ends at a NUL. Where it does not, a reference before the
     /// text says nothing of the text ([`StringOccurrences::find`]).
     pub strings_are_terminated: bool,
-    /// The runtime string objects UTF-16 text here may be the text of, where the
-    /// image's runtime is one whose layout is known; `None` on any other image.
-    pub string_objects: Option<StringObjects>,
+    /// Whether this answer read the runtime's string objects: the objects UTF-16
+    /// text here may be the text of, an image whose runtime keeps none, or a
+    /// source that was not read for its runtime at all.
+    pub string_objects: RuntimeStrings,
+}
+
+/// What an answer knows of the runtime's string objects. Three cases, because
+/// "this image has none" and "this source was not asked" give the same answer
+/// and must not read the same: the second says what it did not look for.
+#[derive(Clone, Debug)]
+pub enum RuntimeStrings {
+    /// An image file whose runtime keeps its literals as string objects.
+    Objects(StringObjects),
+    /// An image file whose runtime the engine reads, and keeps no such objects.
+    NoneInThisImage,
+    /// A process or a snapshot: not read for its runtime.
+    NotRead,
+}
+
+impl RuntimeStrings {
+    /// The objects, where there are any to look for.
+    pub fn objects(&self) -> Option<&StringObjects> {
+        match self {
+            Self::Objects(o) => Some(o),
+            Self::NoneInThisImage | Self::NotRead => None,
+        }
+    }
 }
 
 impl StringXrefInput {
@@ -81,7 +105,7 @@ impl StringXrefInput {
             references: Default::default(),
             words,
             strings_are_terminated: true,
-            string_objects: None,
+            string_objects: RuntimeStrings::NoneInThisImage,
         }
     }
 }
@@ -135,6 +159,10 @@ impl StringObjects {
     /// whose string start [`Encoded::find`] finds.
     const NOT_SEARCHED: &'static str =
         "a reference to a runtime string object whose text has a NUL unit before the match, or starts more than 4096 bytes before it";
+    /// Said by every answer on a process or a snapshot: string objects are looked
+    /// for only in an image file, where the runtime is read from its header.
+    pub const NOT_READ_LIVE: &'static str =
+        "a reference to a runtime string object (a NativeAOT program's literal): looked for in an image file only, not in a process or a snapshot";
 }
 
 /// Each place a query's text is in a window of data, in each encoding it is
@@ -317,8 +345,10 @@ impl StringXrefPass {
         if !input.strings_are_terminated {
             not_searched.push("a reference to bytes before the text: this image cuts its strings by a length, so those are other strings");
         }
-        if input.string_objects.is_some() {
-            not_searched.push(StringObjects::NOT_SEARCHED);
+        match input.string_objects {
+            RuntimeStrings::Objects(_) => not_searched.push(StringObjects::NOT_SEARCHED),
+            RuntimeStrings::NotRead => not_searched.push(StringObjects::NOT_READ_LIVE),
+            RuntimeStrings::NoneInThisImage => {}
         }
         let searched = StringSearched {
             code: input.code.iter().map(|&(start, size)| SearchedCode { start, size: size as u64 }).collect(),
@@ -330,7 +360,7 @@ impl StringXrefPass {
         }
 
         let data = ctx.source.read(input.data_start, input.data_size)?;
-        let occurrences = StringOccurrences::find(&data, input.data_start, &input.query, input.strings_are_terminated, input.string_objects.as_ref());
+        let occurrences = StringOccurrences::find(&data, input.data_start, &input.query, input.strings_are_terminated, input.string_objects.objects());
         // Every reference that reaches an occurrence, as (occurrence, row). One
         // sweep answers every occurrence at once. Each occurrence used to filter the
         // whole decoded window, which had to be held to be filtered again, and took
@@ -526,11 +556,11 @@ mod tests {
         (snap, data)
     }
 
-    fn objects_here() -> Option<StringObjects> {
-        Some(StringObjects { image: vec![(Va(0x1000), 0x2000)] })
+    fn objects_here() -> RuntimeStrings {
+        RuntimeStrings::Objects(StringObjects { image: vec![(Va(0x1000), 0x2000)] })
     }
 
-    fn search(snap: &Snapshot, query: &str, string_objects: Option<StringObjects>) -> StringXrefArtifact {
+    fn search(snap: &Snapshot, query: &str, string_objects: RuntimeStrings) -> StringXrefArtifact {
         let arch = X64::new();
         let ctx = Ctx::new(snap, &arch);
         let input = StringXrefInput { string_objects, ..StringXrefInput::of_code(Va(0x2000), 0x2E, vec![(Va(0x1000), 15)], query.into(), 10) };
@@ -565,7 +595,7 @@ mod tests {
 
         // A word of data holding the object reaches the text as well.
         let (_, data) = string_object(0x1000, 12);
-        assert!(StringOccurrences::find(&data, Va(0x2000), "PLANTED_TEXT", true, objects_here().as_ref()).reaches(0x2008));
+        assert!(StringOccurrences::find(&data, Va(0x2000), "PLANTED_TEXT", true, objects_here().objects()).reaches(0x2008));
     }
 
     /// Only a whole object is one: a count that is not the text's length, or a type
@@ -579,10 +609,21 @@ mod tests {
             assert_eq!(only_the_text(&search(&snap, "PLANTED_TEXT", objects_here())), vec![(Va(0x1007), None)], "{why}");
         }
         let (snap, data) = string_object(0x1000, 12);
-        let art = search(&snap, "PLANTED_TEXT", None);
+        let art = search(&snap, "PLANTED_TEXT", RuntimeStrings::NoneInThisImage);
         assert_eq!(only_the_text(&art), vec![(Va(0x1007), None)]);
         assert!(!art.searched.not_searched.contains(&StringObjects::NOT_SEARCHED));
+        assert!(!art.searched.not_searched.contains(&StringObjects::NOT_READ_LIVE));
         assert!(!StringOccurrences::find(&data, Va(0x2000), "PLANTED_TEXT", true, None).reaches(0x2008));
+    }
+
+    /// A process or a snapshot is not read for its runtime: the header reference is
+    /// not found there, and the answer names that form among what it did not look for.
+    #[test]
+    fn a_source_not_read_for_its_runtime_says_string_objects_were_not_looked_for() {
+        let (snap, _) = string_object(0x1000, 12);
+        let art = search(&snap, "PLANTED_TEXT", RuntimeStrings::NotRead);
+        assert_eq!(art.hits.iter().flat_map(|h| &h.xrefs).filter(|x| x.lands_on.is_some()).count(), 0);
+        assert!(art.searched.not_searched.contains(&StringObjects::NOT_READ_LIVE), "{:?}", art.searched.not_searched);
     }
 
     #[test]
