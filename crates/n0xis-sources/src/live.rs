@@ -649,6 +649,10 @@ impl SymbolProvider for LiveProcess {
         None
     }
 
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
+
 
     // Live export/IAT recovery (parsing each module's PE headers from memory)
     // is a later slice; a live process has no symbols on its own.

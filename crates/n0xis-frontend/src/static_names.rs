@@ -309,6 +309,17 @@ impl SymbolProvider for StaticNames<'_> {
         self.layers.iter().find_map(|layer| layer.provider().slot_target(va))
     }
 
+    /// Only the layer whose name is shown for exactly `va` is asked: a
+    /// prototype is a fact about the method a name names, so the metadata's
+    /// types do not survive a rename or a PDB's name for the same start.
+    fn declared_prototype(&self, va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        let (winner, symbol, _) = self.answer_at(va)?;
+        if symbol.va != va {
+            return None;
+        }
+        self.layers[winner].provider().declared_prototype(va)
+    }
+
     fn symbol_fingerprint(&self) -> String {
         let parts: Vec<String> = self.layers.iter().map(|layer| layer.provider().symbol_fingerprint()).filter(|f| !f.is_empty()).collect();
         parts.join("+")
@@ -325,6 +336,10 @@ mod tests {
 
     impl SymbolProvider for One {
         fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
             None
         }
 

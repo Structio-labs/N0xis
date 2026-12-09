@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 
 use n0xis_sources::MemorySource;
-use n0xis_contracts::Va;
+use n0xis_contracts::{DeclaredPrototype, DeclaredType, Scalar, Va};
 
 use crate::CoreError;
 
@@ -208,10 +208,56 @@ pub struct AotSymbol {
     pub return_type: String,
     /// Human display used in listings — `Void Namespace.Type.Method(Int32, Boolean)`.
     pub display: String,
+    /// What the signature declares, for a prototype: the return type's kind
+    /// and whether the method takes `this`. Not part of the listing, which
+    /// spells the same signature in `return_type` and `signature`.
+    #[serde(skip)]
+    pub prototype: DeclaredPrototype,
     /// Which metadata table this name came from: `"stacktrace"` (the
     /// RVA→token map — framework/generic-heavy) or `"invoke"` (the reflection
     /// InvokeMap — the reflection-registered surface, incl. application methods).
     pub source: &'static str,
+}
+
+impl AotSymbol {
+    /// The method at `rva` named `full`, with the signature at `sig_off`
+    /// spelled for the listing and read for a prototype. One reading for both
+    /// metadata tables, so a name from either carries the same kind of answer.
+    fn new(meta: &Meta<'_>, sig_off: u32, rva: u32, va: Va, full: String, source: &'static str) -> Self {
+        let sig = meta.method_signature(sig_off);
+        let return_type = sig
+            .as_ref()
+            .map(|s| {
+                let mut rf = Formatter::new(meta);
+                rf.emit_type_name(s.ret, false);
+                rf.out
+            })
+            .unwrap_or_default();
+        let parts: Vec<String> = sig
+            .iter()
+            .flat_map(|s| &s.params)
+            .map(|&p| {
+                let mut pf = Formatter::new(meta);
+                // Namespace-qualify parameters: strictly more informative for RE
+                // and matches how the runtime's own stack printer spells them.
+                pf.emit_type_name(p, true);
+                pf.out
+            })
+            .collect();
+        let signature = format!("({})", parts.join(", "));
+        let display = if return_type.is_empty() {
+            format!("{full}{signature}")
+        } else {
+            format!("{return_type} {full}{signature}")
+        };
+        // A signature that could not be read declares nothing: its return is
+        // not `void` but not known, and the prototype says only that.
+        let prototype = match &sig {
+            Some(s) => DeclaredPrototype { ret: meta.declared_type(s.ret, 0), instance: s.calling_convention & SIG_HAS_THIS != 0 },
+            None => DeclaredPrototype { ret: DeclaredType::Opaque(String::new()), instance: false },
+        };
+        AotSymbol { rva, va, name: full, signature, return_type, display, prototype, source }
+    }
 }
 
 /// A `(rva, size)` window into the image.
@@ -546,38 +592,7 @@ fn read_sources(src: &dyn MemorySource, image_base: Va) -> Result<Sources, CoreE
             format!("{type_name}.{name}")
         };
 
-        let (ret, params) = meta.method_signature_types(e.signature_off);
-        let return_type = ret
-            .map(|h| {
-                let mut rf = Formatter::new(&meta);
-                rf.emit_type_name(h, false);
-                rf.out
-            })
-            .unwrap_or_default();
-        let mut parts = Vec::with_capacity(params.len());
-        for p in params {
-            let mut pf = Formatter::new(&meta);
-            // Namespace-qualify parameters: strictly more informative for RE
-            // and matches how the runtime's own stack printer spells them.
-            pf.emit_type_name(p, true);
-            parts.push(pf.out);
-        }
-        let signature = format!("({})", parts.join(", "));
-        let display = if return_type.is_empty() {
-            format!("{full}{signature}")
-        } else {
-            format!("{return_type} {full}{signature}")
-        };
-
-        symbols.push(AotSymbol {
-            rva: e.rva,
-            va: Va(base + e.rva as u64),
-            name: full,
-            signature,
-            return_type,
-            display,
-            source: "stacktrace",
-        });
+        symbols.push(AotSymbol::new(&meta, e.signature_off, e.rva, Va(base + e.rva as u64), full, "stacktrace"));
     }
 
     // The stack-trace map is framework/generic-heavy; the reflection InvokeMap
@@ -596,6 +611,41 @@ fn read_sources(src: &dyn MemorySource, image_base: Va) -> Result<Sources, CoreE
         method_count,
         stacktrace: symbols,
         invoke,
+    })
+}
+
+/// A decoded `MethodSignature`.
+struct MethodSig {
+    calling_convention: u32,
+    ret: Handle,
+    params: Vec<Handle>,
+}
+
+/// `SignatureCallingConvention.HasThis`: an instance method, `this` its first
+/// argument.
+const SIG_HAS_THIS: u32 = 0x20;
+
+/// `TypeAttributes.Interface`.
+const TYPE_ATTR_INTERFACE: u32 = 0x20;
+
+/// The .NET primitive a namespace-qualified type name is, with a width.
+fn system_scalar(qualified: &str) -> Option<Scalar> {
+    Some(match qualified {
+        "System.Boolean" => Scalar::Bool,
+        "System.Byte" => Scalar::U8,
+        "System.SByte" => Scalar::I8,
+        // A UTF-16 code unit.
+        "System.Char" | "System.UInt16" => Scalar::U16,
+        "System.Int16" => Scalar::I16,
+        "System.UInt32" => Scalar::U32,
+        "System.Int32" => Scalar::I32,
+        "System.UInt64" => Scalar::U64,
+        "System.Int64" => Scalar::I64,
+        "System.IntPtr" => Scalar::IntPtr,
+        "System.UIntPtr" => Scalar::UIntPtr,
+        "System.Single" => Scalar::F32,
+        "System.Double" => Scalar::F64,
+        _ => return None,
     })
 }
 
@@ -972,36 +1022,7 @@ fn parse_invoke_map(
         });
         let full = if type_name.is_empty() { mname } else { format!("{type_name}.{mname}") };
 
-        let (ret, params) = meta.method_signature_types(sig_off);
-        let return_type = ret
-            .map(|h| {
-                let mut rf = Formatter::new(meta);
-                rf.emit_type_name(h, false);
-                rf.out
-            })
-            .unwrap_or_default();
-        let mut parts = Vec::with_capacity(params.len());
-        for p in params {
-            let mut pf = Formatter::new(meta);
-            pf.emit_type_name(p, true);
-            parts.push(pf.out);
-        }
-        let signature = format!("({})", parts.join(", "));
-        let display = if return_type.is_empty() {
-            format!("{full}{signature}")
-        } else {
-            format!("{return_type} {full}{signature}")
-        };
-
-        let symbol = AotSymbol {
-            rva,
-            va: Va(base + rva as u64),
-            name: full,
-            signature,
-            return_type,
-            display,
-            source: "invoke",
-        };
+        let symbol = AotSymbol::new(meta, sig_off, rva, Va(base + rva as u64), full, "invoke");
         out.push(InvokeName { symbol, owner });
     }
     Ok(InvokeNames { named: out, refused, type_map, layout: meta.layout })
@@ -1361,16 +1382,86 @@ impl<'a> Meta<'a> {
         std::str::from_utf8(bytes).ok().map(str::to_owned)
     }
 
-    /// `MethodSignature` → `(returnType, parameterTypes)`.
-    fn method_signature_types(&self, off: u32) -> (Option<Handle>, Vec<Handle>) {
-        (|| {
-            let (_cc, o) = self.unsigned(off)?; // callingConvention
-            let (_gpc, o) = self.signed(o)?; // genericParameterCount
-            let (ret, o) = self.handle(o)?; // returnType
-            let (params, _o) = self.handle_collection(o)?; // parameters
-            Some((Some(ret), params))
-        })()
-        .unwrap_or((None, Vec::new()))
+    /// `MethodSignature`: its calling convention, return type and parameters.
+    fn method_signature(&self, off: u32) -> Option<MethodSig> {
+        let (calling_convention, o) = self.unsigned(off)?;
+        let (_gpc, o) = self.signed(o)?; // genericParameterCount
+        let (ret, o) = self.handle(o)?;
+        let (params, _o) = self.handle_collection(o)?;
+        Some(MethodSig { calling_convention, ret, params })
+    }
+
+    /// `TypeDefinition` → `(flags, baseType)`.
+    fn type_flags_and_base(&self, off: u32) -> Option<(u32, Handle)> {
+        let (flags, o) = self.unsigned(off)?;
+        let (base, _o) = self.handle(o)?;
+        Some((flags, base))
+    }
+
+    /// A type of a signature, as much of it as a machine-level prototype can
+    /// use: the .NET primitives by their `System` names, anything the runtime
+    /// passes as an address (a class, an interface, an array, a pointer, a
+    /// managed reference), and the rest — a value type, a generic parameter —
+    /// by name only, since its layout is not read here.
+    ///
+    /// A class and a value type are told apart by what the type definition
+    /// derives from: a value type's base is `System.ValueType` or
+    /// `System.Enum`, which are themselves classes. A type known only by a
+    /// reference to another module carries no base, and is not guessed at.
+    fn declared_type(&self, h: Handle, depth: u32) -> DeclaredType {
+        let name = |qualified: bool| {
+            let mut f = Formatter::new(self);
+            f.emit_type_name(h, qualified);
+            f.out
+        };
+        if depth > 16 {
+            return DeclaredType::Opaque(name(false));
+        }
+        match h.ty {
+            ht::SZARRAY_SIGNATURE | ht::ARRAY_SIGNATURE | ht::POINTER_SIGNATURE | ht::BY_REFERENCE_SIGNATURE | ht::FUNCTION_POINTER_SIGNATURE => {
+                DeclaredType::Pointer(name(false))
+            }
+            ht::TYPE_SPECIFICATION => match self.type_specification(h.off) {
+                Some(sig) => self.declared_type(sig, depth + 1),
+                None => DeclaredType::Opaque(name(false)),
+            },
+            // `List<T>` is a class and `Nullable<T>` a value type: the generic
+            // definition says which, and the name is the definition's.
+            ht::TYPE_INSTANTIATION_SIGNATURE => match self.type_instantiation(h.off).map(|g| self.declared_type(g, depth + 1)) {
+                Some(DeclaredType::Pointer(_)) => DeclaredType::Pointer(name(false)),
+                _ => DeclaredType::Opaque(name(false)),
+            },
+            ht::TYPE_DEFINITION | ht::TYPE_REFERENCE => {
+                let qualified = name(true);
+                if qualified == "System.Void" {
+                    return DeclaredType::Void;
+                }
+                if let Some(s) = system_scalar(&qualified) {
+                    return DeclaredType::Scalar(s);
+                }
+                if matches!(qualified.as_str(), "System.String" | "System.Object") {
+                    return DeclaredType::Pointer(name(false));
+                }
+                if h.ty == ht::TYPE_REFERENCE {
+                    return DeclaredType::Opaque(name(false));
+                }
+                let Some((flags, base)) = self.type_flags_and_base(h.off) else { return DeclaredType::Opaque(name(false)) };
+                if flags & TYPE_ATTR_INTERFACE != 0 {
+                    return DeclaredType::Pointer(name(false));
+                }
+                if base.is_null() {
+                    return DeclaredType::Opaque(name(false));
+                }
+                let mut f = Formatter::new(self);
+                f.emit_type_name(base, true);
+                match f.out.as_str() {
+                    "System.ValueType" | "System.Enum" => DeclaredType::Opaque(name(false)),
+                    "" => DeclaredType::Opaque(name(false)),
+                    _ => DeclaredType::Pointer(name(false)),
+                }
+            }
+            _ => DeclaredType::Opaque(name(false)),
+        }
     }
 
     // Record accessors return only the members the formatter needs.

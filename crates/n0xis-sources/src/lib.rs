@@ -164,7 +164,7 @@ pub use window::{
     Screenshot, WindowInfo,
 };
 
-use n0xis_contracts::{Module, Symbol, Va};
+use n0xis_contracts::{DeclaredPrototype, Module, Symbol, Va};
 
 /// A defined data object an image names (an ELF `STT_OBJECT`), with the size
 /// its symbol states.
@@ -628,6 +628,17 @@ pub trait SymbolProvider {
     /// compiler is what makes each wrapper here say what it does.
     fn slot_target(&self, va: Va) -> Option<Va>;
 
+    /// The prototype the image's own tables declare for the function starting
+    /// exactly at `va` — a NativeAOT image's method metadata — when the name
+    /// shown for `va` is the one those tables give. `None` everywhere else: a
+    /// name from another source (a rename, a PDB) is not the method the table
+    /// describes, and an address inside a method is not its start.
+    ///
+    /// Required, with no default, for the reason [`Self::slot_target`] is: a
+    /// wrapper that kept a default would answer "nothing declared" for every
+    /// address on a green build.
+    fn declared_prototype(&self, va: Va) -> Option<DeclaredPrototype>;
+
     /// The **authoritative** byte length of the function starting at `va`, when
     /// the format states it rather than leaving it to be inferred.
     ///
@@ -712,6 +723,19 @@ impl SymbolProvider for ChainedSymbols<'_> {
         self.primary.slot_target(va).or_else(|| self.fallback.slot_target(va))
     }
 
+    /// Asked of the provider whose name [`Self::symbol_at`] gives, and only
+    /// when that name starts at `va`: a prototype belongs to the name shown.
+    fn declared_prototype(&self, va: Va) -> Option<DeclaredPrototype> {
+        // The same choice `symbol_at` makes: the later start is the tighter fit.
+        let (winner, symbol): (&dyn SymbolProvider, Symbol) = match (self.primary.symbol_at(va), self.fallback.symbol_at(va)) {
+            (Some(a), Some(b)) if b.va.0 > a.va.0 => (self.fallback, b),
+            (Some(a), _) => (self.primary, a),
+            (None, Some(b)) => (self.fallback, b),
+            (None, None) => return None,
+        };
+        if symbol.va == va { winner.declared_prototype(va) } else { None }
+    }
+
     fn symbol_fingerprint(&self) -> String {
         let (a, b) = (self.primary.symbol_fingerprint(), self.fallback.symbol_fingerprint());
         if a.is_empty() && b.is_empty() { String::new() } else { format!("{a}+{b}") }
@@ -743,6 +767,10 @@ mod chain_tests {
             None
         }
 
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+            None
+        }
+
         fn symbol_at(&self, va: Va) -> Option<Symbol> {
             (va.0 >= self.at).then(|| Symbol { va: Va(self.at), module: "m".into(), name: self.name.into(), kind: SymKind::Function })
         }
@@ -755,6 +783,10 @@ mod chain_tests {
     }
     impl SymbolProvider for Exact {
         fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
             None
         }
 

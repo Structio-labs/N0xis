@@ -58,10 +58,23 @@ impl Takes {
 #[derive(Clone, Copy, Debug)]
 enum Callee {
     Known(&'static KnownSignature),
+    /// A body whose return the image declares ([`crate::declared`]): what it gives
+    /// back is the declaration's; what it takes is still its body's to show.
+    Declared { body: Va, returns: Returned },
     /// A printf-family call whose format is known here: this many, read off the format.
     Counted(usize),
     Body(Va),
     Unknown,
+}
+
+/// What a declared callee gives back.
+#[derive(Clone, Copy, Debug)]
+enum Returned {
+    Nothing,
+    /// In the integer return register, this much of it.
+    Register(Defines),
+    /// A value, not in the integer return register (a float).
+    Elsewhere,
 }
 
 /// What a function's own body says, before anything it calls is asked.
@@ -228,9 +241,17 @@ fn callee_of(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) -> Callee {
     if let Some(sig) = name.and_then(|n| known_signature(n.rsplit('!').next().unwrap_or(n))) {
         return Callee::Known(sig);
     }
-    match va {
-        Some(va) => Callee::Body(ctx.symbols.and_then(|s| s.thunk_to(va)).unwrap_or(va)),
-        None => Callee::Unknown,
+    let Some(va) = va else { return Callee::Unknown };
+    let body = ctx.symbols.and_then(|s| s.thunk_to(va)).unwrap_or(va);
+    let word = ctx.arch.pointer_size().map(|bytes| n0xis_arch::Bits::from(bytes) * 8);
+    let returns = crate::declared::declared_at(ctx, va).zip(word).and_then(|(d, word)| match &d.ret {
+        n0xis_contracts::DeclaredType::Void => Some(Returned::Nothing),
+        n0xis_contracts::DeclaredType::Scalar(s) if s.is_float() => Some(Returned::Elsewhere),
+        ret => crate::declared::defines(ret, word).map(Returned::Register),
+    });
+    match returns {
+        Some(returns) => Callee::Declared { body, returns },
+        None => Callee::Body(body),
     }
 }
 
@@ -592,7 +613,7 @@ fn takes_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Takes {
         Callee::Known(sig) => Takes::Exactly(sig.params.len()),
         Callee::Counted(n) => Takes::Exactly(n),
         Callee::Unknown => Takes::AtLeast(0),
-        Callee::Body(va) => takes_of_body(ctx, id, va, depth),
+        Callee::Body(va) | Callee::Declared { body: va, .. } => takes_of_body(ctx, id, va, depth),
     }
 }
 
@@ -930,6 +951,8 @@ fn gives_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Gives {
     match callee {
         Callee::Known(sig) if sig.ret.is_some() => Gives::Value,
         Callee::Known(_) => Gives::Nothing,
+        Callee::Declared { returns: Returned::Nothing, .. } => Gives::Nothing,
+        Callee::Declared { .. } => Gives::Value,
         Callee::Counted(_) => Gives::Value,
         Callee::Unknown => Gives::Unknown,
         Callee::Body(_) if depth == 0 => Gives::Unknown,
@@ -992,6 +1015,12 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
         let word = ctx.arch.pointer_size().map(|bytes| n0xis_arch::Bits::from(bytes) * 8)?;
         let (bits, signed) = crate::signatures::declared_width(sig.ret?, word)?;
         return Some(Defines { bits, signed, whole: true });
+    }
+    if let Callee::Declared { returns, .. } = callee {
+        return match returns {
+            Returned::Register(d) => Some(d),
+            Returned::Nothing | Returned::Elsewhere => None,
+        };
     }
     let Callee::Body(va) = callee else { return None };
     if depth == 0 {
@@ -1967,6 +1996,10 @@ mod tests {
         fn slot_target(&self, _va: Va) -> Option<Va> {
             None
         }
+
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+            None
+        }
         fn symbol_at(&self, va: Va) -> Option<n0xis_contracts::Symbol> {
             (va.0 == H).then(|| n0xis_contracts::Symbol { va: Va(H), module: String::new(), name: "the_export".into(), kind: n0xis_contracts::SymKind::Function })
         }
@@ -1998,6 +2031,10 @@ mod tests {
     struct PrintfAt;
     impl n0xis_sources::SymbolProvider for PrintfAt {
         fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
             None
         }
         fn symbol_at(&self, va: Va) -> Option<n0xis_contracts::Symbol> {
@@ -2283,6 +2320,10 @@ mod tests {
     struct NamesMalloc;
     impl n0xis_sources::SymbolProvider for NamesMalloc {
         fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
             None
         }
         fn symbol_at(&self, va: Va) -> Option<n0xis_contracts::Symbol> {

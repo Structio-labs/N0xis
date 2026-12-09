@@ -196,7 +196,7 @@ impl Pass for DecompPass {
         "decomp.pseudo"
     }
 
-    fn run(&self, ctx: &Ctx, input: DecompInput) -> Result<PseudoFunction, CoreError> {
+    fn run(&self, ctx: &Ctx, mut input: DecompInput) -> Result<PseudoFunction, CoreError> {
         let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, input.cfg)?;
 
         let mut ssa = SsaPass.run(ctx, cfg.clone())?;
@@ -207,6 +207,16 @@ impl Pass for DecompPass {
         // opaque — then applied to whichever style's own IR is rendered.
         let mut opt = OptimizePass.run(ctx, ssa.clone())?;
         let mut types = TypeInferPass.run(ctx, TypeInferInput { cfg: cfg.clone(), blocks: opt.blocks.clone(), float_return: opt.float_return, float_return_pair: opt.float_return_pair, raw_flow: opt.raw_flow.clone() })?;
+        // What the image declares for this function (`crate::declared`): its
+        // return type is already in `types`; an instance method's first
+        // argument is `this`, a name given beneath the user's own, so a rename
+        // of that register still wins.
+        let declared = crate::declared::declared_at(ctx, cfg.start);
+        if declared.as_ref().is_some_and(|d| d.instance)
+            && let Some(first) = crate::typeinfer::abi_arg_regs(ctx).first()
+        {
+            input.var_names.entry(first.to_string()).or_insert_with(|| "this".to_string());
+        }
         // Apply user C-type overrides FIRST (while names are still the synthesized
         // keys the overrides are stored under): a local gets a `type_override`, a
         // parameter's `ty` is replaced, and `"@return"` sets the signature return.
@@ -396,7 +406,10 @@ impl Pass for DecompPass {
                 .and_then(crate::classlayout::ctor_class_of)
                 .is_some(),
         );
-        let signature = format_signature(crate::unnamed_at(ctx, cfg.start), &types.signature, own_name.as_deref());
+        // A declared return type the line cannot show is named beside the
+        // code's, unless the user stated the return.
+        let ret_note = declared.as_ref().filter(|_| !input.var_types.contains_key("@return")).and_then(|d| crate::declared::unshown_return(&d.ret));
+        let signature = format_signature(crate::unnamed_at(ctx, cfg.start), &types.signature, own_name.as_deref(), ret_note);
         // The registers a reader would take for a parameter or a result; what a callee
         // preserves is the caller's by definition, and a save says so where it goes.
         let could_be_param: std::collections::HashSet<String> = crate::typeinfer::abi_arg_regs(ctx)
@@ -539,7 +552,7 @@ impl Pass for DecompPass {
 /// `name` is the function's own recovered name when a symbol source knows it —
 /// an export table, or an imported IL2CPP index (Phase 12). Absent, the address
 /// stands in as it always did, so a target with no symbols renders unchanged.
-fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, name: Option<&str>) -> String {
+fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, name: Option<&str>, ret_note: Option<&str>) -> String {
     // A *demangled* name is already a complete C++ prototype — return type,
     // qualified name, and its own (real, source-level) parameter list, e.g.
     // `unsigned short __cdecl SomeLib::SomeMethod(struct … *, unsigned int,
@@ -579,6 +592,11 @@ fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, n
             })
             .collect::<Vec<_>>()
             .join(", ")
+    };
+    // `*/` inside the note would end the comment early.
+    let ret = match ret_note {
+        Some(note) => format!("{ret} /* declared {} */", note.replace("*/", "* /")),
+        None => ret,
     };
     match name {
         Some(n) => format!("{ret} {n}({params})"),
@@ -1810,6 +1828,10 @@ mod tests {
                 None
             }
 
+            fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+                None
+            }
+
 
             fn symbol_at(&self, va: Va) -> Option<Symbol> {
                 // A global spanning [0x4000, 0x4100): answers for any interior
@@ -1967,7 +1989,7 @@ mod tests {
         // `uint32_t <full-prototype>(uint64_t rcx, …)` seen on MSVC exports.
         let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
         let name = "unsigned short __cdecl SomeLib::ReadValue(struct SomeLib::SomeFile *, unsigned int, unsigned int)";
-        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1940)), &sig, Some(name)), name);
+        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1940)), &sig, Some(name), None), name);
     }
 
     #[test]
@@ -1975,7 +1997,7 @@ mod tests {
         // A plain C export (no parenthesized arg list) keeps the recovered
         // `ret name(params)` rendering — only a full prototype is verbatim.
         let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
-        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &sig, Some("Compress")), "void Compress(void)");
+        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &sig, Some("Compress"), None), "void Compress(void)");
     }
 
     #[test]
@@ -2096,9 +2118,9 @@ mod tests {
     #[test]
     fn an_unmeasured_parameter_list_renders_as_unspecified_not_as_none() {
         let unknown = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: false };
-        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &unknown, Some("f")), "void f()");
+        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &unknown, Some("f"), None), "void f()");
         let none = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
-        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &none, Some("f")), "void f(void)");
+        assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &none, Some("f"), None), "void f(void)");
     }
 
 

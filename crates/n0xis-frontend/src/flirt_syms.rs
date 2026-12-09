@@ -46,6 +46,10 @@ impl SymbolProvider for FlirtSymbols<'_> {
         None
     }
 
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
+
 
     fn symbol_at(&self, va: Va) -> Option<Symbol> {
         if self.db.is_empty() {

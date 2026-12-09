@@ -167,6 +167,10 @@ impl SymbolProvider for Snapshot {
         None
     }
 
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
+
 
     fn symbol_at(&self, va: Va) -> Option<Symbol> {
         self.symbols.get(&va.0).cloned()

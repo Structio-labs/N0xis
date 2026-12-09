@@ -31,7 +31,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use n0xis_contracts::{SymKind, Symbol, Va};
+use n0xis_contracts::{DeclaredPrototype, SymKind, Symbol, Va};
 use n0xis_project::annotate::Scope;
 use n0xis_sources::{ImageFormat, ImageSource, MemorySource, SymbolProvider};
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ use crate::source::Src;
 /// Bumped whenever what is kept changes — the reader of the metadata, the
 /// stub rule, this layout — so a table kept by an older build is read again
 /// instead of served.
-const GENERATION: &str = "aot2";
+const GENERATION: &str = "aot3";
 
 /// How a name of this layer was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +66,13 @@ struct Table {
     /// Byte length of each name in `blob`, in the order of `rvas`.
     lens: Vec<u32>,
     blob: String,
+    /// Index into `prototypes` of each name's declared prototype, in the order
+    /// of `rvas`. A body behind a stub carries the stub's: it is that method;
+    /// `None` where the stubs that name it declare different ones (overloads
+    /// of one name), since the body is one of them and not both.
+    prototype: Vec<Option<u32>>,
+    /// The distinct prototypes: a few hundred serve 170 000 methods.
+    prototypes: Vec<DeclaredPrototype>,
     /// Byte offset of each name in `blob`; derived on load, not kept.
     #[serde(skip)]
     starts: Vec<u32>,
@@ -74,7 +81,10 @@ struct Table {
 impl Table {
     fn index(mut self) -> Option<Self> {
         let n = self.rvas.len();
-        if self.behind.len() != n || self.lens.len() != n {
+        if self.behind.len() != n || self.lens.len() != n || self.prototype.len() != n {
+            return None;
+        }
+        if self.prototype.iter().flatten().any(|&p| p as usize >= self.prototypes.len()) {
             return None;
         }
         let mut at = 0u32;
@@ -138,6 +148,14 @@ impl AotNames {
         };
         Some((self.table.name(i)?, how))
     }
+
+    /// The prototype the metadata declares for the method starting exactly at
+    /// `va`.
+    fn prototype_at(&self, va: Va) -> Option<&DeclaredPrototype> {
+        let rva = u32::try_from(va.0.checked_sub(self.base)?).ok()?;
+        let i = self.table.rvas.binary_search(&rva).ok()?;
+        self.table.prototypes.get((*self.table.prototype.get(i)?)? as usize)
+    }
 }
 
 impl SymbolProvider for AotNames {
@@ -149,6 +167,10 @@ impl SymbolProvider for AotNames {
     /// Method names, not relocations.
     fn slot_target(&self, _va: Va) -> Option<Va> {
         None
+    }
+
+    fn declared_prototype(&self, va: Va) -> Option<DeclaredPrototype> {
+        self.prototype_at(va).cloned()
     }
 
     /// An artifact cached before these names were read must not be served
@@ -232,45 +254,57 @@ fn stub_target(src: &dyn MemorySource, base: u64, rva: u32) -> Option<u32> {
 /// indexed: [`Table::index`] checks it, as it checks one read from the store.
 fn read_table(src: &dyn MemorySource, base: u64) -> Result<Table, String> {
     let art = n0xis_core::parse_aot(src, Va(base)).map_err(|e| e.to_string())?;
-    table_from(art.symbols.into_iter().map(|s| (s.rva, s.name)), src, base)
+    table_from(art.symbols.into_iter().map(|s| (s.rva, s.name, s.prototype)), src, base)
 }
 
-/// The table of the metadata's `(rva, name)` pairs, with the bodies behind
-/// unboxing stubs named.
-fn table_from(names: impl IntoIterator<Item = (u32, String)>, src: &dyn MemorySource, base: u64) -> Result<Table, String> {
+/// The table of the metadata's `(rva, name, prototype)` triples, with the
+/// bodies behind unboxing stubs named.
+fn table_from(names: impl IntoIterator<Item = (u32, String, DeclaredPrototype)>, src: &dyn MemorySource, base: u64) -> Result<Table, String> {
     // One name a start. The reader keeps the first of a start's names; a
     // second one at the same start is not a second method, so it is dropped
-    // rather than allowed to overwrite.
-    let mut named: std::collections::BTreeMap<u32, (String, u32)> = std::collections::BTreeMap::new();
-    for (rva, name) in names {
-        named.entry(rva).or_insert((name, 0));
+    // rather than allowed to overwrite. Its prototype goes with it: the
+    // types are the named method's.
+    let mut prototypes: Vec<DeclaredPrototype> = Vec::new();
+    let mut index_of: std::collections::HashMap<DeclaredPrototype, u32> = std::collections::HashMap::new();
+    let mut named: std::collections::BTreeMap<u32, (String, u32, Option<u32>)> = std::collections::BTreeMap::new();
+    for (rva, name, prototype) in names {
+        if named.contains_key(&rva) {
+            continue;
+        }
+        let next = u32::try_from(prototypes.len()).map_err(|_| "more than 4 billion prototypes".to_string())?;
+        let p = *index_of.entry(prototype.clone()).or_insert_with(|| {
+            prototypes.push(prototype);
+            next
+        });
+        named.insert(rva, (name, 0, Some(p)));
     }
     // The bodies behind stubs: a body is named after its stub only where the
     // metadata names it nothing and every stub jumping to it agrees.
-    let mut behind: std::collections::BTreeMap<u32, Option<(String, u32)>> = std::collections::BTreeMap::new();
-    for (&rva, (name, _)) in &named {
+    let mut behind: std::collections::BTreeMap<u32, Option<(String, u32, Option<u32>)>> = std::collections::BTreeMap::new();
+    for (&rva, (name, _, p)) in &named {
         let Some(target) = stub_target(src, base, rva) else { continue };
         if named.contains_key(&target) {
             continue;
         }
         behind
             .entry(target)
-            .and_modify(|seen| {
-                if seen.as_ref().is_some_and(|(n, _)| n != name) {
-                    *seen = None;
-                }
+            .and_modify(|seen| match seen {
+                Some((n, _, _)) if n != name => *seen = None,
+                Some((_, _, q)) if q != p => *q = None,
+                _ => {}
             })
-            .or_insert_with(|| Some((name.clone(), rva)));
+            .or_insert_with(|| Some((name.clone(), rva, *p)));
     }
     for (target, agreed) in behind {
         if let Some(entry) = agreed {
             named.insert(target, entry);
         }
     }
-    let mut table = Table::default();
-    for (rva, (name, stub)) in named {
+    let mut table = Table { prototypes, ..Table::default() };
+    for (rva, (name, stub, p)) in named {
         table.rvas.push(rva);
         table.behind.push(stub);
+        table.prototype.push(p);
         table.lens.push(u32::try_from(name.len()).map_err(|_| "a name longer than 4 GiB".to_string())?);
         table.blob.push_str(&name);
     }
@@ -328,7 +362,9 @@ mod tests {
     /// At RVA 0x1000 a method that calls the unboxing stub at 0x1100 and the
     /// method at 0x1200; the stub (`add rcx, 8; jmp 0x1180`) leads to an
     /// unnamed body. A second stub at 0x1300 with another name jumps to the
-    /// body at 0x1380, as does a third at 0x1400 with a third name.
+    /// body at 0x1380, as does a third at 0x1400 with a third name. At 0x1500
+    /// and 0x1600 two functions the metadata does not name pass on what the
+    /// methods at 0x1000 and 0x1200 return.
     fn image() -> Snapshot {
         let caller = vec![
             0x48, 0x83, 0xEC, 0x28, // sub rsp, 0x28
@@ -339,6 +375,8 @@ mod tests {
         ];
         // `add rcx, 8; jmp rel32`, the displacement from the stub's end.
         let stub = |rel: i32| [&[0x48, 0x83, 0xC1, 0x08, 0xE9][..], &rel.to_le_bytes()].concat();
+        // `sub rsp, 0x28; call rel32; add rsp, 0x28; ret`.
+        let passes_on = |rel: i32| [&[0x48, 0x83, 0xEC, 0x28, 0xE8][..], &rel.to_le_bytes(), &[0x48, 0x83, 0xC4, 0x28, 0xC3]].concat();
         Snapshot::builder()
             .region(Va(BASE + 0x1000), caller)
             .region(Va(BASE + 0x1100), stub(0x1180 - 0x1109))
@@ -347,19 +385,33 @@ mod tests {
             .region(Va(BASE + 0x1300), stub(0x1380 - 0x1309))
             .region(Va(BASE + 0x1380), vec![0xC3])
             .region(Va(BASE + 0x1400), stub(0x1380 - 0x1409))
+            .region(Va(BASE + 0x1500), passes_on(0x1000 - 0x1509))
+            .region(Va(BASE + 0x1600), passes_on(0x1200 - 0x1609))
             .build()
     }
 
     fn names(img: &Snapshot) -> AotNames {
-        let metadata = [(0x1000, "App.Caller.Run"), (0x1100, "App.Point.Length"), (0x1200, "App.Util.Zero"), (0x1300, "App.A.F"), (0x1400, "App.B.G")];
-        let table = table_from(metadata.map(|(rva, n)| (rva, n.to_string())), img, BASE).unwrap().index().unwrap();
+        use n0xis_contracts::{DeclaredType as T, Scalar};
+        let p = |ret: T, instance: bool| DeclaredPrototype { ret, instance };
+        let metadata = [
+            (0x1000, "App.Caller.Run", p(T::Void, true)),
+            (0x1100, "App.Point.Length", p(T::Scalar(Scalar::I32), true)),
+            (0x1200, "App.Util.Zero", p(T::Scalar(Scalar::Bool), false)),
+            (0x1300, "App.A.F", p(T::Void, true)),
+            (0x1400, "App.B.G", p(T::Void, true)),
+        ];
+        let table = table_from(metadata.map(|(rva, n, proto)| (rva, n.to_string(), proto)), img, BASE).unwrap().index().unwrap();
         AotNames { table: Arc::new(table), base: BASE, fingerprint: "aot:test".into() }
     }
 
     fn pseudo(img: &Snapshot, names: &dyn SymbolProvider) -> (String, String) {
+        pseudo_at(img, names, 0x1000)
+    }
+
+    fn pseudo_at(img: &Snapshot, names: &dyn SymbolProvider, rva: u64) -> (String, String) {
         let arch = n0xis_arch::X64::new();
         let ctx = Ctx::new(img, &arch).with_symbols(names);
-        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(BASE + 0x1000), 64)).unwrap();
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(BASE + rva), 64)).unwrap();
         let input = DecompInput { cfg, style: DecompStyle::Structured, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
         let f = DecompPass.run(&ctx, input).unwrap();
         (f.signature, f.pseudo.join("\n"))
@@ -383,6 +435,50 @@ mod tests {
         assert!(signature.contains("sub_10001000") && body.contains("sub_10001100(") && body.contains("sub_10001200("), "{signature}\n{body}");
     }
 
+    /// A body the metadata names prints the metadata's return type, `this` for
+    /// an instance method, and no value where it returns nothing; a function
+    /// it does not name, which returns what such a body returns, takes the
+    /// declared type. Every one of these reads otherwise from the bytes alone:
+    /// `App.Caller.Run` ends with a call to `App.Util.Zero`, whose `xor eax,
+    /// eax` is left in the register, so the code shows it giving a value.
+    #[test]
+    fn a_body_the_metadata_names_takes_its_declared_types() {
+        let img = image();
+        let local = crate::annotation_syms::LocalNames::none();
+        let aot = names(&img);
+        let with = StaticNames::without_image(&local, Some(Managed::NativeAot(&aot)));
+
+        let (signature, body) = pseudo_at(&img, &with, 0x1000);
+        assert!(signature.starts_with("void App_Caller_Run("), "{signature}");
+        assert!(signature.contains("this)"), "an instance method's first argument is `this`: {signature}");
+        assert!(!body.lines().any(|l| l.trim_start().starts_with("return ") && l.trim() != "return;"), "a void method returns no value:\n{body}");
+
+        let (signature, _) = pseudo_at(&img, &with, 0x1200);
+        assert!(signature.starts_with("bool App_Util_Zero("), "{signature}");
+        assert!(!signature.contains("this"), "a static method has no `this`: {signature}");
+
+        let (signature, _) = pseudo_at(&img, &with, 0x1500);
+        assert!(signature.starts_with("void "), "a call to a void method gives its caller nothing to return: {signature}");
+        let (signature, _) = pseudo_at(&img, &with, 0x1600);
+        // The width, not the name: the caller's return is the register the
+        // call left, which the declaration says holds 8 bits, zero-extended.
+        assert!(signature.starts_with("uint8_t "), "the declared width reaches the caller: {signature}");
+    }
+
+    /// A name from the project wins over the metadata's, and the metadata's
+    /// types go with its name: they describe the method it names.
+    #[test]
+    fn a_rename_takes_the_metadatas_types_away_with_its_name() {
+        let img = image();
+        let aot = names(&img);
+        let renamed = crate::annotation_syms::LocalNames::with_user_names(&[(BASE + 0x1200, "mine")]);
+        let with = StaticNames::without_image(&renamed, Some(Managed::NativeAot(&aot)));
+        assert_eq!(with.declared_prototype(Va(BASE + 0x1200)), None);
+        assert!(with.declared_prototype(Va(BASE + 0x1000)).is_some(), "the method not renamed keeps its types");
+        let (signature, _) = pseudo_at(&img, &with, 0x1200);
+        assert!(signature.contains(" mine(") && !signature.starts_with("bool "), "{signature}");
+    }
+
     /// The body behind a stub carries the stub's name, and says it is behind
     /// it; a body two stubs disagree about is named by neither.
     #[test]
@@ -399,19 +495,35 @@ mod tests {
         assert_eq!(aot.name_at(Va(BASE + 0x1181)), None, "an address inside a method is not named by its start");
     }
 
+    /// Two stubs of one name that declare different prototypes are two
+    /// overloads; the body both jump to keeps the name they agree on and no
+    /// prototype, since it is one of them and nothing here says which.
+    #[test]
+    fn a_body_two_overloads_lead_to_has_their_name_and_no_prototype() {
+        use n0xis_contracts::{DeclaredType as T, Scalar};
+        let img = image();
+        let p = |ret: T| DeclaredPrototype { ret, instance: true };
+        let metadata = [(0x1300, "App.P.Eq", p(T::Scalar(Scalar::Bool))), (0x1400, "App.P.Eq", p(T::Scalar(Scalar::I32)))];
+        let table = table_from(metadata.map(|(rva, n, proto)| (rva, n.to_string(), proto)), &img, BASE).unwrap().index().unwrap();
+        let aot = AotNames { table: Arc::new(table), base: BASE, fingerprint: "aot:test".into() };
+        assert_eq!(aot.name_at(Va(BASE + 0x1380)), Some(("App.P.Eq", AotName::BehindStub(Va(BASE + 0x1300)))));
+        assert_eq!(aot.declared_prototype(Va(BASE + 0x1380)), None);
+        assert_eq!(aot.declared_prototype(Va(BASE + 0x1300)), Some(p(T::Scalar(Scalar::Bool))));
+    }
+
     #[test]
     fn a_table_with_lengths_that_do_not_cover_its_names_is_refused() {
-        let t = Table { rvas: vec![0x10, 0x20], behind: vec![0, 0], lens: vec![1, 1], blob: "abc".into(), starts: Vec::new() };
+        let t = Table { rvas: vec![0x10, 0x20], behind: vec![0, 0], lens: vec![1, 1], blob: "abc".into(), prototype: vec![None, None], prototypes: Vec::new(), starts: Vec::new() };
         assert!(t.index().is_none());
-        let t = Table { rvas: vec![0x20, 0x10], behind: vec![0, 0], lens: vec![1, 2], blob: "abc".into(), starts: Vec::new() };
+        let t = Table { rvas: vec![0x20, 0x10], behind: vec![0, 0], lens: vec![1, 2], blob: "abc".into(), prototype: vec![None, None], prototypes: Vec::new(), starts: Vec::new() };
         assert!(t.index().is_none(), "unsorted starts would break the lookup");
-        let t = Table { rvas: vec![0x10, 0x20], behind: vec![0, 0x99], lens: vec![1, 2], blob: "abc".into(), starts: Vec::new() }.index().unwrap();
+        let t = Table { rvas: vec![0x10, 0x20], behind: vec![0, 0x99], lens: vec![1, 2], blob: "abc".into(), prototype: vec![None, None], prototypes: Vec::new(), starts: Vec::new() }.index().unwrap();
         assert_eq!((t.name(0), t.name(1)), (Some("a"), Some("bc")));
     }
 
     #[test]
     fn a_digest_becomes_a_key_the_store_accepts() {
-        assert_eq!(store_key("fnv1a64:00ff").as_deref(), Some("aot2-00ff"));
+        assert_eq!(store_key("fnv1a64:00ff").as_deref(), Some("aot3-00ff"));
         assert_eq!(store_key("fnv1a64:"), None);
     }
 }

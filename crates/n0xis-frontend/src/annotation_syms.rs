@@ -155,6 +155,14 @@ impl LocalNames {
         LocalNames { user: Arc::default(), rtti: Arc::default(), flirt: Arc::default(), fingerprint: String::new() }
     }
 
+    /// A provider with these user names only, for a test that must not read a
+    /// project.
+    #[cfg(test)]
+    pub(crate) fn with_user_names(names: &[(u64, &str)]) -> Self {
+        let user: NameMap = names.iter().map(|&(va, n)| (va, (n.to_string(), SymKind::Function))).collect();
+        LocalNames { user: Arc::new(user), rtti: Arc::default(), flirt: Arc::default(), fingerprint: "local:test".into() }
+    }
+
     /// No local names at all.
     pub fn is_empty(&self) -> bool {
         self.user.is_empty() && self.rtti.is_empty() && self.flirt.is_empty()
@@ -231,6 +239,10 @@ impl LocalNames {
 impl SymbolProvider for LocalNames {
     /// The project's names are names: only the image knows its relocations.
     fn slot_target(&self, _va: Va) -> Option<Va> {
+        None
+    }
+
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
         None
     }
 

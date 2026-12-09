@@ -28,7 +28,7 @@ pub use envelope::{ErrorBody, Failure, Meta, Response, Success};
 pub use number::NumberLiteral;
 pub use searched::{Listed, NotSearched, Over, Searched, Shown};
 pub use table::{Provenance, Table, TableEntry, TableLocator, TableValueType, VerificationState};
-pub use types::{Module, Reg, SymKind, Symbol, Va};
+pub use types::{DeclaredPrototype, DeclaredType, Module, Reg, Scalar, SymKind, Symbol, Va};
 
 /// Brand token used in every `meta.tool` field. See naming policy in CONCEPT §12.
 pub const TOOL: &str = "n0xis";

@@ -889,6 +889,10 @@ impl SymbolProvider for ImageSource {
             Binding::Import(_) | Binding::ImportAndSelfDefinition { .. } | Binding::NotRead { .. } => None,
         }
     }
+
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
 }
 
 impl ModuleProvider for ImageSource {

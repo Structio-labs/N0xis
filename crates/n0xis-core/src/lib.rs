@@ -20,6 +20,7 @@ mod aslr;
 mod bindings;
 mod constident;
 mod decode;
+mod declared;
 mod decomp;
 mod deobfuscate;
 mod demangle;

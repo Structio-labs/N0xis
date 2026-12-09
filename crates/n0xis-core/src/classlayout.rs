@@ -1093,6 +1093,10 @@ mod tests {
                 None
             }
 
+            fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+                None
+            }
+
 
             fn symbol_at(&self, va: Va) -> Option<Symbol> {
                 let name = match va.0 {

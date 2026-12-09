@@ -50,6 +50,10 @@ impl SymbolProvider for ThunkSymbols {
         None
     }
 
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
+
 
     fn symbol_at(&self, va: Va) -> Option<Symbol> {
         match va.0 {

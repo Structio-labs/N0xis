@@ -140,6 +140,96 @@ pub enum SymKind {
     Label,
 }
 
+/// A function's prototype as a table the image carries about its own code
+/// declares it — the method metadata of a .NET NativeAOT image. Given only for
+/// the address the table states the method starts at, and only by the source
+/// whose name for that address is the one shown: a name from somewhere else
+/// (the user's, a PDB's) is not the method the table describes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DeclaredPrototype {
+    pub ret: DeclaredType,
+    /// The method takes `this`, as its first argument.
+    pub instance: bool,
+}
+
+/// One type of a [`DeclaredPrototype`], as much of it as a machine-level
+/// prototype can use.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeclaredType {
+    /// Returns nothing.
+    Void,
+    /// A value with a width and a C spelling of its own.
+    Scalar(Scalar),
+    /// An object reference — a class, a string, an array, an interface — or a
+    /// pointer, a managed reference or a function pointer: an address, of the
+    /// type the table names (as the table spells it).
+    Pointer(String),
+    /// A type whose layout is not known here — a value type, a generic
+    /// parameter — named as the table spells it. Its width is not the table's
+    /// to give, so it is what the code shows.
+    Opaque(String),
+}
+
+/// A declared type with a width: `bool`, an integer, a UTF-16 unit, a float.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Scalar {
+    Bool,
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    /// A signed integer as wide as a pointer.
+    IntPtr,
+    /// An unsigned integer as wide as a pointer.
+    UIntPtr,
+    F32,
+    F64,
+}
+
+impl Scalar {
+    /// The C spelling.
+    pub fn c_name(self) -> &'static str {
+        match self {
+            Scalar::Bool => "bool",
+            Scalar::U8 => "uint8_t",
+            Scalar::I8 => "int8_t",
+            Scalar::U16 => "uint16_t",
+            Scalar::I16 => "int16_t",
+            Scalar::U32 => "uint32_t",
+            Scalar::I32 => "int32_t",
+            Scalar::U64 => "uint64_t",
+            Scalar::I64 => "int64_t",
+            Scalar::IntPtr => "intptr_t",
+            Scalar::UIntPtr => "uintptr_t",
+            Scalar::F32 => "float",
+            Scalar::F64 => "double",
+        }
+    }
+
+    /// Width in bits on a target whose pointers are `word` bits wide.
+    pub fn bits(self, word: u16) -> u16 {
+        match self {
+            Scalar::Bool | Scalar::U8 | Scalar::I8 => 8,
+            Scalar::U16 | Scalar::I16 => 16,
+            Scalar::U32 | Scalar::I32 | Scalar::F32 => 32,
+            Scalar::U64 | Scalar::I64 | Scalar::F64 => 64,
+            Scalar::IntPtr | Scalar::UIntPtr => word,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::IntPtr)
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, Scalar::F32 | Scalar::F64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

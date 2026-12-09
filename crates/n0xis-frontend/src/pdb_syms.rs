@@ -59,6 +59,10 @@ impl SymbolProvider for PdbSymbols {
         None
     }
 
+    fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+        None
+    }
+
 
     /// A name at a function's start, as the image's own exports are given.
     fn symbol_at(&self, va: Va) -> Option<Symbol> {

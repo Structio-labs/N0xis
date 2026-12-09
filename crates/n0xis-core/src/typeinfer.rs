@@ -951,7 +951,7 @@ fn floating(bits: Bits) -> CType {
 
 fn recover_return_type(
     blocks: &[SsaBlock],
-    callee_ret_types: &BTreeMap<Va, &'static str>,
+    callee_ret_types: &BTreeMap<Va, CType>,
     word: Bits,
     float_return: bool,
     // `entry_ret`: SSA name of the untouched entry value of the ABI's integer
@@ -977,9 +977,9 @@ fn recover_return_type(
                 let is_untouched_entry = entry_ret.is_some_and(|entry| matches!(e, MicroExpr::Var(n) if n == entry));
                 if !is_untouched_entry {
                     if let MicroExpr::Call { target: CallTarget::Direct { va }, .. } = e
-                        && let Some(name) = callee_ret_types.get(va)
+                        && let Some(t) = callee_ret_types.get(va)
                     {
-                        return ReturnType::Known(CType::named(*name));
+                        return ReturnType::Known(t.clone());
                     }
                     let t = infer_expr_type(e, word);
                     // A width with no name is the generic fallback; when the
@@ -1016,16 +1016,24 @@ fn recover_return_type(
     if modelled { ReturnType::Void } else { ReturnType::Unknown }
 }
 
-fn callee_return_types(cfg: &CfgArtifact) -> BTreeMap<Va, &'static str> {
+/// The return type of each called function that has one written down: by the
+/// prototype table for its name, else by the image's declaration of it
+/// ([`crate::declared`]).
+fn callee_return_types(ctx: &Ctx, cfg: &CfgArtifact) -> BTreeMap<Va, CType> {
     cfg.callsites
         .iter()
         .filter_map(|c| {
             let target = c.target?;
             let name = c.target_name.as_deref()?;
             let bare = name.rsplit('!').next().unwrap_or(name);
-            let sig = known_signature(bare)?;
-            let ret = sig.ret?;
-            Some((target, ret))
+            if let Some(sig) = known_signature(bare) {
+                return Some((target, CType::named(sig.ret?)));
+            }
+            let declared = crate::declared::declared_at(ctx, target)?;
+            match crate::declared::return_type(&declared.ret, word_bits(ctx))? {
+                ReturnType::Known(t) => Some((target, t)),
+                ReturnType::Void | ReturnType::Unknown => None,
+            }
         })
         .collect()
 }
@@ -1764,11 +1772,16 @@ fn infer_with(
             .collect(),
     };
 
-    let callee_rets = callee_return_types(cfg);
+    let callee_rets = callee_return_types(ctx, cfg);
     let entry_ret = crate::ir::abi_return_register(ctx).map(|r| format!("{r}.0"));
     let gives = if float_return { crate::callee::Gives::Value } else { crate::callee::function_gives(ctx, cfg, flow) };
     let defines = if float_return { None } else { crate::callee::function_defines(ctx, cfg, flow) };
     let ret = recover_return_type(blocks, &callee_rets, word_bits(ctx), float_return, entry_ret.as_deref(), gives, defines);
+    // What the image declares for this function outranks what its returns show
+    // (`crate::declared`); a type it gives no width for leaves the code's answer.
+    let ret = crate::declared::declared_at(ctx, cfg.start)
+        .and_then(|d| crate::declared::return_type(&d.ret, word_bits(ctx)))
+        .unwrap_or(ret);
     // When the result spans both vector return registers, the type above names
     // its FIRST half. Naming the registers is what keeps that from reading as
     // the whole answer — this model has no name for a two-register aggregate,

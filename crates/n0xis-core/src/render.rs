@@ -513,10 +513,12 @@ impl RenderNames {
 /// anything outside `[A-Za-z0-9_]` becomes `_` so the rendered text stays
 /// pseudo-**C**, not pseudo-C-with-arithmetic-in-the-callee.
 fn mangle_call_name(name: &str) -> String {
-    name.replace('!', "__")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .collect()
+    c_identifier(&name.replace('!', "__"))
+}
+
+/// Anything outside `[A-Za-z0-9_]` becomes `_`.
+pub(crate) fn c_identifier(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }
 
 /// A resolved callee name as it should appear in pseudo-C. A demangled

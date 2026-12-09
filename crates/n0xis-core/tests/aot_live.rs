@@ -103,3 +103,42 @@ fn every_invoke_name_owner_is_where_the_vtables_put_its_body() {
         audit.owner_off_chain, audit.judged, audit.off_chain_examples
     );
 }
+
+/// The prototype read from each signature agrees with what the method's own
+/// name fixes, which the reader of the types does not look at: a constructor
+/// takes `this` and a static constructor does not; and the return type's
+/// kind agrees with how the listing spells it, which is read by the
+/// formatter rather than by the classifier.
+#[test]
+fn declared_prototypes_agree_with_what_the_names_fix() {
+    use n0xis_contracts::{DeclaredType, Scalar};
+    let dll = image();
+    let pe = n0xis_sources::ImageSource::load(dll.as_path()).expect("load pe");
+    let art = n0xis_core::parse_aot(&pe, pe.image_base()).expect("parse aot");
+    let ctors: Vec<_> = art.symbols.iter().filter(|s| s.name.ends_with("..ctor")).collect();
+    let cctors: Vec<_> = art.symbols.iter().filter(|s| s.name.ends_with("..cctor")).collect();
+    eprintln!("[diag] constructors {} static constructors {}", ctors.len(), cctors.len());
+    assert!(ctors.len() > 10 && !cctors.is_empty(), "the image has constructors of both kinds to judge by");
+    let static_ctors: Vec<_> = ctors.iter().filter(|s| !s.prototype.instance).map(|s| &s.display).take(5).collect();
+    assert!(static_ctors.is_empty(), "a constructor without `this`: {static_ctors:?}");
+    let instance_cctors: Vec<_> = cctors.iter().filter(|s| s.prototype.instance).map(|s| &s.display).take(5).collect();
+    assert!(instance_cctors.is_empty(), "a static constructor with `this`: {instance_cctors:?}");
+
+    let mut seen = std::collections::BTreeMap::new();
+    for s in &art.symbols {
+        let want = match s.return_type.as_str() {
+            "Void" => Some(DeclaredType::Void),
+            "Boolean" => Some(DeclaredType::Scalar(Scalar::Bool)),
+            "Int32" => Some(DeclaredType::Scalar(Scalar::I32)),
+            "String" => Some(DeclaredType::Pointer("String".into())),
+            "Object" => Some(DeclaredType::Pointer("Object".into())),
+            _ => None,
+        };
+        if let Some(want) = want {
+            *seen.entry(s.return_type.clone()).or_insert(0usize) += 1;
+            assert_eq!(s.prototype.ret, want, "{}", s.display);
+        }
+    }
+    eprintln!("[diag] return types judged: {seen:?}");
+    assert_eq!(seen.len(), 5, "every judged spelling occurs in the image: {seen:?}");
+}
