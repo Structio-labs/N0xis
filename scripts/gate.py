@@ -58,7 +58,7 @@ RUNS_ALONE = {"plugin_deadline"}
 ORACLE_FEATURES = "n0xis-core/oracle,n0xis-cli/oracle,n0xis-sources/oracle,n0xis-wasm/oracle"
 ORACLE_CFG = 'feature = "oracle"'
 # Oracle tests that cannot run without an input named in the environment: not run, and said so.
-ORACLE_NEEDS = {"wasm_facts_are_what_wasm_objdump_lists": "N0XIS_WASM_CORPUS"}
+ORACLE_NEEDS = {"wasm_facts_are_what_wasm_objdump_lists": "N0XIS_WASM_CORPUS", "aot_live": "N0XIS_AOT_TEST_DLL"}
 LOG_ROOT = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "n0xis-gate"
 
 # No debug info: the single biggest saving of memory and time. Incremental stays on: after a change to

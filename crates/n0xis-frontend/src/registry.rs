@@ -2507,7 +2507,7 @@ impl Plugin for AnalysisPasses {
 
         reg.add(Capability::new(
             "aot.symbols",
-            "Recover managed method names for a .NET NativeAOT image (`RVA ↔ Namespace.Type.Method`) from both its stack-trace metadata (framework/generic-heavy) and its reflection InvokeMap (the reflection-registered surface, where an application's own methods live) — each symbol is tagged with its `source`. Works on `--file` and `--pid`. Filter with `name` (case-insensitive substring) or `rva` (hex), and bound the listing with `limit` (default 200); `method_count` reports the full total, with `stacktrace_count`/`invoke_count` breakdown.",
+            "Recover managed method names for a .NET NativeAOT image (`RVA ↔ Namespace.Type.Method`) from both its stack-trace metadata (framework/generic-heavy) and its reflection InvokeMap (the reflection-registered surface, where an application's own methods live) — each symbol is tagged with its `source`. Works on `--file` and `--pid`. Filter with `name` (case-insensitive substring) or `rva` (hex), and bound the listing with `limit` (default 200); `method_count` reports the full total, with `stacktrace_count`/`invoke_count` breakdown; `invoke_refused` counts InvokeMap entries given no name because the type declaring the method could not be established the way the runtime establishes it.",
             Some(n0xis_contracts::schema::v1::AOT_SYMBOLS),
             Origin::Builtin,
             Box::new(|args| {

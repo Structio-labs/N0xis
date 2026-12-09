@@ -82,6 +82,8 @@ pub use stack::{on_analysis_stack, ANALYSIS_STACK_BYTES};
 pub use ceiling::{lift_while_writing, parse_memory_size, set_memory_ceiling, CeilingAlloc, LiftedWhileWriting};
 pub use aob::{match_offsets, parse_aob, AobArtifact, AobByte, AobInput, AobScanPass, AobSweepInput, AobSweepPass, PastEnd};
 pub use aot::{parse_aot, AotArtifact, AotSymbol, RvaSize};
+#[cfg(feature = "oracle")]
+pub use aot::{audit_invoke_owners, AotOwnerAudit};
 pub use aslr::{rebase, rva_of, va_at};
 pub use bindings::{Binding, BindingsArtifact, BindingsInput, BindingsPass};
 pub use constident::{identify_f64, identify_u64, ConstMatch};

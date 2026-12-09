@@ -830,6 +830,10 @@ registered surface, where an application's own methods live); each symbol is tag
 - Sources: `--file` | `--pid` (`--module <substr>` restricts a live process to one module).
 - `--name <substr>` (case-insensitive) / `--rva <hex>` to filter; `--limit` (default 200) bounds
   the listing. `method_count` reports the full total, with `stacktrace_count`/`invoke_count`.
+- An InvokeMap entry is named after the type the runtime itself resolves for it (its declaring
+  `MethodTable`, through the generic definition for an instantiation, to a `TypeDefinition` by the
+  `TypeMap`, whose method list must hold the method). An entry whose type cannot be established
+  that way gets no name; `invoke_refused` counts them.
 - Schema: `n0xis.aot.symbols.v1`
 
 ---

@@ -49,6 +49,9 @@ const BLOB_INVOKE_MAP: i32 = 6;
 /// `ReflectionMapBlob.CommonFixupsTable` — external-references table the
 /// InvokeMap indexes into for entrypoint RVAs.
 const BLOB_COMMON_FIXUPS: i32 = 8;
+/// `ReflectionMapBlob.TypeMap` — `MethodTable` → `TypeDefinition` hashtable,
+/// through which an InvokeMap entry's declaring type is named.
+const BLOB_TYPE_MAP: i32 = 1;
 
 /// `InvokeTableFlags` bits we branch on (`MappingTableFlags.cs`).
 const INVOKE_HAS_METADATA_HANDLE: u32 = 0x04;
@@ -139,6 +142,19 @@ impl HandleLayout {
         matches!(self, HandleLayout::Tag7Offset25)
     }
 
+    /// Whether a generic `MethodTable`'s definition is read at the offset
+    /// [`generic_definition_rva`] computes. That offset follows the
+    /// `MethodTable` of the runtime whose image packs a 7-bit tag, and on such
+    /// an image it took 11 004 InvokeMap entries to a definition whose method
+    /// list holds their record, with none that did not. The field list before
+    /// it is a property of the runtime version, and the .NET 8 one was neither
+    /// read from its source nor measured on one of its images here, so an
+    /// 8-bit-tag image's generic declaring types are not followed: their
+    /// entries are refused and counted rather than read at a guessed offset.
+    const fn generic_definition_is_read(self) -> bool {
+        matches!(self, HandleLayout::Tag7Offset25)
+    }
+
     /// Read the layout from the RVA→token map itself: its first entry always
     /// sets the owning type (the running owning type starts null), and that
     /// token's tag is one of the type-handle kinds. The two layouts put those
@@ -222,6 +238,12 @@ pub struct AotArtifact {
     pub stacktrace_count: usize,
     /// How many names came from the reflection InvokeMap.
     pub invoke_count: usize,
+    /// How many InvokeMap entries with a body and a method record were given
+    /// no name because the type declaring the method could not be established
+    /// the way the runtime establishes it (declaring `MethodTable`, through its
+    /// generic definition when it is an instantiation, to a `TypeDefinition`
+    /// by the `TypeMap`, whose method list must hold the record).
+    pub invoke_refused: usize,
     /// Recovered symbols (already sorted by RVA).
     pub symbols: Vec<AotSymbol>,
 }
@@ -410,6 +432,49 @@ fn pe_scan_regions(src: &dyn MemorySource, base: u64) -> Option<Vec<(u32, u32)>>
 /// image mapped at `image_base` in `src`. Works identically for a `--file` PE
 /// and a live `--pid` — bytes come through the same [`MemorySource`] seam.
 pub fn parse_aot(src: &dyn MemorySource, image_base: Va) -> Result<AotArtifact, CoreError> {
+    let read = read_sources(src, image_base)?;
+    let stacktrace_count = read.stacktrace.len();
+    let mut symbols = read.stacktrace;
+    let (invoke_count, invoke_refused) = match read.invoke {
+        Some(inv) => {
+            let n = inv.named.len();
+            symbols.extend(inv.named.into_iter().map(|n| n.symbol));
+            (n, inv.refused)
+        }
+        None => (0, 0),
+    };
+
+    symbols.sort_by(|a, b| a.rva.cmp(&b.rva).then(a.source.cmp(b.source)));
+    symbols.dedup_by_key(|s| s.rva);
+
+    Ok(AotArtifact {
+        header_rva: read.header_rva,
+        version: read.version,
+        embedded_metadata: read.embedded,
+        rva_to_token: read.map,
+        method_count: read.method_count.max(symbols.len()),
+        stacktrace_count,
+        invoke_count,
+        invoke_refused,
+        symbols,
+    })
+}
+
+/// Both of an image's name sources as read, before they are merged.
+struct Sources {
+    header_rva: u32,
+    version: String,
+    embedded: RvaSize,
+    map: RvaSize,
+    /// Entries in the RVA→token map.
+    method_count: usize,
+    stacktrace: Vec<AotSymbol>,
+    /// `None` when the image has no InvokeMap or CommonFixups, or they could
+    /// not be read.
+    invoke: Option<InvokeNames>,
+}
+
+fn read_sources(src: &dyn MemorySource, image_base: Va) -> Result<Sources, CoreError> {
     let base = image_base.0;
     let scan_regions = pe_scan_regions(src, base)
         .ok_or_else(|| CoreError::Other("not a PE image at the given base".into()))?;
@@ -504,38 +569,23 @@ pub fn parse_aot(src: &dyn MemorySource, image_base: Va) -> Result<AotArtifact, 
             source: "stacktrace",
         });
     }
-    let stacktrace_count = symbols.len();
 
     // The stack-trace map is framework/generic-heavy; the reflection InvokeMap
     // holds the reflection-registered surface (where an application's own methods live).
-    // Parse it too when present and merge — it is the second, complementary
-    // RVA→name source, and the one that resolves application-level methods.
-    let invoke = find_blob(BLOB_INVOKE_MAP).zip(find_blob(BLOB_COMMON_FIXUPS));
-    let invoke_count = if let Some((imap, fixups)) = invoke {
-        match parse_invoke_map(src, base, &meta, imap, fixups) {
-            Ok(mut inv) => {
-                let n = inv.len();
-                symbols.append(&mut inv);
-                n
-            }
-            Err(_) => 0,
-        }
-    } else {
-        0
-    };
+    // Parse it too when present — it is the second, complementary RVA→name
+    // source, and the one that resolves application-level methods.
+    let invoke = find_blob(BLOB_INVOKE_MAP)
+        .zip(find_blob(BLOB_COMMON_FIXUPS))
+        .and_then(|(imap, fixups)| parse_invoke_map(src, base, &meta, imap, fixups, find_blob(BLOB_TYPE_MAP)).ok());
 
-    symbols.sort_by(|a, b| a.rva.cmp(&b.rva).then(a.source.cmp(b.source)));
-    symbols.dedup_by_key(|s| s.rva);
-
-    Ok(AotArtifact {
+    Ok(Sources {
         header_rva,
         version,
-        embedded_metadata: embedded,
-        rva_to_token: map,
-        method_count: method_count.max(symbols.len()),
-        stacktrace_count,
-        invoke_count,
-        symbols,
+        embedded,
+        map,
+        method_count,
+        stacktrace: symbols,
+        invoke,
     })
 }
 
@@ -669,84 +719,204 @@ fn native_hashtable_entries(b: &[u8]) -> Vec<usize> {
     out
 }
 
-/// Walk the metadata type tree, mapping every `Method` handle offset to its
-/// declaring type's fully-qualified name (reusing the formatter for the type
-/// name). This is what lets an InvokeMap entry — which only carries a method
-/// handle + an entrypoint index — render `Namespace.Type.Method`.
-fn build_method_type_index(meta: &Meta) -> HashMap<u32, String> {
-    let mut map = HashMap::new();
-    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    // The metadata header's ScopeDefinitions collection sits at offset 4.
-    let Some((scopes, _)) = meta.typed_collection(4) else { return map };
-    for scope_off in scopes {
-        if let Some(root) = meta.scope_root_ns(scope_off) {
-            walk_namespace(meta, root, &mut map, &mut seen, 0);
+/// `MethodTable` flag bits that decide where `ETF_GenericDefinition` sits
+/// (`EETypeFlags`, `MethodTable.Constants.cs`).
+const MT_HAS_DISPATCH_MAP: u32 = 0x0004_0000;
+const MT_IS_DYNAMIC_TYPE: u32 = 0x0008_0000;
+const MT_HAS_FINALIZER: u32 = 0x0010_0000;
+const MT_HAS_SEALED_VTABLE_ENTRIES: u32 = 0x0040_0000;
+const MT_IS_GENERIC: u32 = 0x0200_0000;
+/// The fixed part of a 64-bit `MethodTable`: flags, base size, related type,
+/// vtable slot count, interface count, hash code.
+const MT_FIXED_SIZE: u32 = 24;
+
+/// What the `TypeMap` says about one `MethodTable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeMapEntry {
+    /// The offset of the one `TypeDefinition` the table names for it.
+    Definition(u32),
+    /// The table names it twice, as two different definitions. Neither is
+    /// taken: a type the table itself contradicts on is not established.
+    Contradicted,
+}
+
+/// Read the `TypeMap` (`TypeMetadataMapNode`): a `NativeHashtable` of
+/// `(CommonFixups index, full metadata handle token)` pairs, which is how the
+/// runtime goes from a `MethodTable` to its `TypeDefinition`
+/// (`TryGetMetadataForNamedType`). Keyed by the `MethodTable`'s RVA. A token
+/// that is not a `TypeDefinition` is not a definition to name a method by, so
+/// it is left out.
+fn read_type_map(map: &[u8], layout: HandleLayout, fixups: &[u8], fixups_rva: u32) -> HashMap<u32, TypeMapEntry> {
+    let mut out: HashMap<u32, TypeMapEntry> = HashMap::new();
+    for entry in native_hashtable_entries(map) {
+        let Some((index, n)) = decode_unsigned(map, entry) else { continue };
+        let Some((token, _)) = decode_unsigned(map, entry + n) else { continue };
+        let h = layout.token(token);
+        if h.ty != ht::TYPE_DEFINITION {
+            continue;
+        }
+        let Some(mt) = fixup_rva(fixups, fixups_rva, index) else { continue };
+        out.entry(mt)
+            .and_modify(|seen| {
+                if *seen != TypeMapEntry::Definition(h.off) {
+                    *seen = TypeMapEntry::Contradicted;
+                }
+            })
+            .or_insert(TypeMapEntry::Definition(h.off));
+    }
+    out
+}
+
+/// The `MethodTable` of the generic type definition behind the generic
+/// instantiation `mt` (`MethodTable.GenericDefinition`), read where
+/// `MethodTable.GetFieldOffset(ETF_GenericDefinition)` puts it in a static
+/// image: past the fixed part, the vtable and the interface list come the
+/// 4-byte relative pointers to the type manager indirection and the writable
+/// data, then one each for the dispatch map, the finalizer and the sealed
+/// vtable entries when the flags say the type has them, then the generic
+/// definition. `None` when `mt` is not generic, when it is a dynamic type
+/// (whose fields are full pointers and which a file never holds), or when the
+/// bytes cannot be read.
+fn generic_definition_rva(src: &dyn MemorySource, base: u64, mt: u32) -> Option<u32> {
+    let head = read_rva(src, base, mt, MT_FIXED_SIZE as usize)?;
+    let head = head.get(..MT_FIXED_SIZE as usize)?;
+    let flags = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+    if flags & MT_IS_GENERIC == 0 || flags & MT_IS_DYNAMIC_TYPE != 0 {
+        return None;
+    }
+    let vtable_slots = u32::from(u16::from_le_bytes([head[16], head[17]]));
+    let interfaces = u32::from(u16::from_le_bytes([head[18], head[19]]));
+    let mut field = MT_FIXED_SIZE + 8 * vtable_slots + 8 * interfaces + 4 + 4;
+    for flag in [MT_HAS_DISPATCH_MAP, MT_HAS_FINALIZER, MT_HAS_SEALED_VTABLE_ENTRIES] {
+        if flags & flag != 0 {
+            field += 4;
         }
     }
-    map
+    let at = mt.checked_add(field)?;
+    let rel = read_rva(src, base, at, 4)?;
+    let rel = i32::from_le_bytes(rel.get(..4)?.try_into().ok()?);
+    u32::try_from(i64::from(at) + i64::from(rel)).ok()
 }
 
-fn walk_namespace(
+/// The `TypeDefinition` that declares the method record at `method`, found
+/// the way the runtime finds it for an InvokeMap entry
+/// (`TryGetMethodForOriginalLdFtnResult_InvokeMap_Inner`): the entry's
+/// declaring `MethodTable`, or the generic definition behind it when it is an
+/// instantiation, mapped through the `TypeMap`; and then held to the runtime's
+/// own assertion that the method record is in that definition's method list.
+///
+/// The record alone cannot answer this. NativeFormat metadata stores each
+/// distinct record once, so identical methods of different types share one
+/// `Method` record, and a `Method` does not name its owner: on a 73 MB .NET 10
+/// image 7 015 of 65 179 `Method` records sit in more than one
+/// `TypeDefinition`'s list. Taking whichever list holds the record named
+/// seven different `Process` bodies after one class, and gave 42 786 of
+/// 116 638 entries a class other than the runtime's. So `None` here means no
+/// name: there is no fallback to the lists.
+fn invoke_owner(
+    src: &dyn MemorySource,
+    base: u64,
     meta: &Meta,
-    ns_off: u32,
-    map: &mut HashMap<u32, String>,
-    seen: &mut std::collections::HashSet<u32>,
-    depth: u32,
-) {
-    if ns_off == 0 || depth > 300 {
-        return;
-    }
-    let Some((types, children)) = meta.namespace_def_children(ns_off) else { return };
-    for t in types {
-        walk_type(meta, t, map, seen, 0);
-    }
-    for c in children {
-        walk_namespace(meta, c, map, seen, depth + 1);
+    type_map: &HashMap<u32, TypeMapEntry>,
+    methods_of: &mut HashMap<u32, Option<Vec<u32>>>,
+    declaring_mt: u32,
+    method: u32,
+) -> Option<u32> {
+    let owner = type_definition_of(src, base, meta.layout, type_map, declaring_mt)?;
+    let methods = methods_of.entry(owner).or_insert_with(|| {
+        meta.type_def_ext(owner).map(|(.., mut methods)| {
+            methods.sort_unstable();
+            methods
+        })
+    });
+    methods.as_ref()?.binary_search(&method).is_ok().then_some(owner)
+}
+
+/// One InvokeMap name, with the `TypeDefinition` it was named after.
+struct InvokeName {
+    symbol: AotSymbol,
+    /// Read only by the vtable audit ([`audit_invoke_owners`]).
+    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
+    owner: u32,
+}
+
+/// The `TypeDefinition` the `TypeMap` gives the `MethodTable` at `mt`: its
+/// own, or, when the map does not hold it, its generic definition's (when the
+/// layout's definition offset is known, [`HandleLayout::generic_definition_is_read`]).
+/// `None` when neither is in the map, or the map contradicts itself on it.
+///
+/// The `MethodTable` is looked up as it is first, and only one the `TypeMap`
+/// does not hold is taken to its generic definition. The runtime tests the
+/// generic flag first instead; the two orders differ only for a generic
+/// `MethodTable` the `TypeMap` holds, and on the 73 MB image none of the
+/// 116 638 entries' declaring types was one (11 004 were generic and not in the
+/// map, 105 634 neither).
+fn type_definition_of(
+    src: &dyn MemorySource,
+    base: u64,
+    layout: HandleLayout,
+    type_map: &HashMap<u32, TypeMapEntry>,
+    mt: u32,
+) -> Option<u32> {
+    let entry = match type_map.get(&mt) {
+        Some(e) => *e,
+        None if layout.generic_definition_is_read() => *type_map.get(&generic_definition_rva(src, base, mt)?)?,
+        None => return None,
+    };
+    match entry {
+        TypeMapEntry::Definition(td) => Some(td),
+        TypeMapEntry::Contradicted => None,
     }
 }
 
-fn walk_type(
-    meta: &Meta,
-    type_off: u32,
-    map: &mut HashMap<u32, String>,
-    seen: &mut std::collections::HashSet<u32>,
-    depth: u32,
-) {
-    if type_off == 0 || depth > 64 || !seen.insert(type_off) {
-        return;
-    }
-    let Some((_ns, _name, _enc, nested, methods)) = meta.type_def_ext(type_off) else { return };
-    let mut f = Formatter::new(meta);
-    f.emit_type_name(Handle::typed(ht::TYPE_DEFINITION, type_off), true);
-    let fqn = f.out;
-    for m in methods {
-        map.entry(m).or_insert_with(|| fqn.clone());
-    }
-    for n in nested {
-        walk_type(meta, n, map, seen, depth + 1);
-    }
+/// What the InvokeMap gave: the names, how many entries with a body and a
+/// method record were refused one because their owner could not be
+/// established ([`invoke_owner`]), and the `TypeMap` the owners were read by.
+struct InvokeNames {
+    named: Vec<InvokeName>,
+    refused: usize,
+    /// Read only by the vtable audit ([`audit_invoke_owners`]).
+    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
+    type_map: HashMap<u32, TypeMapEntry>,
+    /// The handle layout the `TypeMap` was read under.
+    #[cfg_attr(not(feature = "oracle"), allow(dead_code))]
+    layout: HandleLayout,
 }
 
 /// Parse the reflection `InvokeMap` and resolve `RVA ↔ name` for every entry
-/// that carries a metadata method handle and an entrypoint.
+/// that carries a metadata method handle and an entrypoint, and whose
+/// declaring type is established ([`invoke_owner`]).
 fn parse_invoke_map(
     src: &dyn MemorySource,
     base: u64,
     meta: &Meta,
     imap: RvaSize,
     fixups: RvaSize,
-) -> Result<Vec<AotSymbol>, CoreError> {
+    tmap: Option<RvaSize>,
+) -> Result<InvokeNames, CoreError> {
     const MAX_BLOB: u32 = 256 << 20;
-    if imap.size > MAX_BLOB || fixups.size > MAX_BLOB {
-        return Err(CoreError::Other("InvokeMap/CommonFixups blob size implausible".into()));
+    if imap.size > MAX_BLOB || fixups.size > MAX_BLOB || tmap.is_some_and(|t| t.size > MAX_BLOB) {
+        return Err(CoreError::Other("InvokeMap/CommonFixups/TypeMap blob size implausible".into()));
     }
     let invoke = read_rva(src, base, imap.rva, imap.size as usize)
         .ok_or_else(|| CoreError::Other("cannot read InvokeMap blob".into()))?;
     let fixups_bytes = read_rva(src, base, fixups.rva, fixups.size as usize)
         .ok_or_else(|| CoreError::Other("cannot read CommonFixups blob".into()))?;
+    // An image without a TypeMap establishes no owner, so every entry with a
+    // method record is refused, and counted.
+    let type_map = match tmap {
+        Some(t) => {
+            let bytes = read_rva(src, base, t.rva, t.size as usize)
+                .ok_or_else(|| CoreError::Other("cannot read TypeMap blob".into()))?;
+            read_type_map(&bytes, meta.layout, &fixups_bytes, fixups.rva)
+        }
+        None => HashMap::new(),
+    };
 
-    let type_index = build_method_type_index(meta);
+    let mut methods_of: HashMap<u32, Option<Vec<u32>>> = HashMap::new();
+    let mut owner_names: HashMap<u32, String> = HashMap::new();
     let mut out = Vec::new();
+    let mut refused = 0usize;
 
     for entry_off in native_hashtable_entries(&invoke) {
         let mut o = entry_off;
@@ -766,20 +936,30 @@ fn parse_invoke_map(
             o += n;
             None
         };
-        // owningType index (unused — we take the name from the tree).
-        let Some((_owning, n)) = decode_unsigned(&invoke, o) else { continue };
+        // The declaring type: an index into CommonFixups, naming its MethodTable.
+        let Some((declaring, n)) = decode_unsigned(&invoke, o) else { continue };
         o += n;
         // entrypoint index into CommonFixups.
         let Some((eidx, _n)) = decode_unsigned(&invoke, o) else { continue };
 
         let Some(method_off) = method_off else { continue };
-        let Some(type_name) = type_index.get(&method_off) else { continue };
+        let owner = fixup_rva(&fixups_bytes, fixups.rva, declaring)
+            .and_then(|mt| invoke_owner(src, base, meta, &type_map, &mut methods_of, mt, method_off));
+        let Some(owner) = owner else {
+            refused += 1;
+            continue;
+        };
         let Some(rva) = fixup_rva(&fixups_bytes, fixups.rva, eidx) else { continue };
         let Some((name_off, sig_off)) = meta.method_name_and_sig(method_off) else { continue };
         let mname = meta.string(name_off).unwrap_or_default();
         if mname.is_empty() {
             continue;
         }
+        let type_name = owner_names.entry(owner).or_insert_with(|| {
+            let mut f = Formatter::new(meta);
+            f.emit_type_name(Handle::typed(ht::TYPE_DEFINITION, owner), true);
+            f.out
+        });
         let full = if type_name.is_empty() { mname } else { format!("{type_name}.{mname}") };
 
         let (ret, params) = meta.method_signature_types(sig_off);
@@ -803,7 +983,7 @@ fn parse_invoke_map(
             format!("{return_type} {full}{signature}")
         };
 
-        out.push(AotSymbol {
+        let symbol = AotSymbol {
             rva,
             va: Va(base + rva as u64),
             name: full,
@@ -811,9 +991,150 @@ fn parse_invoke_map(
             return_type,
             display,
             source: "invoke",
-        });
+        };
+        out.push(InvokeName { symbol, owner });
     }
-    Ok(out)
+    Ok(InvokeNames { named: out, refused, type_map, layout: meta.layout })
+}
+
+/// What the image's own vtables say about the owners the InvokeMap names were
+/// given ([`audit_invoke_owners`]).
+#[cfg(feature = "oracle")]
+#[derive(Debug, Clone, Default)]
+pub struct AotOwnerAudit {
+    /// InvokeMap entries that were given a name.
+    pub invoke_named: usize,
+    /// InvokeMap entries refused a name ([`AotArtifact::invoke_refused`]).
+    pub invoke_refused: usize,
+    /// `MethodTable`s the `TypeMap` names a `TypeDefinition` for, and of
+    /// them, how many hold at least one vtable slot.
+    pub method_tables: usize,
+    pub method_tables_with_slots: usize,
+    /// Named bodies that sit in some such `MethodTable`'s vtable: the ones the
+    /// vtables can judge.
+    pub judged: usize,
+    /// Of those, how many name a type that is one of those `MethodTable`s'
+    /// own type or a base of one.
+    pub owner_on_chain: usize,
+    /// …and how many name a type that is neither: the vtables contradict them.
+    pub owner_off_chain: usize,
+    /// Up to ten contradicted names, with the body's RVA.
+    pub off_chain_examples: Vec<(u32, String)>,
+    /// Bodies both the stack-trace map and the InvokeMap name, and of them,
+    /// how many the two name differently (the two names compared whole).
+    pub both_sources: usize,
+    pub sources_differ: usize,
+    /// Up to ten such pairs: `(rva, stack-trace name, invoke name)`.
+    pub differ_examples: Vec<(u32, String, String)>,
+}
+
+/// Judge every InvokeMap name's owner by the image's vtables, a source the
+/// naming does not read: a virtual method's body sits in the vtable of the type
+/// that declares it and of the types derived from it, so a body named after a
+/// type that is neither a holder of the slot nor a base of a holder was named
+/// after the wrong type. The holders are the `MethodTable`s the `TypeMap`
+/// names; a base is followed through each `MethodTable`'s related-type
+/// pointer, and a generic base taken to its definition the way the naming
+/// takes a declaring type. A body no vtable holds (a static or non-virtual
+/// method) is not judged, and counted apart.
+///
+/// An instrument for the tests that need a real image (`oracle` feature), not
+/// a part of naming.
+#[cfg(feature = "oracle")]
+pub fn audit_invoke_owners(src: &dyn MemorySource, image_base: Va) -> Result<AotOwnerAudit, CoreError> {
+    use std::collections::HashSet;
+
+    let base = image_base.0;
+    let read = read_sources(src, image_base)?;
+    let invoke = read
+        .invoke
+        .ok_or_else(|| CoreError::Other("the image's InvokeMap was not read".into()))?;
+    let type_map = &invoke.type_map;
+    let mut audit = AotOwnerAudit {
+        invoke_named: invoke.named.len(),
+        invoke_refused: invoke.refused,
+        ..AotOwnerAudit::default()
+    };
+
+    let u64_at = |rva: u32| -> Option<u64> {
+        let b = read_rva(src, base, rva, 8)?;
+        Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?))
+    };
+    let definition = |mt: u32| type_definition_of(src, base, invoke.layout, type_map, mt);
+    // The base type's `MethodTable`: `_relatedType`, a full pointer.
+    let parent = |mt: u32| -> Option<u32> {
+        let va = u64_at(mt.checked_add(8)?)?;
+        u32::try_from(va.checked_sub(base)?).ok().filter(|&r| r != 0)
+    };
+
+    // Body RVA → the MethodTables whose vtable holds it.
+    let mut holders: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (&mt, entry) in type_map {
+        if !matches!(entry, TypeMapEntry::Definition(_)) {
+            continue;
+        }
+        audit.method_tables += 1;
+        let Some(head) = read_rva(src, base, mt, MT_FIXED_SIZE as usize) else { continue };
+        let Some(head) = head.get(..MT_FIXED_SIZE as usize) else { continue };
+        let slots = usize::from(u16::from_le_bytes([head[16], head[17]]));
+        if slots == 0 {
+            continue;
+        }
+        let Some(table) = read_rva(src, base, mt + MT_FIXED_SIZE, slots * 8) else { continue };
+        audit.method_tables_with_slots += 1;
+        for slot in table.chunks_exact(8) {
+            let va = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+            if let Some(rva) = va.checked_sub(base).and_then(|r| u32::try_from(r).ok()).filter(|&r| r != 0) {
+                holders.entry(rva).or_default().push(mt);
+            }
+        }
+    }
+
+    // Every type a MethodTable is or derives from, memoized per MethodTable.
+    let mut chains: HashMap<u32, HashSet<u32>> = HashMap::new();
+    let mut chain_of = |mt: u32| -> HashSet<u32> {
+        chains
+            .entry(mt)
+            .or_insert_with(|| {
+                let mut types = HashSet::new();
+                let mut at = Some(mt);
+                for _ in 0..64 {
+                    let Some(m) = at else { break };
+                    if let Some(td) = definition(m) {
+                        types.insert(td);
+                    }
+                    at = parent(m);
+                }
+                types
+            })
+            .clone()
+    };
+
+    for n in &invoke.named {
+        let Some(hs) = holders.get(&n.symbol.rva) else { continue };
+        audit.judged += 1;
+        if hs.iter().any(|&h| chain_of(h).contains(&n.owner)) {
+            audit.owner_on_chain += 1;
+        } else {
+            audit.owner_off_chain += 1;
+            if audit.off_chain_examples.len() < 10 {
+                audit.off_chain_examples.push((n.symbol.rva, n.symbol.name.clone()));
+            }
+        }
+    }
+
+    let stacktrace: HashMap<u32, &str> = read.stacktrace.iter().map(|s| (s.rva, s.name.as_str())).collect();
+    for n in &invoke.named {
+        let Some(st) = stacktrace.get(&n.symbol.rva) else { continue };
+        audit.both_sources += 1;
+        if *st != n.symbol.name {
+            audit.sources_differ += 1;
+            if audit.differ_examples.len() < 10 {
+                audit.differ_examples.push((n.symbol.rva, st.to_string(), n.symbol.name.clone()));
+            }
+        }
+    }
+    Ok(audit)
 }
 
 /// A byte cursor over a blob using NativeFormat integer encodings.
@@ -986,12 +1307,6 @@ impl<'a> Meta<'a> {
         Some((out, p as u32))
     }
 
-    /// Skip a `ByteCollection` member (count varint + `count` raw bytes).
-    fn skip_byte_collection(&self, off: u32) -> Option<u32> {
-        let (count, consumed) = decode_unsigned(self.b, off as usize)?;
-        Some(off + consumed as u32 + count)
-    }
-
     /// `Method` → `(nameOffset, signatureOffset)`. Name and signature are typed
     /// handles; the collections that follow are not needed here.
     fn method_name_and_sig(&self, off: u32) -> Option<(u32, u32)> {
@@ -1014,31 +1329,6 @@ impl<'a> Meta<'a> {
         let (nested, o) = self.typed_collection(o)?;
         let (methods, _o) = self.typed_collection(o)?;
         Some((ns_off, name_off, enc_off, nested, methods))
-    }
-
-    /// `NamespaceDefinition` → `(typeDefinitionOffs, childNamespaceOffs)`.
-    fn namespace_def_children(&self, off: u32) -> Option<(Vec<u32>, Vec<u32>)> {
-        let (_parent, o) = self.handle(off)?;
-        let (_name, o) = self.typed_off(o)?;
-        let (types, o) = self.typed_collection(o)?;
-        let (_forwarders, o) = self.typed_collection(o)?;
-        let (child_ns, _o) = self.typed_collection(o)?;
-        Some((types, child_ns))
-    }
-
-    /// `ScopeDefinition.RootNamespaceDefinition` offset.
-    fn scope_root_ns(&self, off: u32) -> Option<u32> {
-        let (_flags, o) = self.unsigned(off)?;
-        let (_name, o) = self.typed_off(o)?;
-        let (_halg, o) = self.unsigned(o)?;
-        let (_maj, o) = self.unsigned(o)?;
-        let (_min, o) = self.unsigned(o)?;
-        let (_bld, o) = self.unsigned(o)?;
-        let (_rev, o) = self.unsigned(o)?;
-        let o = self.skip_byte_collection(o)?; // publicKey
-        let (_culture, o) = self.typed_off(o)?;
-        let (root_ns, _o) = self.typed_off(o)?;
-        Some(root_ns)
     }
 
     /// `ConstantStringValue.Value` at handle offset `off`. Offset 0 is the null
@@ -1475,5 +1765,117 @@ mod tests {
         let meta = Meta { b: &b, layout: HandleLayout::Tag8Offset24 };
         assert_eq!(meta.string(bad), None);
         assert_eq!(meta.string(good).as_deref(), Some("Name"));
+    }
+
+    const BASE: u64 = 0x1_8000_0000;
+
+    /// A generic `MethodTable` at RVA `0x1000` with two vtable slots and one
+    /// interface, whose flags are `extra | generic`, and a relative pointer to
+    /// `0x5000` planted where the generic definition sits when the flags hold
+    /// a dispatch map, a finalizer and sealed vtable entries: 24 + 16 + 8, the
+    /// type manager and writable data cells, then three optional cells.
+    fn planted_generic(extra: u32) -> n0xis_sources::Snapshot {
+        let mut mt = vec![0u8; 0x60];
+        mt[0..4].copy_from_slice(&(MT_IS_GENERIC | extra).to_le_bytes());
+        mt[16..18].copy_from_slice(&2u16.to_le_bytes());
+        mt[18..20].copy_from_slice(&1u16.to_le_bytes());
+        let field = 24 + 16 + 8 + 4 + 4 + 12;
+        mt[field..field + 4].copy_from_slice(&(0x5000i32 - (0x1000 + field as i32)).to_le_bytes());
+        n0xis_sources::Snapshot::builder().region(Va(BASE + 0x1000), mt).build()
+    }
+
+    #[test]
+    fn a_generic_definition_sits_past_every_cell_the_flags_announce() {
+        let all = MT_HAS_DISPATCH_MAP | MT_HAS_FINALIZER | MT_HAS_SEALED_VTABLE_ENTRIES;
+        assert_eq!(generic_definition_rva(&planted_generic(all), BASE, 0x1000), Some(0x5000));
+        // One cell fewer announced: the pointer is read 4 bytes early, so the
+        // planted one is not what is found.
+        let two = MT_HAS_DISPATCH_MAP | MT_HAS_FINALIZER;
+        assert_ne!(generic_definition_rva(&planted_generic(two), BASE, 0x1000), Some(0x5000));
+        // A dynamic type's cells are full pointers: not read.
+        assert_eq!(generic_definition_rva(&planted_generic(all | MT_IS_DYNAMIC_TYPE), BASE, 0x1000), None);
+    }
+
+    #[test]
+    fn a_method_table_that_is_not_generic_has_no_definition_to_follow() {
+        let snap = planted_generic(0);
+        let mut mt = snap.read(Va(BASE + 0x1000), 0x60).unwrap();
+        mt[0..4].copy_from_slice(&0u32.to_le_bytes());
+        let plain = n0xis_sources::Snapshot::builder().region(Va(BASE + 0x1000), mt).build();
+        assert_eq!(generic_definition_rva(&plain, BASE, 0x1000), None);
+    }
+
+    /// A metadata blob with one `TypeDefinition` whose method list holds the
+    /// one offset `method`. Returns `(blob, typedef offset)`.
+    fn one_type_holding(method: u32) -> (Vec<u8>, u32) {
+        let mut b = METADATA_SIGNATURE.to_le_bytes().to_vec();
+        let typedef = b.len() as u32;
+        for v in [0, 0, 0, 0, 0, 0, 0, 0, 1, method] {
+            uns(&mut b, v); // flags, base, namespace, name, size, pack, enclosing, nested, methods (1: method)
+        }
+        (b, typedef)
+    }
+
+    /// The owner is the TypeMap's definition only when that definition's
+    /// method list holds the record; a table that contradicts itself, a
+    /// `MethodTable` it does not hold and a definition that does not list the
+    /// method each give no owner.
+    #[test]
+    fn an_owner_is_the_type_maps_definition_only_when_it_lists_the_method() {
+        let (b, td) = one_type_holding(0x40);
+        let meta = Meta { b: &b, layout: HandleLayout::Tag7Offset25 };
+        let empty = n0xis_sources::Snapshot::builder().build();
+        let map = HashMap::from([(0x1000, TypeMapEntry::Definition(td)), (0x2000, TypeMapEntry::Contradicted)]);
+        let owner = |mt: u32, method: u32| invoke_owner(&empty, BASE, &meta, &map, &mut HashMap::new(), mt, method);
+        assert_eq!(owner(0x1000, 0x40), Some(td));
+        assert_eq!(owner(0x1000, 0x41), None, "a definition that does not list the method");
+        assert_eq!(owner(0x2000, 0x40), None, "a MethodTable the TypeMap names twice");
+        assert_eq!(owner(0x3000, 0x40), None, "a MethodTable the TypeMap does not hold");
+    }
+
+    /// A `TypeMap` that names one `MethodTable` as two definitions holds it as
+    /// contradicted; one that names it twice the same keeps the definition.
+    #[test]
+    fn a_type_map_that_names_a_method_table_twice_differently_is_contradicted() {
+        let layout = HandleLayout::Tag7Offset25;
+        let token = |off: u32| (u32::from(ht::TYPE_DEFINITION) << 25) | off;
+        // CommonFixups: slot 0 → RVA 0x1000, slot 1 → RVA 0x2000 (relative to
+        // the slot, the blob at RVA 0x100).
+        let mut fixups = Vec::new();
+        fixups.extend_from_slice(&(0x1000i32 - 0x100).to_le_bytes());
+        fixups.extend_from_slice(&(0x2000i32 - 0x104).to_le_bytes());
+        // One bucket, byte-wide offsets: the header, then the bucket's start and
+        // end (both counted from the byte after the header), then entries of
+        // `[low hash][relative offset to the payload]`, then the payloads.
+        let payloads = [(0u32, token(0x10)), (0, token(0x20)), (1, token(0x30)), (1, token(0x30))];
+        let mut entries = Vec::new();
+        let mut data = Vec::new();
+        for (slot, tok) in payloads {
+            let mut p = Vec::new();
+            uns(&mut p, slot);
+            // a 5-byte unsigned for the full token
+            p.push(0x0f);
+            p.extend_from_slice(&tok.to_le_bytes());
+            data.push(p);
+        }
+        let header_len = 3usize;
+        let entries_len = 2 * payloads.len();
+        let mut at = header_len + entries_len;
+        for (k, p) in data.iter().enumerate() {
+            let pos = header_len + 2 * k + 1; // where the relative offset is read
+            let rel = at as i32 - pos as i32;
+            assert!((-64..64).contains(&rel));
+            entries.push(0u8);
+            entries.push(((rel << 1) as u8) & 0xfe);
+            at += p.len();
+        }
+        let mut map = vec![0u8, 2, 2 + entries_len as u8];
+        map.extend(entries);
+        for p in data {
+            map.extend(p);
+        }
+        let read = read_type_map(&map, layout, &fixups, 0x100);
+        assert_eq!(read.get(&0x1000), Some(&TypeMapEntry::Contradicted));
+        assert_eq!(read.get(&0x2000), Some(&TypeMapEntry::Definition(0x30)));
     }
 }
