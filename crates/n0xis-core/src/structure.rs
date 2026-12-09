@@ -818,19 +818,16 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
         // labels and not one value. The table's entry is where the edge goes.
         let through_copies = crate::coalesce::is_synthetic_va(ctx.blocks[s].start);
         let target = match ctx.succ[s].as_slice() {
-            [next] if through_copies => ctx.cfg.blocks[*next].start.get(),
-            _ => ctx.cfg.blocks[s].start.get(),
+            [next] if through_copies => ctx.cfg.blocks[*next].start,
+            _ => ctx.cfg.blocks[s].start,
         };
-        let cases: Vec<usize> = sw
-            .map(|w| w.cases.iter().enumerate().filter(|(_, va)| va.get() == target).map(|(i, _)| i).collect())
-            .unwrap_or_default();
-        if sw.is_none_or(|w| !w.resolved || w.cases.is_empty()) {
-            ctx.out.push(format!("{}    case /* block {s} */:", pad(ctx.indent)));
-        } else if cases.is_empty() {
-            ctx.out.push(format!("{}    default:", pad(ctx.indent)));
-        } else {
-            for i in cases {
-                ctx.out.push(format!("{}    case 0x{:x}:", pad(ctx.indent), rebased + i as u128));
+        match crate::switch::case_labels(sw, target) {
+            crate::switch::CaseLabels::NotRead => ctx.out.push(format!("{}    case /* block {s} */:", pad(ctx.indent))),
+            crate::switch::CaseLabels::Default => ctx.out.push(format!("{}    default:", pad(ctx.indent))),
+            crate::switch::CaseLabels::Indexes(cases) => {
+                for i in cases {
+                    ctx.out.push(format!("{}    case 0x{:x}:", pad(ctx.indent), rebased + i as u128));
+                }
             }
         }
         ctx.indent += 2;

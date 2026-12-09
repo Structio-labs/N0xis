@@ -922,9 +922,21 @@ fn render_goto(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> V
                         lines.push(format!("    {note}"));
                     }
                     lines.push("    // switch dispatch:".to_string());
-                    for s in &b.successors {
-                        if let Some(j) = addr_to_id(cfg, s.to) {
-                            lines.push(format!("    //   case -> goto block_{j};"));
+                    // Each target once, under every index of the table that leads to it.
+                    // The values are the table's indexes, which is what the statements
+                    // above index it by: this style prints no switched expression, so
+                    // there is no rebased name for a subtracted base to be added back to.
+                    let mut seen = std::collections::BTreeSet::new();
+                    for s in b.successors.iter().filter(|s| seen.insert(s.to)) {
+                        let Some(j) = addr_to_id(cfg, s.to) else { continue };
+                        match crate::switch::case_labels(sw, s.to) {
+                            crate::switch::CaseLabels::NotRead => lines.push(format!("    //   case -> goto block_{j};")),
+                            crate::switch::CaseLabels::Default => lines.push(format!("    //   default -> goto block_{j};")),
+                            crate::switch::CaseLabels::Indexes(cases) => {
+                                for i in cases {
+                                    lines.push(format!("    //   case 0x{i:x} -> goto block_{j};"));
+                                }
+                            }
                         }
                     }
                 } else {
@@ -1414,6 +1426,49 @@ mod tests {
             assert!(body.contains(label), "{label}: {body}");
         }
         assert!(!body.contains("case 0x0:"), "{body}");
+    }
+
+    /// The `goto` style printed a switch as `case -> goto block_5;` once per entry,
+    /// without the value the structured style prints over the same table. The table
+    /// here is planted out of order, with one body under two indexes, so each label
+    /// is checked against the entry at its index: case `i` goes to the block at
+    /// `table[i]`, and the block a label names is found by the address it prints.
+    #[test]
+    fn a_goto_switch_says_each_case_value_the_table_holds() {
+        // 0x1000: mov %edi,%eax; cmp $4,%eax; ja 0x1026; jmp *0x2000(,%rax,8)
+        let mut code = vec![0x89, 0xf8, 0x83, 0xf8, 0x04, 0x77, 0x1f, 0xff, 0x24, 0xc5, 0x00, 0x20, 0x00, 0x00];
+        let bodies: Vec<u64> = (0..4u64).map(|k| 0x1000 + code.len() as u64 + 6 * k).collect();
+        for k in 1..=4u8 {
+            code.extend([0xb8, k, 0, 0, 0, 0xc3]); // mov $k,%eax; ret
+        }
+        code.extend([0x31, 0xc0, 0xc3]); // 0x1026: xor %eax,%eax; ret
+        let entries = [bodies[2], bodies[0], bodies[3], bodies[0], bodies[1]];
+        let table: Vec<u8> = entries.iter().flat_map(|a| a.to_le_bytes()).collect();
+        let snap = Snapshot::builder().region(Va(0x1000), code).region(Va(0x2000), table).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 128)).unwrap();
+        let input = DecompInput { cfg, style: DecompStyle::Goto, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        let lines = DecompPass.run(&ctx, input).unwrap().pseudo;
+        let body = lines.join("\n");
+        let address_of: std::collections::HashMap<String, u64> = lines
+            .iter()
+            .filter_map(|l| {
+                let (label, addr) = l.split_once(":    // 0x")?;
+                Some((label.to_string(), u64::from_str_radix(addr, 16).ok()?))
+            })
+            .collect();
+        let mut said: Vec<(u64, u64)> = lines
+            .iter()
+            .filter_map(|l| {
+                let (case, block) = l.trim().strip_prefix("//   case 0x")?.split_once(" -> goto ")?;
+                Some((u64::from_str_radix(case, 16).ok()?, address_of[block.trim_end_matches(';')]))
+            })
+            .collect();
+        said.sort_unstable();
+        let want: Vec<(u64, u64)> = entries.iter().enumerate().map(|(i, &to)| (i as u64, to)).collect();
+        assert_eq!(said, want, "{body}");
+        assert!(!body.contains("default ->"), "every edge out of the dispatch is an entry of the table: {body}");
     }
 
     /// A rotated fill loop: the test comes after the statements. Printed as

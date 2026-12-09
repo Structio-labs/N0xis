@@ -126,6 +126,29 @@ impl ResolvedSwitch {
     }
 }
 
+/// What the label of one edge out of a switch dispatch says: the table indexes whose
+/// entry leads there. The one reading of a table into case labels, for every style
+/// that prints one: the `goto` style printed `case -> goto block_5;` with no value
+/// beside the structured style's `case 0x0:` over the same table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaseLabels {
+    /// The table was not read (or no dispatch was matched to the jump): there are no
+    /// values to say, and every edge would otherwise read as out of range.
+    NotRead,
+    /// No entry of the table leads to this edge's target: the out-of-range edge.
+    Default,
+    /// The indexes, in table order, whose entry is this edge's target. Several where
+    /// cases share a body.
+    Indexes(Vec<usize>),
+}
+
+/// The [`CaseLabels`] of the edge to `target` out of the dispatch `switch` resolved.
+pub fn case_labels(switch: Option<&ResolvedSwitch>, target: Va) -> CaseLabels {
+    let Some(w) = switch.filter(|w| w.resolved && !w.cases.is_empty()) else { return CaseLabels::NotRead };
+    let indexes: Vec<usize> = w.cases.iter().enumerate().filter(|(_, va)| **va == target).map(|(i, _)| i).collect();
+    if indexes.is_empty() { CaseLabels::Default } else { CaseLabels::Indexes(indexes) }
+}
+
 /// How a body's note on a table with no guard of its index begins
 /// ([`ResolvedSwitch::unguarded_note`]); the count of marks in `quality` looks for it.
 pub const UNGUARDED_TABLE: &str = "// no guard of the switch's index was read";
