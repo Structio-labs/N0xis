@@ -42,7 +42,7 @@ use crate::source::Src;
 /// Bumped whenever what is kept changes — the reader of the metadata, the
 /// stub rule, this layout — so a table kept by an older build is read again
 /// instead of served.
-const GENERATION: &str = "aot1";
+const GENERATION: &str = "aot2";
 
 /// How a name of this layer was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn a_digest_becomes_a_key_the_store_accepts() {
-        assert_eq!(store_key("fnv1a64:00ff").as_deref(), Some("aot1-00ff"));
+        assert_eq!(store_key("fnv1a64:00ff").as_deref(), Some("aot2-00ff"));
         assert_eq!(store_key("fnv1a64:"), None);
     }
 }
