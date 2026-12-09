@@ -11,7 +11,7 @@
 //! indirect `switch` in a live process gets its edges filled in, which a
 //! file-only disassembler cannot do (CONCEPT §5.1).
 
-use n0xis_arch::{DecodedInsn, IndexBound, SwitchDispatch, SwitchKind};
+use n0xis_arch::{DecodedInsn, IndexBound, Label, SwitchDispatch, SwitchKind, Widened};
 use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,11 @@ pub struct ResolvedSwitch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_reg: Option<String>,
     pub scale: u32,
+    /// The label the entries are offsets from, where that is not the table
+    /// ([`SwitchDispatch::label`]); absent where they are pointers, or offsets
+    /// from the table itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Va>,
     /// What held the read: the guard of the index, else the index's width, as
     /// [`n0xis_arch::Arch::index_guard`] read them; `None` where neither was read.
     /// One value, so a switch cannot carry a guard and a width at once. The JSON keeps
@@ -241,6 +246,7 @@ pub fn resolve_switch(ctx: &Ctx, insns: &[DecodedInsn], disp: &SwitchDispatch, b
         table: disp.table,
         index_reg: disp.index_reg.clone(),
         scale: disp.scale,
+        label: disp.label.as_ref().and_then(|l| l.at),
         index,
         // An architecture with no native pointer width (a WebAssembly module's)
         // recognizes no jump table — `detect_switch` is how it would, and it
@@ -253,13 +259,84 @@ pub fn resolve_switch(ctx: &Ctx, insns: &[DecodedInsn], disp: &SwitchDispatch, b
         end: None,
     };
     // A base in a register is a runtime value: nothing to read statically.
-    let Some(read) = disp.table.and_then(|table| read_table(ctx, disp.kind, table, disp.at, index, bases)) else {
+    let Some(read) = Entries::of(disp).ok().zip(disp.table).and_then(|(entries, table)| read_table(ctx, entries, table, disp.at, index, bases).ok()) else {
         return out;
     };
     out.cases = read.entries.into_iter().map(|(_, t)| t).collect();
     out.resolved = true;
     out.end = Some(read.end);
     out
+}
+
+/// What the words of a jump's table are, and so how one becomes a target: one
+/// answer for the graph's read and `xref`'s ([`read_table`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Entries {
+    /// Native pointers: `jmp [table + rax*8]`.
+    Pointers,
+    /// Signed 32-bit offsets from the table's own address.
+    FromTable,
+    /// 32-bit offsets from a label apart from the table, widened as the load
+    /// that read them widens ([`SwitchDispatch::label`]).
+    FromLabel { label: Va, widened: Widened },
+}
+
+/// Why a label-relative dispatch has no entries to read: [`Entries::of`]'s refusal.
+pub const NO_LABEL: &str = "the entries are offsets from a label, and the register added to them is not set by a `lea` before the jump";
+
+impl Entries {
+    /// What `disp`'s entries are. `Err` where they are offsets from a label no
+    /// `lea` was read setting, which leaves no case known.
+    pub fn of(disp: &SwitchDispatch) -> Result<Self, &'static str> {
+        match (disp.kind, &disp.label) {
+            (SwitchKind::MemIndexed, _) => Ok(Entries::Pointers),
+            (SwitchKind::RegRel32, None) => Ok(Entries::FromTable),
+            (SwitchKind::RegRel32, Some(Label { at: Some(label), widened, .. })) => Ok(Entries::FromLabel { label: *label, widened: *widened }),
+            (SwitchKind::RegRel32, Some(Label { at: None, .. })) => Err(NO_LABEL),
+        }
+    }
+
+    /// Bytes per entry.
+    fn size(self, pointer_size: u8) -> u64 {
+        match self {
+            Entries::Pointers => u64::from(SwitchKind::MemIndexed.entry_size(pointer_size)),
+            Entries::FromTable | Entries::FromLabel { .. } => u64::from(SwitchKind::RegRel32.entry_size(pointer_size)),
+        }
+    }
+
+    /// The address an entry is relative to, where it is relative.
+    fn relative_to(self, table: Va) -> Option<Va> {
+        match self {
+            Entries::Pointers => None,
+            Entries::FromTable => Some(table),
+            Entries::FromLabel { label, .. } => Some(label),
+        }
+    }
+
+    /// The target one entry names.
+    fn target(self, table: Va, bytes: &[u8]) -> Option<Va> {
+        match self {
+            Entries::Pointers => {
+                // Little-endian native pointer (entry_size == pointer width).
+                let mut v: u64 = 0;
+                for (i, b) in bytes.iter().enumerate() {
+                    v |= (*b as u64) << (8 * i);
+                }
+                (v != 0).then_some(Va(v))
+            }
+            // Signed 32-bit offset from the table base.
+            Entries::FromTable => Some(Va(table.0.wrapping_add(i64::from(i32::from_le_bytes(bytes.try_into().ok()?)) as u64))),
+            Entries::FromLabel { label, widened } => {
+                let word: [u8; 4] = bytes.try_into().ok()?;
+                let offset = match widened {
+                    Widened::Signed => i64::from(i32::from_le_bytes(word)) as u64,
+                    Widened::Unsigned => u64::from(u32::from_le_bytes(word)),
+                };
+                Some(Va(label.0.wrapping_add(offset)))
+            }
+        }
+    }
 }
 
 /// A jump's table as read: its entries, each with the word it is in.
@@ -284,6 +361,9 @@ impl TableRead {
     }
 }
 
+/// Why [`read_table`] read nothing where the first entry already stops it.
+pub const FIRST_ENTRY_NOT_READ: &str = "the table's first entry is not code, or cannot be read";
+
 /// Read the table at `table` of the jump at `at`. **The one reader**: the graph's
 /// cases and `xref`'s are read by it. The read stops at whichever comes first:
 ///
@@ -299,11 +379,17 @@ impl TableRead {
 /// and where none of them does, where the words the image holds end.
 ///
 /// With neither 1 nor 2 the count is not known, and the walk is held to
-/// [`UNBOUNDED_PROBE_LIMIT`] besides. `None` where the first entry already stops it,
+/// [`UNBOUNDED_PROBE_LIMIT`] besides. `Err` where the first entry already stops it,
 /// or the words cannot be read.
-pub fn read_table(ctx: &Ctx, kind: SwitchKind, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases) -> Option<TableRead> {
-    let pointer_size = ctx.arch.pointer_size()?;
-    let step = u64::from(kind.entry_size(pointer_size));
+///
+/// A table of offsets from a label is read whole or not at all
+/// ([`read_from_label`]).
+pub fn read_table(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases) -> Result<TableRead, &'static str> {
+    if let Entries::FromLabel { .. } = entries {
+        return read_from_label(ctx, entries, table, at, bound, bases);
+    }
+    let pointer_size = ctx.arch.pointer_size().ok_or(FIRST_ENTRY_NOT_READ)?;
+    let step = entries.size(pointer_size);
     let (held, by) = match bound {
         Some(b) if b.largest() < MAX_SWITCH_CASES as u64 => (b.largest() as usize + 1, if b.guard().is_some() { TableEnd::Guard } else { TableEnd::Width }),
         Some(_) => (MAX_SWITCH_CASES, TableEnd::Limit),
@@ -321,7 +407,7 @@ pub fn read_table(ctx: &Ctx, kind: SwitchKind, table: Va, at: Va, bound: Option<
     // says so ([`ResolvedSwitch::short_of_its_guard`]).
     let function = crate::xref::stated_function(ctx, at).filter(|_| !matches!(bound, Some(IndexBound::Guard(_))));
     let mut targets = Vec::new();
-    let read = read_entries(ctx, kind, table, count)?;
+    let read = read_entries(ctx, entries, table, count).ok_or(FIRST_ENTRY_NOT_READ)?;
     if read.len() < count && read.last().is_none_or(Option::is_some) {
         end = TableEnd::Unreadable;
     }
@@ -337,17 +423,65 @@ pub fn read_table(ctx: &Ctx, kind: SwitchKind, table: Va, at: Va, bound: Option<
         targets.push(target);
     }
     if targets.is_empty() {
-        return None;
+        return Err(FIRST_ENTRY_NOT_READ);
     }
-    let entries = targets.into_iter().enumerate().map(|(i, t)| (Va(table.0 + i as u64 * step), t)).collect();
-    Some(TableRead { entries, bound, end, relative_to: matches!(kind, SwitchKind::RegRel32).then_some(table), entry_size: step })
+    let entries_read = targets.into_iter().enumerate().map(|(i, t)| (Va(table.0 + i as u64 * step), t)).collect();
+    Ok(TableRead { entries: entries_read, bound, end, relative_to: entries.relative_to(table), entry_size: step })
+}
+
+/// [`read_table`] for a table of offsets from a label ([`Entries::FromLabel`]):
+/// as many entries as the guard of the index lets through, every one of them
+/// where an instruction of the function the image states the jump is in starts,
+/// or none.
+///
+/// Stricter than the table's own offsets are read, because the label is a second
+/// address recovered from the code: an entry is only a case where both addresses
+/// are right, and the one check that says so is outside them both, the extent the
+/// image states and the instructions it holds. A table of the table's own offsets
+/// is walked to where it stops; this one has no stop to walk to that is not a
+/// guess, so the guard's count is the count, and an entry that is not a case
+/// refuses the table rather than ending it.
+fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases) -> Result<TableRead, &'static str> {
+    let Some(IndexBound::Guard(largest)) = bound else {
+        return Err("the entries are offsets from a label, and no guard of the index says how many there are");
+    };
+    let count = usize::try_from(largest).ok().and_then(|n| n.checked_add(1)).filter(|&n| n <= MAX_SWITCH_CASES).ok_or("the guard of the index lets through more entries than a table is read for")?;
+    let step = entries.size(ctx.arch.pointer_size().ok_or(FIRST_ENTRY_NOT_READ)?);
+    if bases.after(table.0).is_some_and(|next| next.saturating_sub(table.0) / step < count as u64) {
+        return Err("the guard of the index lets through more entries than there are before the next table");
+    }
+    let function = crate::xref::stated_function(ctx, at).ok_or("the entries are offsets from a label, and no function the image states holds the jump to check them against")?;
+    let raw = ctx.source.read(table, count * step as usize).ok().filter(|r| r.len() == count * step as usize).ok_or("the words of the table cannot be read")?;
+    let targets: Vec<Va> = raw.chunks_exact(step as usize).map(|w| entries.target(table, w)).collect::<Option<_>>().ok_or(FIRST_ENTRY_NOT_READ)?;
+    if targets.iter().any(|&t| !function.holds(t)) {
+        return Err("an entry leads out of the function the image states the jump is in");
+    }
+    if !all_start_instructions(ctx, function, &targets) {
+        return Err("an entry is not where an instruction of its function starts");
+    }
+    let entries_read = targets.into_iter().enumerate().map(|(i, t)| (Va(table.0 + i as u64 * step), t)).collect();
+    Ok(TableRead { entries: entries_read, bound, end: TableEnd::Guard, relative_to: entries.relative_to(table), entry_size: step })
+}
+
+/// Whether an instruction starts at every one of `targets`, decoding each range of
+/// `function` that holds one from where the image states it starts.
+fn all_start_instructions(ctx: &Ctx, function: &crate::StatedFunction, targets: &[Va]) -> bool {
+    let mut starts: std::collections::HashMap<Va, std::collections::HashSet<Va>> = std::collections::HashMap::new();
+    targets.iter().all(|&t| {
+        let Some((start, end)) = function.range_holding(t) else { return false };
+        let of_range = starts.entry(start).or_insert_with(|| {
+            let Ok(bytes) = ctx.source.read(start, end.0.saturating_sub(start.0) as usize) else { return Default::default() };
+            ctx.arch.decode_range(&bytes, start, bytes.len()).into_iter().map(|i| i.va).collect()
+        });
+        of_range.contains(&t)
+    })
 }
 
 /// The entries of a table, in order, up to `count`: each its target where that is
 /// code, `None` from the first that is not, after which nothing is read. Fewer
 /// than `count`, all code, where the words end first. `None` where none can be read.
-fn read_entries(ctx: &Ctx, kind: SwitchKind, table: Va, count: usize) -> Option<Vec<Option<Va>>> {
-    let step = kind.entry_size(ctx.arch.pointer_size()?) as usize;
+fn read_entries(ctx: &Ctx, entries: Entries, table: Va, count: usize) -> Option<Vec<Option<Va>>> {
+    let step = entries.size(ctx.arch.pointer_size()?) as usize;
     let raw = ctx.source.read(table, count.saturating_mul(step)).ok()?;
     // Prefer the executable ranges as the "is this code?" gate; fall back to
     // mere mapped-ness when the source can't report a code extent.
@@ -357,15 +491,15 @@ fn read_entries(ctx: &Ctx, kind: SwitchKind, table: Va, count: usize) -> Option<
     // rejected every jump table in 89% of the binary — switch recovery quietly
     // giving up on the bulk of the code, reported as "unresolved".
     let code = ctx.source.code_ranges();
-    let mut entries = Vec::new();
+    let mut out = Vec::new();
     for chunk in raw.chunks_exact(step) {
-        let target = decode_entry(kind, table, chunk).filter(|&t| is_code(ctx, &code, t));
-        entries.push(target);
+        let target = entries.target(table, chunk).filter(|&t| is_code(ctx, &code, t));
+        out.push(target);
         if target.is_none() {
             break;
         }
     }
-    Some(entries)
+    Some(out)
 }
 
 /// Does `target` land in executable code? Uses the source's code extent when
@@ -376,26 +510,6 @@ fn is_code(ctx: &Ctx, code: &[(Va, u64)], target: Va) -> bool {
         return ctx.source.contains(target);
     }
     code.iter().any(|(base, size)| target.0 >= base.0 && target.0 < base.0.saturating_add(*size))
-}
-
-/// Turn one table entry into a case target VA.
-fn decode_entry(kind: SwitchKind, table: Va, bytes: &[u8]) -> Option<Va> {
-    match kind {
-        SwitchKind::MemIndexed => {
-            // Little-endian native pointer (entry_size == pointer width).
-            let mut v: u64 = 0;
-            for (i, b) in bytes.iter().enumerate() {
-                v |= (*b as u64) << (8 * i);
-            }
-            (v != 0).then_some(Va(v))
-        }
-        SwitchKind::RegRel32 => {
-            // Signed 32-bit offset from the table base.
-            let arr: [u8; 4] = bytes.try_into().ok()?;
-            let rel = i32::from_le_bytes(arr) as i64;
-            Some(Va(table.0.wrapping_add(rel as u64)))
-        }
-    }
 }
 
 #[cfg(test)]
@@ -726,6 +840,115 @@ mod tests {
         let mut both = json;
         both["width"] = serde_json::json!(255);
         assert!(serde_json::from_value::<ResolvedSwitch>(both).is_err(), "a guard and a width at once");
+    }
+
+    /// `oracle/label_switch.S`'s first function, moved to 0x1000 with its table at
+    /// 0x2000, as objdump reads it:
+    ///
+    /// ```text
+    /// 1000: 89 f9                 mov    ecx,edi
+    /// 1002: 31 f1                 xor    ecx,esi
+    /// 1004: 83 e1 07              and    ecx,0x7
+    /// 1007: 83 f9 03              cmp    ecx,0x3
+    /// 100a: 77 30                 ja     0x103c
+    /// 100c: 89 c8                 mov    eax,ecx
+    /// 100e: 48 8d 15 eb 0f 00 00  lea    rdx,[rip+0xfeb]   # 0x2000
+    /// 1015: 8b 14 82              mov    edx,DWORD PTR [rdx+rax*4]
+    /// 1018: 4c 8d 15 e1 ff ff ff  lea    r10,[rip-0x1f]    # 0x1000
+    /// 101f: 4c 01 d2              add    rdx,r10
+    /// 1022: ff e2                 jmp    rdx
+    /// 1024: b8 00 11 00 00        mov    eax,0x1100   ; and a `ret`, for each case
+    /// ```
+    ///
+    /// The cases are at 0x1024, 0x102a, 0x1030 and 0x1036, the default at 0x103c,
+    /// and the function ends at 0x1042. `guard: false` puts `nop`s where `and` and
+    /// `ja` are.
+    struct LabelRelative {
+        guard: bool,
+        entries: [u32; 4],
+        stated: Option<(u64, u64)>,
+    }
+
+    impl LabelRelative {
+        const CASES: [u64; 4] = [0x1024, 0x102a, 0x1030, 0x1036];
+
+        fn new(entries: [u32; 4]) -> Self {
+            LabelRelative { guard: true, entries, stated: Some((0x1000, 0x1042)) }
+        }
+
+        /// The switch as the graph resolves it, and the table as `xref` reads it.
+        fn read(&self) -> (ResolvedSwitch, Result<TableRead, &'static str>) {
+            // A mask bounds the index as a compare does, so no guard is neither.
+            let mut code: Vec<u8> = vec![0x89, 0xf9, 0x31, 0xf1];
+            code.extend_from_slice(if self.guard { &[0x83, 0xe1, 0x07] } else { &[0x90; 3] });
+            code.extend_from_slice(&[0x83, 0xf9, 0x03]);
+            code.extend_from_slice(if self.guard { &[0x77, 0x30] } else { &[0x90, 0x90] });
+            code.extend_from_slice(&[0x89, 0xc8, 0x48, 0x8d, 0x15, 0xeb, 0x0f, 0x00, 0x00]);
+            code.extend_from_slice(&[0x8b, 0x14, 0x82, 0x4c, 0x8d, 0x15, 0xe1, 0xff, 0xff, 0xff, 0x4c, 0x01, 0xd2, 0xff, 0xe2]);
+            let jump = Va(0x1022);
+            for (i, k) in [0x00u8, 0x01, 0x02, 0x03, 0xff].into_iter().enumerate() {
+                // Each case where the first form has it: `mov eax, 0x11kk; ret`.
+                code.resize(0x24 + 6 * i, 0x90);
+                code.extend_from_slice(&[0xb8, k, 0x11, 0x00, 0x00, 0xc3]);
+            }
+            code.resize(0x100, 0xcc);
+            let table: Vec<u8> = self.entries.iter().flat_map(|e| e.to_le_bytes()).collect();
+            let snap = Snapshot::builder().region(Va(0x1000), code.clone()).region(Va(0x2000), table).build();
+            let arch = X64::new();
+            let functions = self.stated.map(|(s, e)| crate::origin::fdes(&[(Va(s), Va(e))])).unwrap_or_default();
+            let ctx = Ctx::new(&snap, &arch).with_stated_functions(&functions, n0xis_sources::StartCoverage::Some);
+            let insns = arch.decode_range(&code[..0x24], Va(0x1000), 0x24);
+            let at = insns.iter().position(|i| i.va == jump).expect("the jump decodes");
+            let disp = arch.detect_switch_with_context(&insns[..=at], 0).expect("a dispatch");
+            assert_eq!((disp.table, disp.label.as_ref().and_then(|l| l.at)), (Some(Va(0x2000)), Some(Va(0x1000))), "the table and the label, each from its own `lea`");
+            let bases = TableBases::of_code(&ctx, &insns, [&disp]);
+            let sw = resolve_switch(&ctx, &insns[..=at], &disp, &bases);
+            let read = read_table(&ctx, Entries::of(&disp).expect("the label is known"), Va(0x2000), jump, sw.index, &bases);
+            (sw, read)
+        }
+    }
+
+    /// Every entry an instruction start of the function: the four cases, from the
+    /// label, and not from the table the nearest `lea` names.
+    #[test]
+    fn a_table_of_offsets_from_a_label_is_read_from_the_label() {
+        let (sw, read) = LabelRelative::new([0x24, 0x2a, 0x30, 0x36]).read();
+        assert!(sw.resolved, "{sw:?}");
+        assert_eq!(sw.cases, LabelRelative::CASES.map(Va).to_vec());
+        assert_eq!((sw.index, sw.end, sw.label), (Some(IndexBound::Guard(3)), Some(TableEnd::Guard), Some(Va(0x1000))));
+        let read = read.expect("xref reads it");
+        assert_eq!(read.relative_to, Some(Va(0x1000)), "an entry is relative to the label");
+        assert_eq!(read.entries.iter().map(|e| e.1).collect::<Vec<_>>(), sw.cases, "one reader, one answer");
+    }
+
+    /// One entry is not a case and the whole table is refused, each with its reason:
+    /// into the middle of `mov eax, 0x1101`, past the function's stated end, and with
+    /// no stated function to check against at all. A table of the table's own offsets
+    /// would keep the entries before the bad one; this one has nothing but the guard
+    /// to say how many there are, so a bad entry says the reading is wrong.
+    #[test]
+    fn a_label_relative_table_with_an_entry_that_is_not_a_case_is_refused() {
+        let refused = |t: LabelRelative, why: &str| {
+            let (sw, read) = t.read();
+            assert!(!sw.resolved && sw.cases.is_empty(), "{sw:?}");
+            assert_eq!(read.err(), Some(why));
+        };
+        refused(LabelRelative::new([0x24, 0x2b, 0x30, 0x36]), "an entry is not where an instruction of its function starts");
+        refused(LabelRelative::new([0x24, 0x2a, 0x30, 0x48]), "an entry leads out of the function the image states the jump is in");
+        refused(LabelRelative { stated: None, ..LabelRelative::new([0x24, 0x2a, 0x30, 0x36]) }, "the entries are offsets from a label, and no function the image states holds the jump to check them against");
+        refused(LabelRelative { guard: false, ..LabelRelative::new([0x24, 0x2a, 0x30, 0x36]) }, "the entries are offsets from a label, and no guard of the index says how many there are");
+    }
+
+    /// The same word is a different target by the instruction that loaded it:
+    /// `0xfffffff0` is 16 bytes back from the label after `movsxd`, and 4 GiB on
+    /// after `mov edx`, which clears the upper half. `oracle/label_switch.S` runs
+    /// a `movsxd` table with entries back from its label on the processor.
+    #[test]
+    fn a_label_relative_entry_is_widened_as_its_load_widens_it() {
+        let word = 0xffff_fff0u32.to_le_bytes();
+        let at = |widened| Entries::FromLabel { label: Va(0x1_0000), widened }.target(Va(0x2000), &word);
+        assert_eq!(at(Widened::Signed), Some(Va(0xfff0)));
+        assert_eq!(at(Widened::Unsigned), Some(Va(0x1_0000_fff0)));
     }
 
     /// With no ranges at all the gate falls back to plain mapped-ness, exactly

@@ -15,7 +15,7 @@ use n0xis_contracts::{Reg, Va};
 
 use crate::frame::FrameInfo;
 use crate::insn::{DecodeError, DecodedInsn, InsnKind};
-use crate::switch::{IndexBound, SwitchDispatch, SwitchKind};
+use crate::switch::{IndexBound, Label, SwitchDispatch, SwitchKind, Widened};
 use crate::{Arch, CallConv, MemEffect, RegAccess, RegDesc, RegisterFile, UnliftedReads};
 
 /// Interned register ids for x86-64. Passes refer to registers *only* through
@@ -185,18 +185,98 @@ impl X64 {
     /// search: the value in the register then came from somewhere this does not
     /// model, and a table address is not something to guess at.
     fn table_defined_before(&self, prefix: &[DecodedInsn], reg: &str) -> Option<Va> {
-        for di in prefix.iter().rev() {
-            let Some(ins) = decode_raw(di, self.bitness) else { continue };
-            if ins.op_count() == 0 || ins.op0_kind() != OpKind::Register {
-                continue;
-            }
-            if reg_name(ins.op0_register()) != reg {
-                continue;
-            }
-            return (ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand())
-                .then(|| Va(ins.ip_rel_memory_address()));
+        let (_, ins) = self.last_writer(prefix, reg)?;
+        (ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand()).then(|| Va(ins.ip_rel_memory_address()))
+    }
+
+    /// The instruction in `prefix` that last wrote `reg` (a full-width name), and
+    /// where it is. Any write counts, the implicit ones too (`cdq` writes `rdx`), as
+    /// a register holds what its most recent writer left whichever operand that was.
+    fn last_writer(&self, prefix: &[DecodedInsn], reg: &str) -> Option<(usize, Instruction)> {
+        let mut factory = InstructionInfoFactory::new();
+        prefix.iter().enumerate().rev().find_map(|(i, di)| {
+            let ins = decode_raw(di, self.bitness)?;
+            let writes = factory.info(&ins).used_registers().iter().any(|u| {
+                matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite) && reg_name(u.register()) == reg
+            });
+            writes.then_some((i, ins))
+        })
+    }
+
+    /// The dispatch of a `jmp` through `jump` whose entries are offsets from a
+    /// label rather than from the table ([`SwitchDispatch::label`]):
+    ///
+    /// ```text
+    /// lea  rT, [rip+table]          ; either order of the two `lea`s
+    /// mov  eJ, dword [rT + rI*4]    ; or `movsxd rJ, …`
+    /// lea  rB, [rip+label]
+    /// add  rJ, rB
+    /// jmp  rJ
+    /// ```
+    ///
+    /// Recognised by the registers, not by position: the last writer of the
+    /// jump's register is a full-width `add` of another register, the writer
+    /// before it a 32-bit load through a base register that is **not** the one
+    /// added. Where they are one register it is the table's own offsets, the
+    /// form [`Arch::detect_switch`] reads otherwise, and `None` is returned.
+    ///
+    /// Each address is the `lea` that last wrote its register before the
+    /// instruction that reads it, and `None` where that writer is not one: the
+    /// dispatch is then recognised and its cases are not known, which is better
+    /// than the nearest `lea` of any register. [`Arch::detect_switch_with_context`]
+    /// runs this again over all the code it is given, for a `lea` a loop hoisted
+    /// out of the block.
+    ///
+    /// x86-64 only: the `add` must be 64 bits wide, as a 32-bit one clears the
+    /// upper half of the sum. The i386 form of this shape is not recognised here.
+    fn label_form(&self, before: &[DecodedInsn], at: Va, jump: &str) -> Option<SwitchDispatch> {
+        let (add_at, add) = self.last_writer(before, jump)?;
+        if add.mnemonic() != Mnemonic::Add || add.op0_kind() != OpKind::Register || add.op1_kind() != OpKind::Register {
+            return None;
         }
-        None
+        // `add edx, r10d` would clear the upper half of the sum: not a label added.
+        if add.op0_register().size() != 8 || add.op1_register().size() != 8 || reg_name(add.op0_register()) != jump {
+            return None;
+        }
+        let label_reg = reg_name(add.op1_register());
+        let (load_at, load) = self.last_writer(&before[..add_at], jump)?;
+        let widened = match (load.mnemonic(), load.op0_register().size()) {
+            (Mnemonic::Movsxd, 8) => Widened::Signed,
+            (Mnemonic::Mov, 4) => Widened::Unsigned,
+            _ => return None,
+        };
+        if load.op1_kind() != OpKind::Memory
+            || load.memory_size().size() != 4
+            || load.memory_base() == Register::None
+            || load.memory_base() == Register::RIP
+            || load.memory_index() == Register::None
+            || segment_relative(&load)
+        {
+            return None;
+        }
+        let table_reg = reg_name(load.memory_base());
+        if table_reg == label_reg {
+            return None;
+        }
+        // An entry is 4 bytes, so a table read with any other step is not one
+        // this can read: recognised, and left without a table.
+        let scale = load.memory_index_scale();
+        let table = (scale == SwitchKind::RegRel32.entry_size(8))
+            .then(|| self.table_defined_before(&before[..load_at], &table_reg))
+            .flatten()
+            .map(|t| Va(t.0.wrapping_add(load.memory_displacement64())));
+        Some(SwitchDispatch {
+            at,
+            kind: SwitchKind::RegRel32,
+            table,
+            index_reg: Some(reg_name(load.memory_index())),
+            scale,
+            bound: None,
+            // The hoisted search runs only where nothing here wrote the register:
+            // a writer that is not the `lea` is an answer, and it is "not known".
+            base_reg: self.last_writer(&before[..load_at], &table_reg).is_none().then_some(table_reg),
+            label: Some(Label { at: self.table_defined_before(&before[..add_at], &label_reg), reg: label_reg, widened }),
+        })
     }
 
     /// 32-bit (i386) mode — same register file and lift, decoder at 32-bit
@@ -1147,6 +1227,19 @@ impl Arch for X64 {
         if d.bound.is_none() {
             d.bound = self.guard_before(&insns[..block_start]);
         }
+        // A label-relative table's two addresses, each the `lea` that last wrote
+        // its register, read over all the code given rather than the block: the
+        // same rule, which finds a `lea` a loop hoisted out of the block where
+        // nothing in it wrote the register since.
+        if d.label.is_some()
+            && let Some((jump, before)) = insns.split_last()
+            && let Some(term) = decode_raw(jump, self.bitness)
+            && let Some(whole) = self.label_form(before, d.at, &reg_name(term.op0_register()))
+        {
+            d.table = whole.table;
+            d.label = whole.label;
+            return Some(d);
+        }
         // The table base, when a loop hoisted its `lea` out of the dispatching
         // block. Searched **by register**, back to that register's most recent
         // definition and no further: if the instruction that last wrote it is
@@ -1293,11 +1386,20 @@ impl Arch for X64 {
                 bound,
                 base_reg: (term.memory_base() != Register::None)
                     .then(|| reg_name(term.memory_base())),
+                label: None,
             });
         }
 
         // Form 2: `jmp <reg>` — back-scan for the MSVC rel32 table pattern.
         if term.op0_kind() == OpKind::Register {
+            // Its entries offsets from a label of their own: told apart by the
+            // registers before the back-scan below, which takes the nearest `lea`
+            // of any register for the table and here took the label's — 80
+            // jumps of one image read their cases out of the code at the label.
+            if let Some(mut d) = self.label_form(&block[..term_idx], term_di.va, &reg_name(term.op0_register())) {
+                d.bound = bound;
+                return Some(d);
+            }
             let mut table: Option<Va> = None;
             let mut index_reg: Option<String> = None;
             let mut base_reg: Option<String> = None;
@@ -1335,6 +1437,7 @@ impl Arch for X64 {
                     scale,
                     bound,
                     base_reg,
+                    label: None,
                 });
             }
         }

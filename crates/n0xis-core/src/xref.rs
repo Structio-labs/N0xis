@@ -451,8 +451,9 @@ pub struct IndexedJump {
 pub struct IndexedDispatch {
     /// `None`: the table's base is in a register no instruction before it sets.
     pub table: Option<u64>,
-    /// Entries are 32-bit offsets from the table's base.
-    pub relative: bool,
+    /// What the table's words are ([`crate::switch::Entries::of`]). `None`: offsets
+    /// from a label no `lea` before the jump sets ([`crate::switch::NO_LABEL`]).
+    pub entries: Option<crate::switch::Entries>,
     /// What holds the read of its table: the guard of the index, else the index's
     /// width, as [`n0xis_arch::Arch::index_guard`] read them.
     #[serde(default)]
@@ -464,14 +465,14 @@ pub struct IndexedDispatch {
 fn dispatch_of(ctx: &Ctx, at: Va) -> Result<IndexedDispatch, &'static str> {
     let (insns, block_start) = instructions_up_to(ctx, at).ok_or("no decode from the start of its function lands on it")?;
     let disp = ctx.arch.detect_switch_with_context(&insns, block_start).ok_or("no table's dispatch: a tail call through a pointer, or a table this does not recognize")?;
-    Ok(IndexedDispatch { table: disp.table.map(|t| t.0), relative: matches!(disp.kind, n0xis_arch::SwitchKind::RegRel32), bound: ctx.arch.index_guard(&insns, &disp) })
+    Ok(IndexedDispatch { table: disp.table.map(|t| t.0), entries: crate::switch::Entries::of(&disp).ok(), bound: ctx.arch.index_guard(&insns, &disp) })
 }
 
 /// A dispatch's table, read from the image.
 fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases) -> Result<crate::switch::TableRead, &'static str> {
     let table = d.table.ok_or("the dispatch reads its table through a register no instruction before it sets to an address")?;
-    let kind = if d.relative { n0xis_arch::SwitchKind::RegRel32 } else { n0xis_arch::SwitchKind::MemIndexed };
-    crate::switch::read_table(ctx, kind, Va(table), at, d.bound, bases).ok_or("the table's first entry is not code, or cannot be read")
+    let entries = d.entries.ok_or(crate::switch::NO_LABEL)?;
+    crate::switch::read_table(ctx, entries, Va(table), at, d.bound, bases)
 }
 
 /// One reference per entry of a jump's table.
@@ -509,7 +510,10 @@ pub fn jump_table_from(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &dyn Fn
     let bases = TableBases::of_index(idx);
     Some(match dispatch_of(ctx, addr).and_then(|d| read_dispatch(ctx, addr, &d, &bases)) {
         Ok(read) => {
-            let table = read.relative_to.or_else(|| read.entries.first().map(|e| e.0)).unwrap_or(addr);
+            // The table is where its first word is. What an entry is relative to was
+            // the same address until a table's entries were offsets from a label,
+            // which each row says (`relative_to`).
+            let table = read.entries.first().map_or(addr, |e| e.0);
             let refs = table_rows(ctx, addr, &read, None, section_at);
             let answer = JumpTableAnswer::Resolved { table, entries: refs.len(), guarded: read.guarded() };
             (refs, answer)

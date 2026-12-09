@@ -72,6 +72,43 @@ pub struct SwitchDispatch {
     /// continue backwards precisely, instead of widening the scan and risking
     /// an unrelated `lea`.
     pub base_reg: Option<String>,
+    /// Where the jump adds an address other than the table's to the entry it
+    /// read: the entries of a [`SwitchKind::RegRel32`] table are then offsets
+    /// from that label, not from the table. `None` on every other dispatch.
+    ///
+    /// The shape a JIT emits: `lea rdx,[rip+table]; mov edx,[rdx+rax*4];
+    /// lea r10,[rip+label]; add rdx,r10; jmp rdx`, with the table in data and
+    /// the label in code (the function's own start, often). Read as the table's
+    /// own offsets, the entries named addresses in data, and 7 756 tables of one
+    /// image were left unread.
+    pub label: Option<Label>,
+}
+
+/// The address the entries of a label-relative table are offsets from
+/// ([`SwitchDispatch::label`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    /// Full-width name of the register the jump adds to the entry.
+    pub reg: String,
+    /// The address a `lea` puts into `reg`, where that `lea` is the most
+    /// recent writer of `reg` before the jump adds it. `None` where it is not:
+    /// the label is then not known, and neither is any case.
+    pub at: Option<Va>,
+    /// How the 32-bit entry was widened to the register the label is added to:
+    /// `movsxd` keeps its sign, `mov` into a 32-bit register clears the upper
+    /// half. The same word is a different target each way, and the processor
+    /// goes where the instruction that loaded it says.
+    pub widened: Widened,
+}
+
+/// How a 32-bit table entry becomes the 64-bit value a jump adds a label to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Widened {
+    /// `movsxd`: a negative entry is an offset back from the label.
+    Signed,
+    /// `mov r32, dword`: the upper half is cleared.
+    Unsigned,
 }
 
 /// The largest index a dispatch's table can be read with, and what says so

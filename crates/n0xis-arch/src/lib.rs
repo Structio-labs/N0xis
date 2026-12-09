@@ -35,7 +35,7 @@ pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
     MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,
 };
-pub use switch::{IndexBound, SwitchDispatch, SwitchKind};
+pub use switch::{IndexBound, Label, SwitchDispatch, SwitchKind, Widened};
 pub use x64::{X64, x64reg};
 
 use std::num::NonZeroUsize;
