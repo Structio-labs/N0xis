@@ -274,7 +274,7 @@ layer = "cross-references"
 says = "On an image file with a NativeAOT header, `xref string` reports every instruction that takes the address of a literal's string object (8-byte type pointer into the image, int32 length equal to the text's, UTF-16 text, NUL unit), marked `lands_on: string_object_header`; on a process or a snapshot it names that form in `not_searched`."
 oracle = "objdump: every `lea ... # <object or text address>` in the image; the object's layout read from the file's bytes"
 status = "measured-private"
-measured = "2026-12-09, 36b489d against 96303ea, on a 73 MB .NET 10 NativeAOT image (private): 30 literals sampled by the image's string-type pointer, right 0 -> 30 (each reference objdump lists, none it does not); the lead's own 10 queries, every objdump reference listed by the new build and none by the old (25 of 25 for one literal); a PE of another runtime, 5 queries, byte-identical output. Unit tests on planted bytes hold the object rule, its refusals and the process case."
+measured = "2026-12-09, 36b489d against 96303ea, on a 73 MB .NET 10 NativeAOT image (private): 30 literals sampled by the image's string-type pointer, right 0 -> 30 (each reference objdump lists, none it does not); 10 further queries, every objdump reference listed by the new build and none by the old (25 of 25 for one literal); a PE of another runtime, 5 queries, byte-identical output. Unit tests on planted bytes hold the object rule, its refusals and the process case."
 
 [[claim]]
 id = "decomp.unreached-block-arguments"
@@ -300,7 +300,7 @@ says = "A jump through a table of int32 offsets from a code label (`lea rT,[rip+
 oracle = "the processor running oracle/label_switch.S (both orders of the two lea, mov and movsxd, entries before the label); objdump and the table's bytes for a real image"
 status = "verified"
 test = ["a_label_relative_table_dispatches_where_the_processor_dispatches"]
-measured = "2026-12-09, 41fc5e8 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): unresolved 7 756 -> 34 (16 not this shape, 12 refused for no guard the reader follows, 6 register not set); of 96 previously resolved, 80 were the label's code read as entries and are now right, 16 unchanged; the lead's own reader on 60 random jumps right 0 -> 60 (old 4 wrong), on 54 of the 80 wrong 54 -> 0; decomp-behaviour unchanged (no compiler here emits the shape)."
+measured = "2026-12-09, 41fc5e8 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): unresolved 7 756 -> 34 (16 not this shape, 12 refused for no guard the reader follows, 6 register not set); of 96 previously resolved, 80 were the label's code read as entries and are now right, 16 unchanged; a separate reader on 60 random jumps right 0 -> 60 (old 4 wrong), on 54 of the 80 wrong 54 -> 0; decomp-behaviour unchanged (no compiler here emits the shape)."
 
 [[claim]]
 id = "decomp.no-phantom-copies"
@@ -309,4 +309,4 @@ says = "In the default style no line copies or reads an SSA name that no line as
 oracle = "objdump of the fixture oracle/switch_call_merge.S (label-table cases that call and merge) and of real bodies: no instruction between the call and the read writes the register"
 status = "verified"
 test = ["no_line_copies_or_reads_a_name_no_line_assigns"]
-measured = "2026-12-09/10, d21c694 against c6b8323 on a 73 MB .NET 10 NativeAOT image (private): 31 functions with label tables (seed 1210) copies from a name nothing assigns 91 -> 0, other reads 8 -> 0; the lead's own 55 functions 368 -> 0 and 10 -> 0 (one each left: a prologue push printed as a store, D5); the six mouse-button calls of the 4.8 KB function still match objdump; decomp-behaviour unchanged (moved {})."
+measured = "2026-12-09/10, d21c694 against c6b8323 on a 73 MB .NET 10 NativeAOT image (private): 31 functions with label tables (seed 1210) copies from a name nothing assigns 91 -> 0, other reads 8 -> 0; 55 further functions 368 -> 0 and 10 -> 0 (one each left: a prologue push printed as a store, D5); the six mouse-button calls of the 4.8 KB function still match objdump; decomp-behaviour unchanged (moved {})."
