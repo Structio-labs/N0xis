@@ -337,3 +337,12 @@ oracle = "the image's bytes read by a separate reader (string objects: type poin
 status = "verified"
 test = ["a_string_object_and_a_wide_literal_print_as_their_text", "a_near_miss_of_either_literal_stays_a_number", "text_a_length_cuts_is_not_read_to_a_nul", "a_brace_in_a_literal_does_not_nest"]
 measured = "2026-12-21, 5d16b1b against c6b8323: nine functions of a 73 MB .NET 10 NativeAOT image (private), 84 string objects their code takes the address of, 0 -> 80 printed (3 over the 199-character bound, 1 in a store the output drops), 60 more picked at random 0 -> 60; a Windows runtime DLL, 40 wide literals in 25 functions, 0 -> 40; a rustc-built program, 82 literals the old build printed in 100 functions: 49 longer than the code's length, 15 right, 18 length not found, all printed as addresses by the new build (15 right ones lost)."
+
+[[claim]]
+id = "strings.wide-text"
+layer = "strings"
+says = "UTF-16 text in an image is found where it reads as words, in the scripts of living languages, and a table of numbers is not reported as text; a run of plain ASCII is reported as before."
+oracle = "binutils' strings for the ASCII runs of the system's images; text planted by a compiler in several scripts, and the string tables of Windows libraries read by a separate parser"
+status = "verified"
+test = ["a_table_of_small_numbers_is_not_wide_text", "wide_text_in_any_language_read_is_found_whole", "text_beside_a_table_is_found_without_it", "a_shorter_wide_string_is_found_when_asked_for", "strings_agree_with_binutils_on_the_systems_images"]
+measured = "2026-12-21, fd3df37 against main: python3.14 wide strings 847 -> 456 (binutils 480); planted messages in 38 languages 135 657 of 135 845 whole, 64 cut, 124 lost; 25 689 non-ASCII strings of 87 Windows string tables all kept; 13 texts in ten languages compiled into an ELF and a PE 13 of 13 in both; non-ASCII wide strings of 500 images not used for tuning 39 843 -> 2 470; no ASCII string binutils finds in two libraries is lost."
