@@ -502,7 +502,7 @@ fn rtti_vtable_map(src: &Src) -> Result<std::sync::Arc<std::collections::HashMap
 /// vtable map above. `.eh_frame` is walked once (14 355 FDEs on `libQt6Core.so.6`)
 /// and every later function looks its regions up by address, so attaching
 /// exception edges costs one scan per process rather than one per decompile.
-type EhMemo = Option<(n0xis_sources::SourceId, std::sync::Arc<Option<UnwindFunctions>>)>;
+type EhMemo = Option<(n0xis_sources::SourceId, std::sync::Arc<EhMap>)>;
 static EH_MEMO: std::sync::Mutex<EhMemo> = std::sync::Mutex::new(None);
 
 /// A PE's preferred image base — `.pdata` and `.xdata` are written entirely in
@@ -647,19 +647,86 @@ fn merge_regions(into: &mut [n0xis_core::EhFunction], extra: Vec<n0xis_core::EhF
     }
 }
 
-/// The protected ranges of the unwind-stated function `start` lies in (empty
-/// where none): what a control-flow graph of the function at `start` attaches.
-fn eh_regions_at(eh_all: &Option<UnwindFunctions>, start: Va) -> &[n0xis_core::EhRegion] {
-    eh_all
-        .as_ref()
-        .map_or(&[][..], |u| u.functions.as_slice())
-        .iter()
-        .find(|f| start.get() >= f.start.get() && start.get() < f.end.get())
-        .map(|f| f.regions.as_slice())
-        .unwrap_or(&[])
+/// The unwind-stated functions, and for every address the one whose protected
+/// ranges a control-flow graph starting there attaches: the **first in table
+/// order** whose `[start, end)` holds it, the rule a scan of the table gives.
+///
+/// The lookup was that scan, once per graph, and a reference search names each
+/// row's function by building a graph for every start nothing states an end
+/// for: 6 760 rows on a 73 MB image, each a different stub, scanned all of its
+/// ~210 000 unwind entries apiece, and that was most of a 1.8 s -> 13.5 s
+/// slowdown. The answer is now read once per image into [`EhMap::holders`],
+/// beside the table it indexes, and asked by a binary search. It is built on the
+/// first question, so what reads only the table (`function discover`, through
+/// [`stated_functions`]) does not pay for it.
+///
+/// The table is not assumed sorted or its extents disjoint: `.eh_frame` states
+/// FDEs in whatever order the linker wrote them, and nothing forbids two to
+/// overlap. Where they do, the index keeps the scan's answer — the earlier entry
+/// in the table — not the nearest start.
+struct EhMap {
+    unwind: Option<UnwindFunctions>,
+    /// `(from, holder)` ascending by `from`, no two neighbours with one holder:
+    /// every address in `[from, the next from)` lies first in
+    /// `unwind.functions[holder]`, or in none. Below the first `from`, none.
+    holders: std::sync::OnceLock<Vec<(u64, Option<usize>)>>,
 }
 
-fn eh_map(src: &Src) -> std::sync::Arc<Option<UnwindFunctions>> {
+impl EhMap {
+    fn new(unwind: Option<UnwindFunctions>) -> Self {
+        EhMap { unwind, holders: std::sync::OnceLock::new() }
+    }
+
+    /// The protected ranges of the unwind-stated function `start` lies in (empty
+    /// where none): what a control-flow graph of the function at `start` attaches.
+    fn regions_at(&self, start: Va) -> &[n0xis_core::EhRegion] {
+        let holders = self.holders.get_or_init(|| self.unwind.as_ref().map(|u| first_holders(&u.functions)).unwrap_or_default());
+        let at = holders.partition_point(|&(from, _)| from <= start.get());
+        at.checked_sub(1)
+            .and_then(|i| holders[i].1)
+            .and_then(|f| self.unwind.as_ref()?.functions.get(f))
+            .map_or(&[][..], |f| f.regions.as_slice())
+    }
+}
+
+/// [`EhMap::holders`] for `functions`: a sweep over every start and end, keeping
+/// the functions open at each point and recording the lowest-indexed one, which
+/// is the one a scan in table order finds first. An entry whose end is not past
+/// its start holds no address, as the scan's `start <= a < end` says.
+fn first_holders(functions: &[n0xis_core::EhFunction]) -> Vec<(u64, Option<usize>)> {
+    let held = || functions.iter().enumerate().filter(|(_, f)| f.start.get() < f.end.get());
+    let mut opens: Vec<(u64, usize)> = held().map(|(i, f)| (f.start.get(), i)).collect();
+    let mut closes: Vec<(u64, usize)> = held().map(|(i, f)| (f.end.get(), i)).collect();
+    opens.sort_unstable();
+    closes.sort_unstable();
+    let mut open = std::collections::BTreeSet::new();
+    let mut out: Vec<(u64, Option<usize>)> = Vec::new();
+    let (mut o, mut c) = (0, 0);
+    while o < opens.len() || c < closes.len() {
+        let at = match (opens.get(o), closes.get(c)) {
+            (Some(&(a, _)), Some(&(b, _))) => a.min(b),
+            (Some(&(a, _)), None) => a,
+            (None, Some(&(b, _))) => b,
+            (None, None) => unreachable!("the loop runs while either has one"),
+        };
+        // `[start, end)`: what ends here no longer holds `at`; what starts here does.
+        while let Some(&(_, i)) = closes.get(c).filter(|(end, _)| *end == at) {
+            open.remove(&i);
+            c += 1;
+        }
+        while let Some(&(_, i)) = opens.get(o).filter(|(start, _)| *start == at) {
+            open.insert(i);
+            o += 1;
+        }
+        let holder = open.first().copied();
+        if out.last().map_or(holder.is_some(), |&(_, last)| last != holder) {
+            out.push((at, holder));
+        }
+    }
+    out
+}
+
+fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
     let id = src.as_mem().identity();
     if let Some(id) = id
         && let Ok(memo) = EH_MEMO.lock()
@@ -668,7 +735,7 @@ fn eh_map(src: &Src) -> std::sync::Arc<Option<UnwindFunctions>> {
     {
         return m.clone();
     }
-    let arc = std::sync::Arc::new(scan_unwind_stated(src));
+    let arc = std::sync::Arc::new(EhMap::new(scan_unwind_stated(src)));
     if let Some(id) = id
         && let Ok(mut memo) = EH_MEMO.lock()
     {
@@ -713,7 +780,7 @@ pub fn stated_functions(src: &Src) -> Vec<n0xis_core::StatedFunction> {
         Src::Live(_) | Src::Snap(_) | Src::Remote(_) => Vec::new(),
     };
     let in_plt = |va: Va| plt.iter().any(|&(lo, hi)| va >= lo && va < hi);
-    let mut out: Vec<StatedFunction> = match eh_map(src).as_ref() {
+    let mut out: Vec<StatedFunction> = match &eh_map(src).unwind {
         Some(unwind) => unwind.functions.iter().filter(|f| !in_plt(f.start)).map(|f| StatedFunction::of_unwind(f, unwind.by)).collect(),
         None => Vec::new(),
     };
@@ -1028,7 +1095,7 @@ fn with_cfg_ctx(
     let layout = crate::PersistedLayout::load();
 
     let eh_all = eh_map(&resolved.src);
-    let eh_regions = eh_regions_at(&eh_all, start);
+    let eh_regions = eh_all.regions_at(start);
     // How the image ends its strings: a NativeAOT image's literals are the
     // runtime's string objects, whose text the decompiler prints at the object's
     // address, and where a length cuts them no text is read to a NUL.
@@ -1503,7 +1570,7 @@ fn why_graph_end<'a>(ctx: &'a n0xis_core::Ctx<'a>, src: &Src) -> impl Fn(Va) -> 
         if let Some((_, message)) = crate::lift_refusal(ctx.arch) {
             return crate::why::CfgEnd::NotBuilt { why: message };
         }
-        let cfg_ctx = ctx.with_eh(eh_regions_at(&eh_all, start));
+        let cfg_ctx = ctx.with_eh(eh_all.regions_at(start));
         // The graph's end is the function's only where its heuristic decided
         // it; where the bytes ran out first, the answer says the graph was cut
         // there.
@@ -3497,6 +3564,72 @@ pub fn build_registry() -> Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A function `[start, end)` with one protected range whose landing pad is
+    /// `tag`, so a lookup's answer says which entry it came from.
+    fn eh_fn(start: u64, end: u64, tag: u64) -> n0xis_core::EhFunction {
+        n0xis_core::EhFunction {
+            start: Va(start),
+            end: Va(end),
+            detached: Vec::new(),
+            regions: vec![n0xis_core::EhRegion { try_start: Va(start), try_end: Va(start), landing_pad: Va(tag) }],
+        }
+    }
+
+    /// The rule the index replaced, kept here as its definition: the first
+    /// entry in table order whose extent holds `start`.
+    fn regions_by_scan(functions: &[n0xis_core::EhFunction], start: Va) -> &[n0xis_core::EhRegion] {
+        functions.iter().find(|f| start.get() >= f.start.get() && start.get() < f.end.get()).map_or(&[][..], |f| f.regions.as_slice())
+    }
+
+    fn eh_map_of(functions: Vec<n0xis_core::EhFunction>) -> EhMap {
+        EhMap::new(Some(UnwindFunctions { by: n0xis_core::StatedBy::EhFrame, functions }))
+    }
+
+    /// Where two extents overlap, the earlier entry in the table answers, not
+    /// the nearer start: a nested FDE written after its container is not asked
+    /// for an address both hold. An empty or reversed extent holds nothing.
+    #[test]
+    fn eh_map_answers_as_a_scan_in_table_order() {
+        let map = eh_map_of(vec![eh_fn(0x100, 0x200, 1), eh_fn(0x140, 0x160, 2), eh_fn(0x300, 0x300, 3), eh_fn(0x380, 0x340, 4), eh_fn(0x80, 0x120, 5)]);
+        let tag = |a: u64| map.regions_at(Va(a)).first().map(|r| r.landing_pad.get());
+        assert_eq!(tag(0x7f), None);
+        assert_eq!(tag(0x80), Some(5));
+        assert_eq!(tag(0x100), Some(1));
+        assert_eq!(tag(0x150), Some(1));
+        assert_eq!(tag(0x1ff), Some(1));
+        assert_eq!(tag(0x200), None);
+        assert_eq!(tag(0x300), None);
+        assert_eq!(tag(0x350), None);
+        assert!(eh_map_of(Vec::new()).regions_at(Va(0)).is_empty());
+        assert!(EhMap::new(None).regions_at(Va(0x100)).is_empty());
+    }
+
+    /// The index against the scan it replaced on tables of every shape —
+    /// unsorted, nested, overlapping, sharing starts and ends, empty and
+    /// reversed extents — at every boundary, either side of it, and between.
+    #[test]
+    fn eh_map_agrees_with_the_scan_everywhere() {
+        // A fixed linear congruential sequence: the same tables every run.
+        let mut seed: u64 = 0x2026_1221;
+        let mut next = move |bound: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % bound
+        };
+        for _ in 0..200 {
+            let count = next(40);
+            let functions: Vec<n0xis_core::EhFunction> = (0..count)
+                .map(|i| {
+                    let start = next(64) * 4;
+                    eh_fn(start, (start + next(48) * 4).saturating_sub(32), i + 1)
+                })
+                .collect();
+            let map = eh_map_of(functions.clone());
+            for a in 0..300u64 {
+                assert_eq!(map.regions_at(Va(a)), regions_by_scan(&functions, Va(a)), "at {a:#x} in {:?}", functions.iter().map(|f| (f.start.get(), f.end.get())).collect::<Vec<_>>());
+            }
+        }
+    }
 
     struct Fake;
     impl Plugin for Fake {
