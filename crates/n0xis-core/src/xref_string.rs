@@ -137,22 +137,43 @@ pub struct StringObjects {
 const OBJECT_HEADER: usize = 12;
 
 impl StringObjects {
-    /// The index in `data` of the string object whose text starts at `start`
-    /// and holds `[start, end_of_match)`, where it is one.
-    fn around(&self, data: &[u8], start: usize, end_of_match: usize) -> Option<usize> {
-        let object = start.checked_sub(OBJECT_HEADER)?;
-        let header = data.get(object..start)?;
+    /// The text of the string object `bytes` start with, as its UTF-16LE bytes
+    /// without the NUL unit, where they hold one whole: the type pointer into the
+    /// image, the count, that many code units none of them NUL, and the NUL unit.
+    ///
+    /// The one reading of the layout: `xref string` asks it of the bytes before a
+    /// text it found, the decompiler of the bytes at a constant its code takes
+    /// (`decomp::read_literal`), so the two cannot come to disagree on what an
+    /// object is.
+    pub fn text_of<'d>(&self, bytes: &'d [u8]) -> Option<&'d [u8]> {
+        let header = bytes.get(..OBJECT_HEADER)?;
         let type_pointer = u64::from_le_bytes(header[..8].try_into().ok()?);
         if !self.image.iter().any(|&(at, size)| type_pointer >= at.0 && type_pointer - at.0 < size) {
             return None;
         }
         let units = usize::try_from(i32::from_le_bytes(header[8..].try_into().ok()?)).ok()?;
-        let end = start.checked_add(units.checked_mul(2)?)?;
-        if end < end_of_match || data.get(end..end.checked_add(2)?)? != [0, 0] {
+        let end = OBJECT_HEADER.checked_add(units.checked_mul(2)?)?;
+        if bytes.get(end..end.checked_add(2)?)? != [0, 0] {
             return None;
         }
         // The count is the text's length: no NUL unit before its end.
-        data[start..end].as_chunks::<2>().0.iter().all(|u| *u != [0, 0]).then_some(object)
+        let text = &bytes[OBJECT_HEADER..end];
+        text.as_chunks::<2>().0.iter().all(|u| *u != [0, 0]).then_some(text)
+    }
+
+    /// The text of the string object at `va` in `source` ([`Self::text_of`]),
+    /// where its text is at most `max_units` code units: only that many are read.
+    pub fn text_at(&self, source: &dyn n0xis_sources::MemorySource, va: Va, max_units: usize) -> Option<Vec<u8>> {
+        let bytes = source.read(va, OBJECT_HEADER + 2 * max_units + 2).ok()?;
+        self.text_of(&bytes).map(<[u8]>::to_vec)
+    }
+
+    /// The index in `data` of the string object whose text starts at `start`
+    /// and holds `[start, end_of_match)`, where it is one.
+    fn around(&self, data: &[u8], start: usize, end_of_match: usize) -> Option<usize> {
+        let object = start.checked_sub(OBJECT_HEADER)?;
+        let text = self.text_of(&data[object..])?;
+        (start + text.len() >= end_of_match).then_some(object)
     }
 
     /// What is not looked for: the start of an object is only found from a text

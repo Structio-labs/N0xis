@@ -363,11 +363,12 @@ impl Pass for DecompPass {
         }
         // String-literal recovery: a constant that is the address of a printable
         // NUL-terminated string in the source renders as that C literal
-        // (`"hello %s"`) instead of a bare `0x…`. Read straight from the image
+        // (`"hello %s"`, `L"hello"`, or a runtime string object's text) instead
+        // of a bare `0x…` ([`read_literal`]). Read straight from the image
         // bytes and validated to be a real string before it is trusted — sound
         // over pretty, the same rule the vtable naming follows. Scans both the raw
         // and optimized IR so a string used only in dead code still resolves.
-        let mut strings = recover_strings(&[&ssa.blocks, &opt.blocks], ctx.source);
+        let mut strings = recover_strings(&[&ssa.blocks, &opt.blocks], ctx.source, ctx.string_objects);
         strings.extend(format_strings);
         if !strings.is_empty() {
             names = names.with_strings(strings);
@@ -963,20 +964,25 @@ fn render_goto(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> V
     lines
 }
 
-/// The widest byte window read at a candidate string address. A real C string a
-/// decompiler wants to inline is short; a "string" longer than this is treated as
-/// not-a-string (data), so the read — and the cost — stay bounded.
+/// The widest window, in code units (bytes for a C string), read at a candidate
+/// literal address. A real literal a decompiler wants to inline is short; a
+/// "string" longer than this is treated as not-a-string (data), so the read — and
+/// the cost — stay bounded. One bound for every kind [`read_literal`] reads.
 const MAX_STRING_LEN: usize = 200;
 /// Below this many characters a match is too likely to be a coincidence (a small
 /// integer that happens to address printable bytes), so short runs are ignored.
 const MIN_STRING_LEN: usize = 4;
 
-/// Recover the `address → C-string-literal` map for every constant that appears
-/// in `block_sets` and turns out to address a printable NUL-terminated string in
-/// the image. Reading the bytes and validating them *is* the soundness check: a
-/// constant that is not a mapped address, or whose bytes are not a clean string,
-/// simply gets no entry and renders as a number exactly as before.
-fn recover_strings(block_sets: &[&[SsaBlock]], source: &dyn n0xis_sources::MemorySource) -> std::collections::HashMap<u64, String> {
+/// Recover the `address → literal` map for every constant that appears in
+/// `block_sets` and turns out to address a literal in the image
+/// ([`read_literal`]). Reading the bytes and validating them *is* the soundness
+/// check: a constant that is not a mapped address, or whose bytes are not a
+/// clean literal, simply gets no entry and renders as a number exactly as before.
+fn recover_strings(
+    block_sets: &[&[SsaBlock]],
+    source: &dyn n0xis_sources::MemorySource,
+    string_objects: Option<&crate::StringObjects>,
+) -> std::collections::HashMap<u64, String> {
     let mut addrs: std::collections::HashSet<u64> = std::collections::HashSet::new();
     for blocks in block_sets {
         for b in *blocks {
@@ -987,7 +993,7 @@ fn recover_strings(block_sets: &[&[SsaBlock]], source: &dyn n0xis_sources::Memor
     }
     let mut out = std::collections::HashMap::new();
     for va in addrs {
-        if let Some(lit) = read_c_string(source, va) {
+        if let Some(lit) = read_literal(source, va, string_objects) {
             out.insert(va, lit);
         }
     }
@@ -1021,21 +1027,73 @@ fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::Symbo
     out
 }
 
+/// The literal at `va`, as the decompiler prints it, where the bytes there are
+/// one of these, tried in this order:
+///
+/// 1. **A runtime string object**, on an image whose runtime keeps its literals
+///    so (`string_objects`, [`crate::StringObjects`]): its text, with the
+///    object's address in a comment, since the value is the object and not a
+///    pointer to the characters. Code takes the object's address, 12 bytes
+///    before the text, so neither reader below sees one: that address printed
+///    as `(void*)0x…` where the object holds a whole literal.
+///    Tried first as its layout is the strictest of the three.
+/// 2. **A C string** ([`read_c_string`]).
+/// 3. **A wide literal** ([`read_wide_string`]), as `L"…"`.
+///
+/// The three are held to one strictness ([`literal_text`]): text that is
+/// printable, terminated within a window, and not too short to be a coincidence.
+/// An address no kind holds whole gets no entry.
+fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, string_objects: Option<&crate::StringObjects>) -> Option<String> {
+    let object = string_objects.and_then(|objects| {
+        let text = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
+        let text = literal_text(utf16le_units(&text))?;
+        Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
+    });
+    object.or_else(|| read_c_string(source, va)).or_else(|| read_wide_string(source, va))
+}
+
 /// Read the bytes at `va` and, if they are a printable NUL-terminated string of
 /// at least [`MIN_STRING_LEN`] characters, return its escaped, quoted C literal.
 fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<String> {
     let bytes = source.read(Va(va), MAX_STRING_LEN).ok()?;
     let nul = bytes.iter().position(|&b| b == 0)?; // must terminate within the window
-    if nul < MIN_STRING_LEN {
+    literal_text(bytes[..nul].iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
+}
+
+/// Read the UTF-16LE code units at `va` and, if they are a printable string
+/// ended by a NUL unit, return it as an escaped, quoted `L"…"` literal. A wide
+/// literal was never read before: its every other byte is zero, so the C-string
+/// reader saw a one-character string and refused it.
+///
+/// Only at an even address, as a compiler aligns a wide string to its unit; and
+/// as the text is held to printable ASCII, a read starting one byte into one
+/// gives a unit with a high byte that is not zero and is refused anyway.
+fn read_wide_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<String> {
+    if !va.is_multiple_of(2) {
         return None;
     }
-    let text = &bytes[..nul];
-    // Every byte must be printable ASCII or ordinary whitespace; one stray
-    // control/high byte means this is data that merely contains a run of text.
-    if !text.iter().all(|&b| (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r')) {
-        return None;
-    }
-    Some(c_literal(text))
+    let bytes = source.read(Va(va), 2 * MAX_STRING_LEN).ok()?;
+    let units: Vec<u32> = utf16le_units(&bytes).collect();
+    let nul = units.iter().position(|&u| u == 0)?; // must terminate within the window
+    literal_text(units[..nul].iter().copied()).map(|text| format!("L{}", c_literal(&text)))
+}
+
+/// The code units of UTF-16LE bytes, an odd last byte left out.
+fn utf16le_units(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    bytes.as_chunks::<2>().0.iter().map(|&p| u32::from(u16::from_le_bytes(p)))
+}
+
+/// The text of a literal, its terminator already cut off, as bytes for
+/// [`c_literal`], where it is long enough and every unit is printable ASCII or
+/// ordinary whitespace. One rule for the three kinds [`read_literal`] reads, in
+/// code units, so a wide literal is held to what a C string is: one stray
+/// control or high unit means this is data that merely contains a run of text,
+/// and below [`MIN_STRING_LEN`] a match is too likely a coincidence.
+fn literal_text(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
+    let text: Vec<u8> = units
+        .map(|u| u8::try_from(u).ok().filter(|&b| (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r')))
+        .collect::<Option<_>>()?;
+    (text.len() >= MIN_STRING_LEN).then_some(text)
 }
 
 /// These bytes as a quoted C literal.
@@ -2029,12 +2087,12 @@ mod tests {
         // (a) The integer 0x3000 returned as a value — NOT an address. It must not
         // be mistaken for the string at 0x3000.
         let int_blocks = block(n0xis_arch::MicroExpr::constant(0x3000, 64));
-        let int_strings = recover_strings(&[&int_blocks], &snap);
+        let int_strings = recover_strings(&[&int_blocks], &snap, None);
         assert_eq!(int_strings.get(&0x3000), None, "an integer return value must not resolve to a string");
 
         // (b) A genuine pointer to the string (`AddrOf(Const)`) still resolves.
         let ptr_blocks = block(n0xis_arch::MicroExpr::AddrOf(Box::new(n0xis_arch::MicroExpr::constant(0x3000, 64))));
-        let ptr_strings = recover_strings(&[&ptr_blocks], &snap);
+        let ptr_strings = recover_strings(&[&ptr_blocks], &snap, None);
         assert_eq!(ptr_strings.get(&0x3000).map(String::as_str), Some("\"hello, world\""), "a real string reference must still resolve");
     }
 
@@ -2057,6 +2115,88 @@ mod tests {
         assert_eq!(read_c_string(&snap, 0x3010), None);
         // An unmapped address simply yields nothing.
         assert_eq!(read_c_string(&snap, 0x9999), None);
+    }
+
+    /// Planted bytes for the two literals only a C string was read as before:
+    /// a runtime string object at 0x2008 (type pointer, count, text, NUL unit)
+    /// and a wide literal at 0x2100, with near misses of each beside them, and
+    /// `code` at 0x1000.
+    fn planted_literals(code: Vec<u8>) -> (Snapshot, crate::StringObjects) {
+        fn wide(text: &str) -> Vec<u8> {
+            text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+        }
+        fn object(type_pointer: u64, count: i32, text: &str) -> Vec<u8> {
+            let mut b = type_pointer.to_le_bytes().to_vec();
+            b.extend(count.to_le_bytes());
+            b.extend(wide(text));
+            b
+        }
+        let mut data = vec![0u8; 0x400];
+        let mut put = |at: usize, bytes: Vec<u8>| data[at..at + bytes.len()].copy_from_slice(&bytes);
+        put(0x008, object(0x2000, 12, "PLANTED_TEXT"));
+        put(0x040, object(0x2000, 13, "PLANTED_TEXT")); // the count is not the text's length
+        put(0x080, object(0x9000, 12, "PLANTED_TEXT")); // the type pointer is not into the image
+        put(0x0c0, object(0x2000, 8, "Bad\u{1}Unit")); // a control unit in the text
+        put(0x100, wide("PlantedWide"));
+        put(0x140, wide("Bad\u{1}Unit")); // a control unit inside
+        put(0x180, wide("abc")); // shorter than MIN_STRING_LEN
+        put(0x1c1, wide("PlantedWide")); // at an odd address
+        let snap = Snapshot::builder().region(Va(0x1000), code).region(Va(0x2000), data).build();
+        (snap, crate::StringObjects { image: vec![(Va(0x1000), 0x1400)] })
+    }
+
+    /// The `return` line of `lea rax, [rip+target]; ret` decompiled on the planted
+    /// bytes, with or without the runtime's string objects attached.
+    fn returned_address(target: u64, objects: Option<&crate::StringObjects>) -> String {
+        let disp = i32::try_from(target as i64 - 0x1007).unwrap();
+        let mut code = vec![0x48, 0x8d, 0x05];
+        code.extend(disp.to_le_bytes());
+        code.push(0xc3);
+        let (snap, _) = planted_literals(code);
+        let arch = X64::new();
+        let mut ctx = Ctx::new(&snap, &arch);
+        if let Some(objects) = objects {
+            ctx = ctx.with_string_objects(objects);
+        }
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let f = DecompPass
+            .run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() })
+            .unwrap();
+        return_line(&f).to_string()
+    }
+
+    /// D2: a NativeAOT program's code takes the address of the runtime's string
+    /// object, 12 bytes before its text, and that printed as `(void*)0x…` where the
+    /// object holds a whole literal; a wide literal printed as a number on every
+    /// image. Each now prints as its text, the object with its address beside it.
+    #[test]
+    fn a_string_object_and_a_wide_literal_print_as_their_text() {
+        let (_, objects) = planted_literals(vec![0xc3]);
+        let object = returned_address(0x2008, Some(&objects));
+        assert!(object.contains("\"PLANTED_TEXT\" /* string object 0x2008 */"), "{object}");
+        let wide = returned_address(0x2100, None);
+        assert!(wide.contains("L\"PlantedWide\""), "{wide}");
+        // An image whose runtime keeps no string objects reads none.
+        let not_attached = returned_address(0x2008, None);
+        assert!(not_attached.contains("0x2008") && !not_attached.contains("PLANTED_TEXT"), "{not_attached}");
+    }
+
+    /// Nothing changes where the bytes are not a whole literal of either kind.
+    #[test]
+    fn a_near_miss_of_either_literal_stays_a_number() {
+        let (snap, objects) = planted_literals(vec![0xc3]);
+        for (va, why) in [
+            (0x2040, "an object whose count is not its text's length"),
+            (0x2080, "an object whose type pointer is not into the image"),
+            (0x20c0, "an object whose text has a control unit inside"),
+            (0x2140, "a wide string with a control unit inside"),
+            (0x2180, "a wide string shorter than MIN_STRING_LEN"),
+            (0x21c1, "a wide string at an odd address"),
+        ] {
+            assert_eq!(read_literal(&snap, va, Some(&objects)), None, "{why}");
+        }
+        assert_eq!(read_literal(&snap, 0x2008, Some(&objects)).as_deref(), Some("\"PLANTED_TEXT\" /* string object 0x2008 */"));
+        assert_eq!(read_literal(&snap, 0x2100, Some(&objects)).as_deref(), Some("L\"PlantedWide\""));
     }
 
     /// The Phase 3 exit-test property (ROADMAP Phase 3 / CONCEPT §6.3):

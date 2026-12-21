@@ -207,6 +207,48 @@ impl Src {
         }
     }
 
+    /// What this source's literals are, as far as the runtime's string objects go
+    /// ([`n0xis_core::RuntimeStrings`]): a NativeAOT image file keeps them as
+    /// objects whose type pointer is into one of its sections; any other image
+    /// file keeps none; a process, a snapshot or a remote agent is not read for
+    /// its runtime. Asked by the decompiler, to print an object's text.
+    ///
+    /// `xref string` states the same fact in its handler (`registry.rs`); the two
+    /// are to be one, by that handler calling this.
+    ///
+    /// Kept per image for the process: on an image with no `ReadyToRunHeader` the
+    /// answer is a scan of every data section, and every `decomp`, `ir` and `cfg`
+    /// call asks. Measured on an 85 MB PE in `serve`, a decompile answered from
+    /// the cache took 15 ms before and 23 ms with the scan on every call.
+    pub fn runtime_strings(&self) -> n0xis_core::RuntimeStrings {
+        type Memo = Option<(n0xis_sources::SourceId, n0xis_core::RuntimeStrings)>;
+        static MEMO: std::sync::Mutex<Memo> = std::sync::Mutex::new(None);
+        let Src::Static(img) = self else {
+            return n0xis_core::RuntimeStrings::NotRead;
+        };
+        let id = img.identity();
+        if let Some(id) = &id
+            && let Ok(memo) = MEMO.lock()
+            && let Some((kept, answer)) = memo.as_ref()
+            && kept == id
+        {
+            return answer.clone();
+        }
+        let answer = if n0xis_core::has_ready_to_run_header(img.as_ref(), img.image_base()) {
+            n0xis_core::RuntimeStrings::Objects(n0xis_core::StringObjects {
+                image: img.image().sections().iter().filter(|s| s.in_image).map(|s| (s.va, s.size)).collect(),
+            })
+        } else {
+            n0xis_core::RuntimeStrings::NoneInThisImage
+        };
+        if let Some(id) = id
+            && let Ok(mut memo) = MEMO.lock()
+        {
+            *memo = Some((id, answer.clone()));
+        }
+        answer
+    }
+
     /// Every initialized / read-only data range a string literal, a vtable, or
     /// a binding name can live in — enumerated across formats in ONE place so no
     /// caller has to remember the section list. This is *the* single statement

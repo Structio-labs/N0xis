@@ -265,6 +265,11 @@ pub struct Ctx<'a> {
     /// A table ends where the next begins, and a graph that knew only its own code's
     /// read into the next function's. `None` = the function's own code's.
     pub table_bases: Option<&'a dyn crate::TableBasesSource>,
+    /// The runtime's string objects, on an image whose runtime keeps its literals
+    /// so ([`StringObjects`]): a constant that is the address of one prints as its
+    /// text. The frontend decides it from the image, as it does for `xref string`.
+    /// `None` = no constant is read as one, exactly as before.
+    pub string_objects: Option<&'a StringObjects>,
 }
 
 /// The function extents an image states, and whether they are all of its
@@ -352,6 +357,7 @@ impl<'a> Ctx<'a> {
             type_flow: None,
             layout: None,
             table_bases: None,
+            string_objects: None,
         }
     }
     pub fn with_symbols(mut self, symbols: &'a dyn SymbolProvider) -> Self {
@@ -370,6 +376,11 @@ impl<'a> Ctx<'a> {
     /// Ask callees whether they come back (see the field docs).
     pub fn with_noreturn_on_demand(mut self) -> Self {
         self.noreturn_on_demand = true;
+        self
+    }
+    /// Attach the runtime's string objects (see the field docs).
+    pub fn with_string_objects(mut self, string_objects: &'a StringObjects) -> Self {
+        self.string_objects = Some(string_objects);
         self
     }
     /// Attach the recovered vtable-address → class-name map and how the
