@@ -84,6 +84,34 @@ pub struct XrefEntry {
     /// objects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lands_on: Option<LandsOn>,
+    /// The function `from` lies in, or why no listed function holds it, as
+    /// `why --addr <from>` states it. Filled by the front end, which holds the
+    /// function list; a pass that builds the row cannot answer it, and leaves it
+    /// `None`. Never skipped: a row the front end did not fill shows `null`,
+    /// which the commands' tests refuse, rather than the field's quiet absence.
+    pub in_function: Option<InFunction>,
+}
+
+/// The function a reference's `from` lies in ([`XrefEntry::in_function`]): what
+/// `why --addr <from>` says of it, cut to the facts a row carries, so the two
+/// cannot disagree. The shape of `why`'s `function`: `found` or `none`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InFunction {
+    Found {
+        /// Where the function starts, as `function discover` lists it.
+        start: Va,
+        /// The name the function list gives it.
+        name: String,
+        /// The part of the function `from` is in, where that is a part apart
+        /// from its first range (an x64 unwind continuation placed elsewhere),
+        /// as `why` gives it. Absent for an address in the first range.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        in_part: Option<n0xis_sources::FunctionPart>,
+    },
+    /// No listed function holds `from` (a word of data, a byte past every
+    /// known end), and why not.
+    None { why: String },
 }
 
 /// What a reference reaching a string lands on, where that is not the text
@@ -404,6 +432,7 @@ pub fn xref_entry(ctx: &Ctx, from: Va, to: Option<Va>, to_function: Option<u32>,
         held: None,
         string_offset: None,
         lands_on: None,
+        in_function: None,
     }
 }
 

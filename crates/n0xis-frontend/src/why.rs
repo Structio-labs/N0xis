@@ -322,6 +322,22 @@ pub fn answer(
     Ok(WhyArtifact { addr, function })
 }
 
+/// The function `addr` lies in, as [`answer`] states it, cut to what a
+/// reference row carries ([`n0xis_core::XrefEntry::in_function`]): the row and
+/// `why --addr` are one answer, never two lookups that could drift.
+pub fn in_function(
+    ctx: &Ctx,
+    names: &StaticNames,
+    found: &Discovered,
+    addr: Va,
+    cfg_end: &dyn Fn(Va) -> CfgEnd,
+) -> Result<n0xis_core::InFunction, Inconsistent> {
+    Ok(match answer(ctx, names, found, addr, cfg_end)?.function {
+        Containing::Found(f) => n0xis_core::InFunction::Found { start: f.start, name: f.name.name, in_part: f.in_part },
+        Containing::None { why } => n0xis_core::InFunction::None { why },
+    })
+}
+
 /// Where `addr` is in the function list.
 enum Located<'a> {
     In(&'a DiscoveredStart, EndWhy),

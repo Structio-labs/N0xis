@@ -1466,6 +1466,113 @@ fn decompile_side(
     Ok((pseudo, resolved.label))
 }
 
+/// Why there is no function list for `why` to read.
+enum NoFunctionList {
+    /// The image declares every function it has, and none
+    /// ([`crate::discovered::DECLARES_NO_FUNCTIONS`]).
+    DeclaresNone,
+    /// No window of code could be resolved to scan.
+    NoRange,
+    /// Discovery failed, with its error.
+    Failed(String),
+}
+
+/// The function list `why` reads: the one `function discover` gives over the
+/// windows `ranges`, through the same door ([`crate::discovered::discovered_ranges`]).
+/// `why` and every reference row's [`n0xis_core::XrefEntry::in_function`] ask
+/// it, so the two answer one question one way.
+fn why_function_list(ctx: &n0xis_core::Ctx, src: &Src, label: &str, ranges: &[(Va, usize)]) -> Result<std::sync::Arc<n0xis_core::Discovered>, NoFunctionList> {
+    if ranges.is_empty() {
+        return Err(if crate::discovered::declares_no_functions(src).is_some() { NoFunctionList::DeclaresNone } else { NoFunctionList::NoRange });
+    }
+    crate::discovered::discovered_ranges(ctx, src, label, ranges).map_err(|e| NoFunctionList::Failed(e.to_string()))
+}
+
+/// Where the function at a start nothing states an end for ends, for `why`:
+/// where its control-flow graph does — built as `ir cfg` builds it by default
+/// (a 4 KiB window, the end heuristic on, the unwind regions of the function it
+/// lies in attached).
+fn why_graph_end<'a>(ctx: &'a n0xis_core::Ctx<'a>, src: &Src) -> impl Fn(Va) -> crate::why::CfgEnd + 'a {
+    let eh_all = eh_map(src);
+    move |start: Va| -> crate::why::CfgEnd {
+        if let Some((_, message)) = crate::lift_refusal(ctx.arch) {
+            return crate::why::CfgEnd::NotBuilt { why: message };
+        }
+        let cfg_ctx = ctx.with_eh(eh_regions_at(&eh_all, start));
+        // The graph's end is the function's only where its heuristic decided
+        // it; where the bytes ran out first, the answer says the graph was cut
+        // there.
+        match n0xis_core::Pass::run(&n0xis_core::CfgPass, &cfg_ctx, n0xis_core::CfgInput::new(start, 4096)) {
+            Ok(cfg) => match cfg.end_by {
+                n0xis_core::GraphEnd::BytesRanOut { read, .. } | n0xis_core::GraphEnd::InstructionCap { read, .. } => crate::why::CfgEnd::Cut { at: cfg.end, read },
+                n0xis_core::GraphEnd::Heuristic { by } => crate::why::CfgEnd::End { at: cfg.end, by: Some(by) },
+                n0xis_core::GraphEnd::Stated | n0xis_core::GraphEnd::NotAsked => crate::why::CfgEnd::End { at: cfg.end, by: None },
+            },
+            Err(e) => crate::why::CfgEnd::NotBuilt { why: e.to_string() },
+        }
+    }
+}
+
+/// Fills every row's [`n0xis_core::XrefEntry::in_function`]: what `why --addr
+/// <from>` says of the function `from` lies in, from the function list of
+/// `module`'s code (every executable range of the image, as `why` scans it, where
+/// no module is named), whatever window the references were searched in. Where
+/// there is no list to read, every row says why. A reference search and `why`
+/// answer from one list; a second containment rule here would be a copy that
+/// drifts.
+#[allow(clippy::too_many_arguments)]
+fn name_holding_functions<'r>(
+    rows: impl IntoIterator<Item = &'r mut n0xis_core::XrefEntry>,
+    ctx: &n0xis_core::Ctx,
+    src: &Src,
+    label: &str,
+    names: &crate::static_names::StaticNames,
+    module: Option<&str>,
+    region_len: Option<usize>,
+    base: Va,
+) -> Result<(), crate::why::Inconsistent> {
+    let mut rows = rows.into_iter().peekable();
+    // Nothing to name: the list, which may cost a scan of the image, is not built.
+    if rows.peek().is_none() {
+        return Ok(());
+    }
+    let ranges: Vec<(Va, usize)> = crate::source::scan_ranges_or(&src.code_ranges_of(module), src.text_range_in(module), region_len, None, None, base)
+        .into_iter()
+        .filter(|(_, size)| *size > 0)
+        .collect();
+    let found = why_function_list(ctx, src, label, &ranges);
+    let graph_end = why_graph_end(ctx, src);
+    // A start's graph is built once however many rows lie in it, and a `from`
+    // asked once however many rows it has (a jump's table, `xref from`).
+    let ends: std::cell::RefCell<BTreeMap<Va, crate::why::CfgEnd>> = std::cell::RefCell::new(BTreeMap::new());
+    let cfg_end = |start: Va| -> crate::why::CfgEnd {
+        if let Some(end) = ends.borrow().get(&start) {
+            return end.clone();
+        }
+        let end = graph_end(start);
+        ends.borrow_mut().insert(start, end.clone());
+        end
+    };
+    let mut asked: BTreeMap<Va, n0xis_core::InFunction> = BTreeMap::new();
+    for row in rows {
+        let holding = match &found {
+            Ok(found) => match asked.get(&row.from) {
+                Some(h) => h.clone(),
+                None => {
+                    let h = crate::why::in_function(ctx, names, found, row.from, &cfg_end)?;
+                    asked.insert(row.from, h.clone());
+                    h
+                }
+            },
+            Err(NoFunctionList::DeclaresNone) => n0xis_core::InFunction::None { why: crate::discovered::DECLARES_NO_FUNCTIONS.to_string() },
+            Err(NoFunctionList::NoRange) => n0xis_core::InFunction::None { why: "no window of code could be resolved to list the functions in".to_string() },
+            Err(NoFunctionList::Failed(e)) => n0xis_core::InFunction::None { why: format!("the function list could not be built: {e}") },
+        };
+        row.in_function = Some(holding);
+    }
+    Ok(())
+}
+
 /// The name of each imported function a reference names by index alone (a
 /// WebAssembly `call n` to an import, which has no position for the symbol
 /// layer to name), as the module states it
@@ -2630,7 +2737,7 @@ impl Plugin for AnalysisPasses {
                 // main module is a thin launcher and the code is in a DLL.
                 let module = args.get("module").and_then(Value::as_str).map(str::to_string);
                 let base = explicit_start.unwrap_or(Va(0));
-                with_src_ctx(args, base, Lift::NotNeeded, |ctx, src, region_len, label| {
+                with_src_ctx_names(args, base, Lift::NotNeeded, |ctx, src, region_len, label, names| {
                     // Every executable section, not just `.text` — see
                     // `scan_ranges_or`. A cross-reference search that silently
                     // skips 89% of the code answers "no references" to a
@@ -2727,6 +2834,9 @@ impl Plugin for AnalysisPasses {
                         let element_refs = element_refs_to(src, ctx, addr);
                         searched.element_segments = element_refs.as_ref().map(|(segments, _)| n0xis_core::SearchedElements::Read { segments: *segments });
                         let element_refs = element_refs.map(|(_, refs)| refs);
+                        if let Err(crate::why::Inconsistent(m)) = name_holding_functions(&mut refs, ctx, src, label, names, module.as_deref(), region_len, base) {
+                            return Response::error("why-inconsistent", m);
+                        }
                         let art = n0xis_core::XrefArtifact { addr, dir, count: refs.len(), refs, searched, jump_table: None, element_refs };
                         return ok_json(n0xis_contracts::schema::v1::XREF, art, label);
                     }
@@ -2777,6 +2887,9 @@ impl Plugin for AnalysisPasses {
                                     art.jump_table = Some(answer);
                                 }
                             }
+                            if let Err(crate::why::Inconsistent(m)) = name_holding_functions(&mut art.refs, ctx, src, label, names, module.as_deref(), region_len, base) {
+                                return Response::error("why-inconsistent", m);
+                            }
                             ok_json(n0xis_contracts::schema::v1::XREF, art, label)
                         }
                         None => Response::error("no-range", "could not resolve a scan range; pass start and size"),
@@ -2815,7 +2928,7 @@ impl Plugin for AnalysisPasses {
                 // linear memory that its instructions compute, which only the
                 // lift follows (a native image's reference is an operand the
                 // decoder reads, and every native architecture lifts).
-                with_src_ctx(args, base, Lift::Needed, move |ctx, src, region_len, label| {
+                with_src_ctx_names(args, base, Lift::Needed, move |ctx, src, region_len, label, names| {
                     // String literals and the code pointing at them sit in
                     // different sections, and *neither* is a single section. The
                     // data side spans every initialized/read-only data range
@@ -2910,7 +3023,15 @@ impl Plugin for AnalysisPasses {
                         }
                     }
                     match merged {
-                        Some(art) => ok_json(n0xis_contracts::schema::v1::XREF_STRING, art, label),
+                        Some(mut art) => {
+                            // The functions are those of the image's code, whatever
+                            // window of code or data was searched.
+                            let rows = art.hits.iter_mut().flat_map(|h| h.xrefs.iter_mut());
+                            if let Err(crate::why::Inconsistent(m)) = name_holding_functions(rows, ctx, src, label, names, module.as_deref(), region_len, base) {
+                                return Response::error("why-inconsistent", m);
+                            }
+                            ok_json(n0xis_contracts::schema::v1::XREF_STRING, art, label)
+                        }
                         None => Response::error("no-range", "could not resolve a data/code range; pass data_start/data_size and start/size"),
                     }
                 })
@@ -3124,42 +3245,19 @@ impl Plugin for AnalysisPasses {
                 let explicit_size = args.get("size").and_then(|v| v.as_u64()).map(|v| v as usize);
                 with_src_ctx_names(args, explicit_start.unwrap_or(Va(0)), Lift::NotNeeded, move |ctx, src, region_len, label, names| {
                     let ranges = crate::discovered::image_code_ranges(src, src.text_range(), region_len, explicit_start, explicit_size, Va(0));
-                    if ranges.is_empty() {
-                        if crate::discovered::declares_no_functions(src).is_some() {
+                    let found = match why_function_list(ctx, src, label, &ranges) {
+                        Ok(found) => found,
+                        Err(NoFunctionList::DeclaresNone) => {
                             let none = crate::why::WhyArtifact {
                                 addr,
                                 function: crate::why::Containing::None { why: crate::discovered::DECLARES_NO_FUNCTIONS.to_string() },
                             };
                             return ok_json(n0xis_contracts::schema::v1::WHY, none, label);
                         }
-                        return Response::error("no-range", "could not resolve a scan range; pass start and size");
-                    }
-                    let found = match crate::discovered::discovered_ranges(ctx, src, label, &ranges) {
-                        Ok(found) => found,
-                        Err(e) => return Response::error("discover-failed", e.to_string()),
+                        Err(NoFunctionList::NoRange) => return Response::error("no-range", "could not resolve a scan range; pass start and size"),
+                        Err(NoFunctionList::Failed(e)) => return Response::error("discover-failed", e),
                     };
-                    // A start nothing states an end for ends where its
-                    // control-flow graph does — built as `ir cfg` builds it
-                    // by default (a 4 KiB window, the end heuristic on, the
-                    // unwind regions of the function it lies in attached).
-                    let eh_all = eh_map(src);
-                    let cfg_end = |start: Va| -> crate::why::CfgEnd {
-                        if let Some((_, message)) = crate::lift_refusal(ctx.arch) {
-                            return crate::why::CfgEnd::NotBuilt { why: message };
-                        }
-                        let cfg_ctx = ctx.with_eh(eh_regions_at(&eh_all, start));
-                        // The graph's end is the function's only where its
-                        // heuristic decided it; where the bytes ran out first,
-                        // the answer says the graph was cut there.
-                        match n0xis_core::Pass::run(&n0xis_core::CfgPass, &cfg_ctx, n0xis_core::CfgInput::new(start, 4096)) {
-                            Ok(cfg) => match cfg.end_by {
-                                n0xis_core::GraphEnd::BytesRanOut { read, .. } | n0xis_core::GraphEnd::InstructionCap { read, .. } => crate::why::CfgEnd::Cut { at: cfg.end, read },
-                                n0xis_core::GraphEnd::Heuristic { by } => crate::why::CfgEnd::End { at: cfg.end, by: Some(by) },
-                                n0xis_core::GraphEnd::Stated | n0xis_core::GraphEnd::NotAsked => crate::why::CfgEnd::End { at: cfg.end, by: None },
-                            },
-                            Err(e) => crate::why::CfgEnd::NotBuilt { why: e.to_string() },
-                        }
-                    };
+                    let cfg_end = why_graph_end(ctx, src);
                     match crate::why::answer(ctx, names, &found, addr, &cfg_end) {
                         Ok(art) => ok_json(n0xis_contracts::schema::v1::WHY, art, label),
                         Err(crate::why::Inconsistent(m)) => Response::error("why-inconsistent", m),

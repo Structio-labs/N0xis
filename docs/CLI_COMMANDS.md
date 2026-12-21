@@ -716,6 +716,11 @@ Who references `--addr` (`to`) / what `--addr` references (`from`).
   PC thunk set to the GOT (`lea eax, [ebx-0x1fdb]`), as long as nothing else writes it in that function. A word a
   relocation writes inside such an instruction is that row, not a `data_word`.
 - `data.searched.address_outside_image` is `true` when the address is in no section of the image.
+- Every row has `in_function`, the function its `from` is in, as `why --addr <from>` states it from the
+  same function list: `{"found": {"start", "name"}}` (with `in_part`, the range, where `from` is in a part of
+  the function apart from its first range), or `{"none": {"why"}}` where no listed function holds it (a word
+  of data, a byte past every known end) or there is no list to read. The list is of every executable range
+  (of `--module`'s, where one is named), whatever window `--start`/`--size` searched.
 - `xref from` reads only the instruction at `--addr`, and `data.searched.code` is that instruction.
 - A `relative_entry` row is one 32-bit entry of a table relative to a base code takes the address of: `slot`,
   `section`, `relative_to` (the base) and `evidence` `matching_value`, since only its shape says it is one: at
@@ -747,6 +752,7 @@ On a NativeAOT image (one with a `ReadyToRunHeader`), a UTF-16 text that is a wh
 (an 8-byte type pointer into the image, an int32 count equal to the text's length, the text, a NUL unit) is
 also reached by a reference to the object's first byte, which code passing the string names instead of the
 text: such a row has `lands_on: "string_object_header"` beside its negative `string_offset`.
+Each reference has `in_function`, the function its `from` is in, as for `xref to`.
 `found_unreferenced` counts every occurrence nothing reached, past `--limit` too, in what `data.searched` names
 (`code`, `data` as for `xref to`, `not_searched`).
 The query is looked for as UTF-8 and, when it is two code units or more, as UTF-16LE; a UTF-16LE hit says
