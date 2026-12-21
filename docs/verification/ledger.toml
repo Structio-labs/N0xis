@@ -319,3 +319,12 @@ oracle = "the table's bytes: case i goes to the label (or table) plus entry i"
 status = "verified"
 test = ["a_goto_switch_says_each_case_value_the_table_holds"]
 measured = "2026-12-21, 4245ab8 against c6b8323: 10 label-relative tables of a 73 MB .NET 10 NativeAOT image (private) read by objdump and the file's bytes: right 0 -> 10 (old: values not stated). The test fails on its own assertion when the value is left out."
+
+[[claim]]
+id = "xref.in-function"
+layer = "cross-references"
+says = "Each reference row of `xref to`, `xref string` and `xref from` names the function its `from` lies in (start and name), or says `none` with the reason, the same answer `why` gives for that address."
+oracle = "the image's own function table (.pdata, chained entries followed to their root; `nm -S` on an ELF), llvm-readobj and objdump; names from an independent metadata reader"
+status = "verified"
+test = ["each_caller_of_a_function_is_named_with_its_start", "what_an_instruction_references_names_the_function_it_is_in", "an_elf_function_is_named_by_its_symbol", "a_word_of_data_is_in_no_function_and_says_why", "a_string_reference_names_its_function_or_says_why_not"]
+measured = "2026-12-21, e5da405 against c6b8323: a 73 MB .NET 10 NativeAOT image (private), 42 rows of four targets checked by a separate .pdata reader and name list: extent 41 right, 1 right as none, name 41 right, 0 wrong (the check shows 25 of 25 wrong when its truth is shifted by one function); 432 rows of 159 random functions 0 wrong; a gcc -O2 -g build, 9 590 rows against nm -S, 0 wrong. References inside unboxing stubs the function list does not hold answer none."

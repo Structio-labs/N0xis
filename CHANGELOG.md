@@ -5,6 +5,8 @@ All notable changes to N0xis are recorded here. Versions follow
 
 ## [Unreleased]
 
+**Every reference names the function it comes from.** The rows of `xref to`, `xref string` and `xref from` gave the referencing instruction's address but not the function holding it, so finding who calls something took one more question per row. Each row now carries `in_function`: the function's start and name, or `none` with the reason, answered exactly as `why` answers for that address. Checked against the image's own unwind table and an independent list of method names on a 73 MB .NET 10 image: 42 rows of four targets, extent and name 41 right, 1 correctly in no function, 0 wrong; on a gcc build with symbols, 9 590 rows against `nm -S`, 0 wrong. [ledger: xref.in-function]
+
 **The `goto` style says each switch case's value.** Its switch dispatch printed `case -> goto block_5;` once per entry, so which value went where was left to the reader; it now prints `case 0x0 -> goto block_5;` from the same recovered table the default style uses. Checked against the table's bytes on 10 label-relative tables of a 73 MB image: 0 -> 10 right. [ledger: decomp.goto-switch-cases]
 
 **A NativeAOT instance method declares `this` whether or not its body reads it.** A method the metadata declares an instance method printed `(void)` when its body never touched the first argument register (a non-capturing lambda is an instance method of a compiler-made singleton); the prototype is the declaration's, and callers pass `this`. On 30 constructors and such a lambda, `this` 12 -> 31 of 31; 30 static constructors still take none.
