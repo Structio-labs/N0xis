@@ -3034,23 +3034,15 @@ impl Plugin for AnalysisPasses {
                     }
                     let code: Vec<(Va, usize)> = code_windows.iter().copied().filter(|(_, s)| *s > 0).collect();
                     let mut merged: Option<n0xis_core::StringXrefArtifact> = None;
-                    // A NativeAOT image's literals are the runtime's string objects,
-                    // and its code names the object, not the text. Only an image
-                    // file is asked: a process is not read for its runtime here, and
-                    // its answer says so.
-                    let string_objects = match src {
-                        Src::Static(img) if n0xis_core::has_ready_to_run_header(ctx.source, img.image_base()) => {
-                            n0xis_core::RuntimeStrings::Objects(n0xis_core::StringObjects {
-                                image: img.image().sections().iter().filter(|s| s.in_image).map(|s| (s.va, s.size)).collect(),
-                            })
-                        }
-                        Src::Static(_) => n0xis_core::RuntimeStrings::NoneInThisImage,
-                        _ => n0xis_core::RuntimeStrings::NotRead,
-                    };
+                    // How the image ends its strings, the same answer the decompiler
+                    // reads its literals by: string objects, a length, or a NUL; a
+                    // process is not read for it, and the answer says so.
+                    let ends = src.string_ends();
+                    let string_objects = ends.runtime_strings();
                     for (data_start, data_size) in data_windows.into_iter().filter(|(_, s)| *s > 0) {
                         // Words of data that reach the text, which the image's tables
                         // say. A window of code asks about that code alone.
-                        let terminated = !matches!(src, Src::Static(img) if n0xis_sources::rustc_evidence(img.image()).is_some());
+                        let terminated = ends.strings_are_terminated();
                         let held = match src {
                             Src::Static(img) if explicit_code_start.is_none() && code_size_arg.is_none() => ctx.source.read(data_start, data_size).ok().and_then(|data| {
                                 let occurrences = n0xis_core::StringOccurrences::find(&data, data_start, &query, terminated, string_objects.objects());

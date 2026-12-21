@@ -143,7 +143,7 @@ impl StringEnds {
         !matches!(self, Self::Length)
     }
 
-    /// [`StringXrefInput::string_objects`] as `xref string` sets it today.
+    /// What `xref string` takes as [`StringXrefInput::string_objects`].
     pub fn runtime_strings(&self) -> RuntimeStrings {
         match self {
             Self::Objects(o) => RuntimeStrings::Objects(o.clone()),
