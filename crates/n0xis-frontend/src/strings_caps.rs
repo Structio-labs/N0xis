@@ -442,7 +442,35 @@ fn linear_memory(placement: &n0xis_sources::SegmentPlacement, delta: u64) -> Lin
 /// Every string in `ranges`, read stretch by stretch: a string never runs
 /// across a gap.
 fn scan(src: &Src, ranges: Vec<ReadRange>, min: usize, encodings: &[StringEncoding]) -> Result<Scanned, String> {
-    // Each with the range it was found in and whether a NUL ends it.
+    let (text, read) = runs(src, &ranges, min, encodings)?;
+    let (literal_cuts, refs) = literal_refs(src, &text);
+    let mut strings: Vec<(FoundString, usize)> = match &refs {
+        Some(refs) => text
+            .into_iter()
+            .flat_map(|(s, i, ended_by_nul)| n0xis_core::cut_run(s, ended_by_nul, refs, min).into_iter().map(move |piece| (piece, i)))
+            .collect(),
+        None => text.into_iter().map(|(s, i, _)| (s, i)).collect(),
+    };
+    strings.sort_by_key(|(s, _)| s.address.0);
+    Ok(Scanned { ranges, strings, literal_cuts, read })
+}
+
+/// The references with their lengths an image file states into its text, as
+/// `strings` reads the whole image when asked nothing else: the lengths the
+/// decompiler prints a literal by on an image whose strings a length ends
+/// ([`n0xis_core::StringEnds::Length`]), so a literal is one text in both. Empty
+/// where the image states none, and where its text does not read.
+pub(crate) fn image_literal_refs(src: &Src) -> n0xis_core::LiteralRefs {
+    let Ok(ranges) = ranges(src, &Value::Null, None) else { return n0xis_core::LiteralRefs::default() };
+    let Ok((text, _)) = runs(src, &ranges, DEFAULT_MIN_CHARS, &[StringEncoding::Utf8, StringEncoding::Utf16le]) else {
+        return n0xis_core::LiteralRefs::default();
+    };
+    literal_refs(src, &text).1.unwrap_or_default()
+}
+
+/// Every run of text in `ranges`, each with the range it was found in and
+/// whether a NUL ends it, and what each range gave.
+fn runs(src: &Src, ranges: &[ReadRange], min: usize, encodings: &[StringEncoding]) -> Result<(Vec<(FoundString, usize, bool)>, n0xis_sources::RegionCoverage), String> {
     let mut text = Vec::new();
     let mut read = n0xis_sources::RegionCoverage::default();
     for (i, (_, start, size, placement)) in ranges.iter().enumerate() {
@@ -476,16 +504,7 @@ fn scan(src: &Src, ranges: Vec<ReadRange>, min: usize, encodings: &[StringEncodi
             }));
         }
     }
-    let (literal_cuts, refs) = literal_refs(src, &text);
-    let mut strings: Vec<(FoundString, usize)> = match &refs {
-        Some(refs) => text
-            .into_iter()
-            .flat_map(|(s, i, ended_by_nul)| n0xis_core::cut_run(s, ended_by_nul, refs, min).into_iter().map(move |piece| (piece, i)))
-            .collect(),
-        None => text.into_iter().map(|(s, i, _)| (s, i)).collect(),
-    };
-    strings.sort_by_key(|(s, _)| s.address.0);
-    Ok(Scanned { ranges, strings, literal_cuts, read })
+    Ok((text, read))
 }
 
 /// Whether `src` is an image whose runs may be cut, and if so the references that

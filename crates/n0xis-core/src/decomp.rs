@@ -1037,15 +1037,20 @@ fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::Symbo
 ///    neither reader below sees one: that address printed as `(void*)0x…` where
 ///    the object holds a whole literal. Tried first as its layout is the
 ///    strictest of the three.
-/// 2. **A C string** ([`read_c_string`]).
-/// 3. **A wide literal** ([`read_wide_string`]), as `L"…"`.
+/// 2. **A literal whose length the image states**, on an image whose strings a
+///    length ends ([`crate::StringEnds::lengths`]): exactly that many bytes
+///    ([`read_counted`]).
+/// 3. **A C string** ([`read_c_string`]).
+/// 4. **A wide literal** ([`read_wide_string`]), as `L"…"`.
 ///
-/// The second and third are read to the NUL after the text, so only on an image
+/// The third and fourth are read to the NUL after the text, so only on an image
 /// whose strings end there ([`crate::StringEnds::reads_text_to_a_nul`]): where a
 /// length the code holds cuts them, the text runs on into whatever follows, and
-/// the literal printed would be longer than the one the code uses.
+/// the literal printed would be longer than the one the code uses. There the
+/// length is the image's, not this body's: one reading of the code for `strings`
+/// and for the decompiler, which already settles rustc's `(ptr, 2n+1)` messages.
 ///
-/// The three are held to one strictness ([`literal_text`]): text that is
+/// The four are held to one strictness ([`literal_text`]): text that is
 /// printable, terminated within a window, and not too short to be a coincidence.
 /// An address no kind holds gets no entry.
 fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<String> {
@@ -1054,10 +1059,25 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
         let text = literal_text(utf16le_units(&text))?;
         Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
     });
+    if let Some(refs) = ends.lengths() {
+        return refs.length_at(va).and_then(|len| read_counted(source, va, len));
+    }
     if object.is_some() || !ends.reads_text_to_a_nul() {
         return object;
     }
     read_c_string(source, va).or_else(|| read_wide_string(source, va))
+}
+
+/// The `len` bytes at `va` as a C literal, where they are a literal's whole text:
+/// as long as a C string's window lets one be ([`MAX_STRING_LEN`] less its NUL),
+/// and as strict ([`literal_text`]). A Rust `str` is UTF-8, which the strictness
+/// holds to ASCII, so a literal with any other character stays an address.
+fn read_counted(source: &dyn n0xis_sources::MemorySource, va: u64, len: u64) -> Option<String> {
+    let len = usize::try_from(len).ok().filter(|&len| len < MAX_STRING_LEN)?;
+    // A read stops where the mapping does, and a literal cut short there is not
+    // the one the length states.
+    let bytes = source.read(Va(va), len).ok().filter(|b| b.len() == len)?;
+    literal_text(bytes.iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
 }
 
 /// Read the bytes at `va` and, if they are a printable NUL-terminated string of
@@ -2219,16 +2239,49 @@ mod tests {
     fn text_a_length_cuts_is_not_read_to_a_nul() {
         let (snap, objects) = planted_literals(vec![0xc3]);
         let runtime = crate::StringEnds::Objects(objects);
-        for (ends, name) in [(&crate::StringEnds::Length, "cut by a length"), (&runtime, "a runtime's string objects")] {
+        for (ends, name) in [(&crate::StringEnds::Length(Default::default()), "cut by a length"), (&runtime, "a runtime's string objects")] {
             assert_eq!(read_literal(&snap, 0x2200, ends), None, "a C string on an image whose strings are {name}");
             assert_eq!(read_literal(&snap, 0x2100, ends), None, "a wide string on an image whose strings are {name}");
         }
-        let narrow = returned_address(0x2200, &crate::StringEnds::Length);
+        let narrow = returned_address(0x2200, &crate::StringEnds::Length(Default::default()));
         assert!(narrow.contains("0x2200") && !narrow.contains("PlantedNarrow"), "{narrow}");
         assert_eq!(read_literal(&snap, 0x2008, &runtime).as_deref(), Some("\"PLANTED_TEXT\" /* string object 0x2008 */"));
         for ends in [&crate::StringEnds::Nul, &crate::StringEnds::NotRead] {
             assert_eq!(read_literal(&snap, 0x2200, ends).as_deref(), Some("\"PlantedNarrow\""));
         }
+    }
+
+    /// The references `strings` cuts by, as the decompiler is handed them.
+    fn stated(refs: &[(u64, u64)]) -> crate::StringEnds {
+        let by = crate::CutBy { kind: crate::CutKind::CodePair, at: Va(0x1000) };
+        crate::StringEnds::Length(std::sync::Arc::new(crate::LiteralRefs(refs.iter().map(|&r| (r, by)).collect())))
+    }
+
+    /// On an image rustc built a literal prints as exactly the bytes the image
+    /// states its length to be, not to the NUL after them; and as the address
+    /// where the image states no length, two, or one the bytes do not hold.
+    #[test]
+    fn a_stated_length_reads_exactly_that_many_bytes() {
+        let (snap, _) = planted_literals(vec![0xc3]);
+        assert_eq!(read_literal(&snap, 0x2200, &stated(&[(0x2200, 7)])).as_deref(), Some("\"Planted\""), "the stated length ends the literal, not the NUL");
+        assert_eq!(read_literal(&snap, 0x2207, &stated(&[(0x2207, 6)])).as_deref(), Some("\"Narrow\""), "the stated length ends the literal, not the NUL");
+        let line = returned_address(0x2200, &stated(&[(0x2200, 7)]));
+        assert!(line.contains("\"Planted\"") && !line.contains("PlantedNarrow"), "{line}");
+        for (refs, why) in [
+            (&[(0x2200, 7), (0x2200, 13)][..], "two lengths for one address"),
+            (&[(0x2207, 6)], "a length stated for another address"),
+            (&[(0x2200, 3)], "shorter than MIN_STRING_LEN"),
+            (&[(0x2200, 14)], "a NUL inside the length"),
+        ] {
+            assert_eq!(read_literal(&snap, 0x2200, &stated(refs)), None, "{why}");
+        }
+        // The bound a C string has, and a mapping that ends inside the length.
+        let text = Snapshot::builder().region(Va(0x3000), vec![b'a'; 300]).build();
+        let longest = MAX_STRING_LEN as u64 - 1;
+        assert!(read_literal(&text, 0x3000, &stated(&[(0x3000, longest)])).is_some_and(|l| l.len() == MAX_STRING_LEN + 1));
+        assert_eq!(read_literal(&text, 0x3000, &stated(&[(0x3000, longest + 1)])), None, "longer than a C string may be");
+        assert_eq!(read_literal(&text, 0x3118, &stated(&[(0x3118, 40)])), None, "the mapping ends 20 bytes in");
+        assert!(read_literal(&text, 0x3118, &stated(&[(0x3118, 20)])).is_some());
     }
 
     /// The Phase 3 exit-test property (ROADMAP Phase 3 / CONCEPT §6.3):

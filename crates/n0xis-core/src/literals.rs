@@ -278,7 +278,24 @@ impl<'a> LiteralEvidence<'a> {
 
 /// References with their lengths: the first evidence of each `(start, len)`.
 #[derive(Debug, Default)]
-pub struct LiteralRefs(BTreeMap<(u64, u64), CutBy>);
+pub struct LiteralRefs(pub(crate) BTreeMap<(u64, u64), CutBy>);
+
+impl LiteralRefs {
+    /// The length of the literal at `start`, where the image states exactly one.
+    /// Two references that start here with different lengths (`s` and `&s[..10]`)
+    /// say two things of where it ends, and neither is taken.
+    ///
+    /// An odd immediate is in here only as [`LiteralEvidence::into_refs`] settled
+    /// it: rustc hands a formatting call a fixed message as `(ptr, 2n+1)`, and
+    /// read as a length that ran on into the next literal; measured on three
+    /// programs rustc 1.100 built, every message passed to a callee that was only
+    /// ever given odd constants (301, 421 and 461 calls).
+    pub fn length_at(&self, start: u64) -> Option<u64> {
+        let mut lengths = self.0.range((start, 0)..=(start, u64::MAX)).map(|(&(_, len), _)| len);
+        let len = lengths.next()?;
+        lengths.next().is_none().then_some(len)
+    }
+}
 
 /// The pieces of the run `run`, cut where references say ([the rule](self));
 /// the run as it is when none does. A piece carries `cut_by` when a reference

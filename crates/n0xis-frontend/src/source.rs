@@ -220,8 +220,9 @@ impl Src {
     /// two are to be one by that handler calling this.
     ///
     /// Kept per image for the process: on an image with no `ReadyToRunHeader` the
-    /// answer is a scan of every data section, and every `decomp`, `ir` and `cfg`
-    /// call asks. Measured on an 85 MB PE in `serve`, a decompile answered from
+    /// answer is a scan of every data section, on an image rustc built the
+    /// references to its text ([`crate::strings_caps::image_literal_refs`]), and
+    /// every `decomp`, `ir` and `cfg` call asks. Measured on an 85 MB PE in `serve`, a decompile answered from
     /// the cache took 15 ms before and 23 ms with the scan on every call.
     pub fn string_ends(&self) -> n0xis_core::StringEnds {
         type Memo = Option<(n0xis_sources::SourceId, n0xis_core::StringEnds)>;
@@ -242,7 +243,8 @@ impl Src {
                 image: img.image().sections().iter().filter(|s| s.in_image).map(|s| (s.va, s.size)).collect(),
             })
         } else if n0xis_sources::rustc_evidence(img.image()).is_some() {
-            n0xis_core::StringEnds::Length
+            // Read here, and so once per image: a sweep of every code range.
+            n0xis_core::StringEnds::Length(std::sync::Arc::new(crate::strings_caps::image_literal_refs(self)))
         } else {
             n0xis_core::StringEnds::Nul
         };

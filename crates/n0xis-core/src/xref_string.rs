@@ -92,7 +92,7 @@ impl RuntimeStrings {
 
 /// How an image ends its strings: the one fact a reader of text at an address
 /// asks before it takes the bytes there, up to the NUL after them, for a whole
-/// string. The decompiler asks it ([`Self::reads_text_to_a_nul`]), and `xref
+/// string. The decompiler asks it ([`Self::reads_text_to_a_nul`], [`Self::lengths`]), and `xref
 /// string` states the same in its input ([`Self::strings_are_terminated`],
 /// [`Self::runtime_strings`]).
 ///
@@ -107,8 +107,12 @@ pub enum StringEnds {
     /// an image file with nothing that says otherwise.
     Nul,
     /// Strings are cut by a length the code holds, and the bytes do not say where
-    /// one ends: an image rustc built ([`n0xis_sources::rustc_evidence`]).
-    Length,
+    /// one ends: an image rustc built ([`n0xis_sources::rustc_evidence`]). With the
+    /// references the image states, each with its length ([`crate::LiteralRefs`]):
+    /// the one fact `strings` cuts its runs by and the decompiler reads a literal
+    /// by, so the two cannot disagree on where one ends. Empty where the image
+    /// gave none (its relocations were not read, or nothing refers to its text).
+    Length(std::sync::Arc<crate::LiteralRefs>),
     /// The runtime keeps its literals as string objects ([`StringObjects`]), whose
     /// text is counted and ends at a NUL unit; other text here is not taken to
     /// end where the next NUL is.
@@ -123,7 +127,15 @@ impl StringEnds {
     pub fn objects(&self) -> Option<&StringObjects> {
         match self {
             Self::Objects(o) => Some(o),
-            Self::Nul | Self::Length | Self::NotRead => None,
+            Self::Nul | Self::Length(_) | Self::NotRead => None,
+        }
+    }
+
+    /// The references with their lengths, where a length ends the image's strings.
+    pub fn lengths(&self) -> Option<&crate::LiteralRefs> {
+        match self {
+            Self::Length(refs) => Some(refs),
+            Self::Nul | Self::Objects(_) | Self::NotRead => None,
         }
     }
 
@@ -132,7 +144,7 @@ impl StringEnds {
     pub fn reads_text_to_a_nul(&self) -> bool {
         match self {
             Self::Nul | Self::NotRead => true,
-            Self::Length | Self::Objects(_) => false,
+            Self::Length(_) | Self::Objects(_) => false,
         }
     }
 
@@ -140,14 +152,14 @@ impl StringEnds {
     /// today: false only where rustc cut the strings. On a NativeAOT image its
     /// search still walks back to a NUL to find where a text starts.
     pub fn strings_are_terminated(&self) -> bool {
-        !matches!(self, Self::Length)
+        !matches!(self, Self::Length(_))
     }
 
     /// What `xref string` takes as [`StringXrefInput::string_objects`].
     pub fn runtime_strings(&self) -> RuntimeStrings {
         match self {
             Self::Objects(o) => RuntimeStrings::Objects(o.clone()),
-            Self::Nul | Self::Length => RuntimeStrings::NoneInThisImage,
+            Self::Nul | Self::Length(_) => RuntimeStrings::NoneInThisImage,
             Self::NotRead => RuntimeStrings::NotRead,
         }
     }
