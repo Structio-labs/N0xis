@@ -119,7 +119,7 @@ pub fn propagate_noreturn(ctx: &Ctx, functions: &[Va], max_bytes: usize) -> NoRe
             type_flow: ctx.type_flow,
             layout: ctx.layout,
             table_bases: ctx.table_bases,
-            string_objects: ctx.string_objects,
+            string_ends: ctx.string_ends,
         };
 
         let mut newly: Vec<Va> = Vec::new();

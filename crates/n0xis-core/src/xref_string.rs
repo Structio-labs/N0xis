@@ -90,6 +90,69 @@ impl RuntimeStrings {
     }
 }
 
+/// How an image ends its strings: the one fact a reader of text at an address
+/// asks before it takes the bytes there, up to the NUL after them, for a whole
+/// string. The decompiler asks it ([`Self::reads_text_to_a_nul`]), and `xref
+/// string` states the same in its input ([`Self::strings_are_terminated`],
+/// [`Self::runtime_strings`]).
+///
+/// Measured where a NUL does not end one: on an image rustc built, every literal
+/// runs on into the next; on a NativeAOT image, the UTF-16 text that is not a
+/// string object's is span data, and a 16-byte copy of it printed as
+/// `L"StructStorage…array has , trunca"` where the code read eight characters, in
+/// nine overlapping pieces of one function.
+#[derive(Clone, Debug)]
+pub enum StringEnds {
+    /// Each string ends at a NUL (a NUL byte, or a NUL code unit for wide text):
+    /// an image file with nothing that says otherwise.
+    Nul,
+    /// Strings are cut by a length the code holds, and the bytes do not say where
+    /// one ends: an image rustc built ([`n0xis_sources::rustc_evidence`]).
+    Length,
+    /// The runtime keeps its literals as string objects ([`StringObjects`]), whose
+    /// text is counted and ends at a NUL unit; other text here is not taken to
+    /// end where the next NUL is.
+    Objects(StringObjects),
+    /// A process, a snapshot or a remote agent: not read for how its image was
+    /// built. Text at an address is read to the NUL after it, as it always was.
+    NotRead,
+}
+
+impl StringEnds {
+    /// The runtime's string objects, where it keeps them.
+    pub fn objects(&self) -> Option<&StringObjects> {
+        match self {
+            Self::Objects(o) => Some(o),
+            Self::Nul | Self::Length | Self::NotRead => None,
+        }
+    }
+
+    /// Whether text at an address is taken to end at the NUL after it, so that
+    /// the bytes up to it are read as one literal.
+    pub fn reads_text_to_a_nul(&self) -> bool {
+        match self {
+            Self::Nul | Self::NotRead => true,
+            Self::Length | Self::Objects(_) => false,
+        }
+    }
+
+    /// [`StringXrefInput::strings_are_terminated`] as `xref string` sets it
+    /// today: false only where rustc cut the strings. On a NativeAOT image its
+    /// search still walks back to a NUL to find where a text starts.
+    pub fn strings_are_terminated(&self) -> bool {
+        !matches!(self, Self::Length)
+    }
+
+    /// [`StringXrefInput::string_objects`] as `xref string` sets it today.
+    pub fn runtime_strings(&self) -> RuntimeStrings {
+        match self {
+            Self::Objects(o) => RuntimeStrings::Objects(o.clone()),
+            Self::Nul | Self::Length => RuntimeStrings::NoneInThisImage,
+            Self::NotRead => RuntimeStrings::NotRead,
+        }
+    }
+}
+
 impl StringXrefInput {
     /// Code ranges alone, with no words of data and no value in an instruction
     /// taken for an address.

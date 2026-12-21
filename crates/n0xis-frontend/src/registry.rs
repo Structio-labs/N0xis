@@ -1029,9 +1029,10 @@ fn with_cfg_ctx(
 
     let eh_all = eh_map(&resolved.src);
     let eh_regions = eh_regions_at(&eh_all, start);
-    // A NativeAOT image's literals are the runtime's string objects, and its code
-    // takes the object's address: the decompiler prints the object's text there.
-    let runtime_strings = resolved.src.runtime_strings();
+    // How the image ends its strings: a NativeAOT image's literals are the
+    // runtime's string objects, whose text the decompiler prints at the object's
+    // address, and where a length cuts them no text is read to a NUL.
+    let string_ends = resolved.src.string_ends();
 
     // FLIRT-class signature naming (Phase 10 priority 8): if a `flirt` database
     // is supplied, statically-linked CRT/STL functions that carry no symbol get
@@ -1078,9 +1079,7 @@ fn with_cfg_ctx(
             if let (Some(vtables), Some(subclassed), Some(slots)) = (&vtables, &subclassed, slots) {
                 ctx = ctx.with_vtables(vtables, slots).with_subclassed(subclassed);
             }
-            if let Some(objects) = runtime_strings.objects() {
-                ctx = ctx.with_string_objects(objects);
-            }
+            ctx = ctx.with_string_ends(&string_ends);
             work(&ctx, input, &label, &scope)
         }
         Src::Live(l) => {

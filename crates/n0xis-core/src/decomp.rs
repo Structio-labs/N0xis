@@ -368,7 +368,7 @@ impl Pass for DecompPass {
         // bytes and validated to be a real string before it is trusted — sound
         // over pretty, the same rule the vtable naming follows. Scans both the raw
         // and optimized IR so a string used only in dead code still resolves.
-        let mut strings = recover_strings(&[&ssa.blocks, &opt.blocks], ctx.source, ctx.string_objects);
+        let mut strings = recover_strings(&[&ssa.blocks, &opt.blocks], ctx.source, ctx.string_ends);
         strings.extend(format_strings);
         if !strings.is_empty() {
             names = names.with_strings(strings);
@@ -981,7 +981,7 @@ const MIN_STRING_LEN: usize = 4;
 fn recover_strings(
     block_sets: &[&[SsaBlock]],
     source: &dyn n0xis_sources::MemorySource,
-    string_objects: Option<&crate::StringObjects>,
+    ends: &crate::StringEnds,
 ) -> std::collections::HashMap<u64, String> {
     let mut addrs: std::collections::HashSet<u64> = std::collections::HashSet::new();
     for blocks in block_sets {
@@ -993,7 +993,7 @@ fn recover_strings(
     }
     let mut out = std::collections::HashMap::new();
     for va in addrs {
-        if let Some(lit) = read_literal(source, va, string_objects) {
+        if let Some(lit) = read_literal(source, va, ends) {
             out.insert(va, lit);
         }
     }
@@ -1031,25 +1031,33 @@ fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::Symbo
 /// one of these, tried in this order:
 ///
 /// 1. **A runtime string object**, on an image whose runtime keeps its literals
-///    so (`string_objects`, [`crate::StringObjects`]): its text, with the
-///    object's address in a comment, since the value is the object and not a
-///    pointer to the characters. Code takes the object's address, 12 bytes
-///    before the text, so neither reader below sees one: that address printed
-///    as `(void*)0x…` where the object holds a whole literal.
-///    Tried first as its layout is the strictest of the three.
+///    so ([`crate::StringEnds::objects`]): its text, with the object's address
+///    in a comment, since the value is the object and not a pointer to the
+///    characters. Code takes the object's address, 12 bytes before the text, so
+///    neither reader below sees one: that address printed as `(void*)0x…` where
+///    the object holds a whole literal. Tried first as its layout is the
+///    strictest of the three.
 /// 2. **A C string** ([`read_c_string`]).
 /// 3. **A wide literal** ([`read_wide_string`]), as `L"…"`.
 ///
+/// The second and third are read to the NUL after the text, so only on an image
+/// whose strings end there ([`crate::StringEnds::reads_text_to_a_nul`]): where a
+/// length the code holds cuts them, the text runs on into whatever follows, and
+/// the literal printed would be longer than the one the code uses.
+///
 /// The three are held to one strictness ([`literal_text`]): text that is
 /// printable, terminated within a window, and not too short to be a coincidence.
-/// An address no kind holds whole gets no entry.
-fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, string_objects: Option<&crate::StringObjects>) -> Option<String> {
-    let object = string_objects.and_then(|objects| {
+/// An address no kind holds gets no entry.
+fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<String> {
+    let object = ends.objects().and_then(|objects| {
         let text = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
         let text = literal_text(utf16le_units(&text))?;
         Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
     });
-    object.or_else(|| read_c_string(source, va)).or_else(|| read_wide_string(source, va))
+    if object.is_some() || !ends.reads_text_to_a_nul() {
+        return object;
+    }
+    read_c_string(source, va).or_else(|| read_wide_string(source, va))
 }
 
 /// Read the bytes at `va` and, if they are a printable NUL-terminated string of
@@ -2087,12 +2095,12 @@ mod tests {
         // (a) The integer 0x3000 returned as a value — NOT an address. It must not
         // be mistaken for the string at 0x3000.
         let int_blocks = block(n0xis_arch::MicroExpr::constant(0x3000, 64));
-        let int_strings = recover_strings(&[&int_blocks], &snap, None);
+        let int_strings = recover_strings(&[&int_blocks], &snap, &crate::StringEnds::Nul);
         assert_eq!(int_strings.get(&0x3000), None, "an integer return value must not resolve to a string");
 
         // (b) A genuine pointer to the string (`AddrOf(Const)`) still resolves.
         let ptr_blocks = block(n0xis_arch::MicroExpr::AddrOf(Box::new(n0xis_arch::MicroExpr::constant(0x3000, 64))));
-        let ptr_strings = recover_strings(&[&ptr_blocks], &snap, None);
+        let ptr_strings = recover_strings(&[&ptr_blocks], &snap, &crate::StringEnds::Nul);
         assert_eq!(ptr_strings.get(&0x3000).map(String::as_str), Some("\"hello, world\""), "a real string reference must still resolve");
     }
 
@@ -2119,8 +2127,8 @@ mod tests {
 
     /// Planted bytes for the two literals only a C string was read as before:
     /// a runtime string object at 0x2008 (type pointer, count, text, NUL unit)
-    /// and a wide literal at 0x2100, with near misses of each beside them, and
-    /// `code` at 0x1000.
+    /// and a wide literal at 0x2100, with near misses of each beside them, a C
+    /// string at 0x2200, and `code` at 0x1000.
     fn planted_literals(code: Vec<u8>) -> (Snapshot, crate::StringObjects) {
         fn wide(text: &str) -> Vec<u8> {
             text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
@@ -2141,23 +2149,21 @@ mod tests {
         put(0x140, wide("Bad\u{1}Unit")); // a control unit inside
         put(0x180, wide("abc")); // shorter than MIN_STRING_LEN
         put(0x1c1, wide("PlantedWide")); // at an odd address
+        put(0x200, b"PlantedNarrow\0".to_vec());
         let snap = Snapshot::builder().region(Va(0x1000), code).region(Va(0x2000), data).build();
         (snap, crate::StringObjects { image: vec![(Va(0x1000), 0x1400)] })
     }
 
     /// The `return` line of `lea rax, [rip+target]; ret` decompiled on the planted
-    /// bytes, with or without the runtime's string objects attached.
-    fn returned_address(target: u64, objects: Option<&crate::StringObjects>) -> String {
+    /// bytes, on an image that ends its strings as `ends` says.
+    fn returned_address(target: u64, ends: &crate::StringEnds) -> String {
         let disp = i32::try_from(target as i64 - 0x1007).unwrap();
         let mut code = vec![0x48, 0x8d, 0x05];
         code.extend(disp.to_le_bytes());
         code.push(0xc3);
         let (snap, _) = planted_literals(code);
         let arch = X64::new();
-        let mut ctx = Ctx::new(&snap, &arch);
-        if let Some(objects) = objects {
-            ctx = ctx.with_string_objects(objects);
-        }
+        let ctx = Ctx::new(&snap, &arch).with_string_ends(ends);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
         let f = DecompPass
             .run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() })
@@ -2172,31 +2178,57 @@ mod tests {
     #[test]
     fn a_string_object_and_a_wide_literal_print_as_their_text() {
         let (_, objects) = planted_literals(vec![0xc3]);
-        let object = returned_address(0x2008, Some(&objects));
+        let object = returned_address(0x2008, &crate::StringEnds::Objects(objects));
         assert!(object.contains("\"PLANTED_TEXT\" /* string object 0x2008 */"), "{object}");
-        let wide = returned_address(0x2100, None);
+        let wide = returned_address(0x2100, &crate::StringEnds::Nul);
         assert!(wide.contains("L\"PlantedWide\""), "{wide}");
         // An image whose runtime keeps no string objects reads none.
-        let not_attached = returned_address(0x2008, None);
-        assert!(not_attached.contains("0x2008") && !not_attached.contains("PLANTED_TEXT"), "{not_attached}");
+        let no_objects = returned_address(0x2008, &crate::StringEnds::Nul);
+        assert!(no_objects.contains("0x2008") && !no_objects.contains("PLANTED_TEXT"), "{no_objects}");
     }
 
     /// Nothing changes where the bytes are not a whole literal of either kind.
     #[test]
     fn a_near_miss_of_either_literal_stays_a_number() {
         let (snap, objects) = planted_literals(vec![0xc3]);
+        let runtime = crate::StringEnds::Objects(objects);
         for (va, why) in [
             (0x2040, "an object whose count is not its text's length"),
             (0x2080, "an object whose type pointer is not into the image"),
             (0x20c0, "an object whose text has a control unit inside"),
+        ] {
+            assert_eq!(read_literal(&snap, va, &runtime), None, "{why}");
+        }
+        for (va, why) in [
             (0x2140, "a wide string with a control unit inside"),
             (0x2180, "a wide string shorter than MIN_STRING_LEN"),
             (0x21c1, "a wide string at an odd address"),
         ] {
-            assert_eq!(read_literal(&snap, va, Some(&objects)), None, "{why}");
+            assert_eq!(read_literal(&snap, va, &crate::StringEnds::Nul), None, "{why}");
         }
-        assert_eq!(read_literal(&snap, 0x2008, Some(&objects)).as_deref(), Some("\"PLANTED_TEXT\" /* string object 0x2008 */"));
-        assert_eq!(read_literal(&snap, 0x2100, Some(&objects)).as_deref(), Some("L\"PlantedWide\""));
+        assert_eq!(read_literal(&snap, 0x2008, &runtime).as_deref(), Some("\"PLANTED_TEXT\" /* string object 0x2008 */"));
+        assert_eq!(read_literal(&snap, 0x2100, &crate::StringEnds::Nul).as_deref(), Some("L\"PlantedWide\""));
+    }
+
+    /// Where a length the code holds cuts the image's strings, text is not read
+    /// to the NUL after it: on a NativeAOT image a copy of span data printed as
+    /// a wide literal running past what the code read, and on an image rustc
+    /// built a literal runs on into the next. The runtime's string objects, whose
+    /// text is counted, still print.
+    #[test]
+    fn text_a_length_cuts_is_not_read_to_a_nul() {
+        let (snap, objects) = planted_literals(vec![0xc3]);
+        let runtime = crate::StringEnds::Objects(objects);
+        for (ends, name) in [(&crate::StringEnds::Length, "cut by a length"), (&runtime, "a runtime's string objects")] {
+            assert_eq!(read_literal(&snap, 0x2200, ends), None, "a C string on an image whose strings are {name}");
+            assert_eq!(read_literal(&snap, 0x2100, ends), None, "a wide string on an image whose strings are {name}");
+        }
+        let narrow = returned_address(0x2200, &crate::StringEnds::Length);
+        assert!(narrow.contains("0x2200") && !narrow.contains("PlantedNarrow"), "{narrow}");
+        assert_eq!(read_literal(&snap, 0x2008, &runtime).as_deref(), Some("\"PLANTED_TEXT\" /* string object 0x2008 */"));
+        for ends in [&crate::StringEnds::Nul, &crate::StringEnds::NotRead] {
+            assert_eq!(read_literal(&snap, 0x2200, ends).as_deref(), Some("\"PlantedNarrow\""));
+        }
     }
 
     /// The Phase 3 exit-test property (ROADMAP Phase 3 / CONCEPT §6.3):

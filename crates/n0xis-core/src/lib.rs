@@ -159,7 +159,7 @@ pub use xref::{CodeReferences, StatedValues, build_xref_index_with, indexed_kind
     ElementRef, HeldIn, InFunction, IndexedDispatch, LandsOn, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
 pub use strings::{find_strings, utf16_strings, utf8_strings, FoundString, StringEncoding};
 pub use literals::{cut_run, CutBy, CutKind, LiteralCuts, LiteralEvidence, LiteralRefs, NotCut, CODE_PAIR_MAX_LEN, CODE_PAIR_WINDOW};
-pub use xref_string::{RuntimeStrings, StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
+pub use xref_string::{RuntimeStrings, StringEnds, StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
 
 use n0xis_arch::Arch;
 use n0xis_sources::{MemorySource, ModuleProvider, SymbolProvider};
@@ -265,11 +265,12 @@ pub struct Ctx<'a> {
     /// A table ends where the next begins, and a graph that knew only its own code's
     /// read into the next function's. `None` = the function's own code's.
     pub table_bases: Option<&'a dyn crate::TableBasesSource>,
-    /// The runtime's string objects, on an image whose runtime keeps its literals
-    /// so ([`StringObjects`]): a constant that is the address of one prints as its
-    /// text. The frontend decides it from the image, as it does for `xref string`.
-    /// `None` = no constant is read as one, exactly as before.
-    pub string_objects: Option<&'a StringObjects>,
+    /// How the image ends its strings ([`StringEnds`]): whether a constant that is
+    /// the address of text is read as a literal to the NUL after it, and the
+    /// runtime's string objects, each of which prints as its text. The frontend
+    /// decides it from the image. [`StringEnds::NotRead`] unless attached: text is
+    /// read to a NUL, exactly as before.
+    pub string_ends: &'a StringEnds,
 }
 
 /// The function extents an image states, and whether they are all of its
@@ -341,6 +342,9 @@ pub trait ClassLayoutLookup {
     }
 }
 
+/// What a [`Ctx`] knows of how its image ends its strings until it is told.
+static NOT_READ: StringEnds = StringEnds::NotRead;
+
 impl<'a> Ctx<'a> {
     pub fn new(source: &'a dyn MemorySource, arch: &'a dyn Arch) -> Self {
         Ctx {
@@ -357,7 +361,7 @@ impl<'a> Ctx<'a> {
             type_flow: None,
             layout: None,
             table_bases: None,
-            string_objects: None,
+            string_ends: &NOT_READ,
         }
     }
     pub fn with_symbols(mut self, symbols: &'a dyn SymbolProvider) -> Self {
@@ -378,9 +382,9 @@ impl<'a> Ctx<'a> {
         self.noreturn_on_demand = true;
         self
     }
-    /// Attach the runtime's string objects (see the field docs).
-    pub fn with_string_objects(mut self, string_objects: &'a StringObjects) -> Self {
-        self.string_objects = Some(string_objects);
+    /// Attach how the image ends its strings (see the field docs).
+    pub fn with_string_ends(mut self, string_ends: &'a StringEnds) -> Self {
+        self.string_ends = string_ends;
         self
     }
     /// Attach the recovered vtable-address → class-name map and how the
