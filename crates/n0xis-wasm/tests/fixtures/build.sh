@@ -50,9 +50,10 @@
 # feature's test runs this script again and fails if anything recorded here no
 # longer matches what the tools say. A missing tool is a failure, never a skip.
 #
-# Measured with clang 23.1.1, wasm-tools 1.262.0, wabt 1.0.42 and node 26.10.0
-# (V8 14.6.202.34). No module needs a V8 flag: V8 14.6 compiles all of them
-# with its defaults.
+# Measured with clang and wasm-ld 23.1.7, wasm-tools 1.262.0, wabt 1.0.42 and
+# node 26.15.0 (V8 14.6.202.34-node.58). No module needs a V8 flag: V8 14.6
+# compiles all of them with its defaults. A new clang changes the modules it
+# builds even when their code is the same; README.md says why.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 

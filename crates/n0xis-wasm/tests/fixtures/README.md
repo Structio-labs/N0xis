@@ -37,8 +37,12 @@ listed in `build.sh` as one it refuses (`gc.wasm` for wabt, none for V8). Of the
 type index, so it cannot read `gc.wasm` at all; for that module its refusal is
 recorded instead, and every other module keeps to what wabt reads.
 
-What the tools say, recorded for each `<name>.wasm`, with clang 23.1.1,
-wasm-tools 1.262.0, wabt 1.0.42 and node 26.10.0 (V8 14.6.202.34):
+What the tools say, recorded for each `<name>.wasm`, with clang and wasm-ld
+23.1.7, wasm-tools 1.262.0, wabt 1.0.42 and node 26.15.0 (V8
+14.6.202.34-node.58). The modules clang builds carry clang's version in their
+`producers` section, so a new clang changes them even when their code is the
+same; from 23.1.1 to 23.1.7 that version string was the only difference, one
+byte in each of the five, and every tool's recording stayed the same.
 
 - `<name>.headers.txt`: `wasm-objdump -h` (wabt);
 - `<name>.details.txt`: `wasm-objdump -x`;
