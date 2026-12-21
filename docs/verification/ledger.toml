@@ -288,7 +288,7 @@ measured = "2026-12-09, 0e7b66c against 96303ea: oracle arms right 31 -> 54, wro
 [[claim]]
 id = "aot.declared-prototype"
 layer = "the decompiled body"
-says = "A body named from NativeAOT metadata at its exact start prints the metadata's return type (void, bool, fixed-width integers, float/double, a pointer for a reference type; a value type keeps the inferred width and names the declared type in a comment) and `this` for an instance method; a call to it takes the declared type, a small one held whole as the callee extends it."
+says = "A body named from NativeAOT metadata at its exact start prints the metadata's return type (void, bool, fixed-width integers, float/double, a pointer for a reference type; a value type keeps the inferred width and names the declared type in a comment) and `this` for an instance method, whether or not its body reads it; a call to it takes the declared type, a small one held whole as the callee extends it."
 oracle = "the bytes: callers of Void methods do not read the return register after the call; Boolean methods' return paths write only 0 or 1; signed small returns are sign-extended and unsigned ones zero-extended before ret (objdump); parameter type names agree with an independent metadata reader"
 status = "measured-private"
 measured = "2026-12-09, 494b946 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): 300 register-jump methods, right 50 -> 300, wrong 85 -> 0, against the metadata; a random 300 right 42 -> 106, wrong 55 -> 1 (an IntPtr the check did not know), the rest Void printed void; callers of 40 Void methods: 36 of 37 call sites never read rax (the 37th writes it first); 30 Boolean methods, 22 return paths, all 0/1; parameter types 91 of 100 agree with the independent reader, 7 differ only in spelling (!0 for T); decomp-behaviour unchanged. Held by unit tests on planted metadata and crates/n0xis-core/tests/aot_live.rs (oracle feature, N0XIS_AOT_TEST_DLL)."
@@ -310,3 +310,12 @@ oracle = "objdump of the fixture oracle/switch_call_merge.S (label-table cases t
 status = "verified"
 test = ["no_line_copies_or_reads_a_name_no_line_assigns"]
 measured = "2026-12-09/10, d21c694 against c6b8323 on a 73 MB .NET 10 NativeAOT image (private): 31 functions with label tables (seed 1210) copies from a name nothing assigns 91 -> 0, other reads 8 -> 0; 55 further functions 368 -> 0 and 10 -> 0 (one each left: a prologue push printed as a store, D5); the six mouse-button calls of the 4.8 KB function still match objdump; decomp-behaviour unchanged (moved {})."
+
+[[claim]]
+id = "decomp.goto-switch-cases"
+layer = "the decompiled body"
+says = "In the `goto` style, a recovered switch's dispatch names each case's value with the block it goes to, from the same table the default style prints its cases from."
+oracle = "the table's bytes: case i goes to the label (or table) plus entry i"
+status = "verified"
+test = ["a_goto_switch_says_each_case_value_the_table_holds"]
+measured = "2026-12-21, 4245ab8 against c6b8323: 10 label-relative tables of a 73 MB .NET 10 NativeAOT image (private) read by objdump and the file's bytes: right 0 -> 10 (old: values not stated). The test fails on its own assertion when the value is left out."
