@@ -11,8 +11,11 @@
 //! ASCII, a UTF-8 character counts when it is one text carries (not a control
 //! character, not private use, not a noncharacter), which is how text in other
 //! scripts is found whole instead of as the ASCII fragments between its
-//! letters. UTF-16 is read in fewer characters ([`utf16_text`]): almost any two
-//! bytes of binary data are a character that prints.
+//! letters. UTF-16 is read in fewer characters ([`utf16_text`]), and a run of them
+//! is held to read as words ([`wide_pieces`]): almost any two bytes of binary
+//! data are a character that prints.
+
+use std::ops::Range;
 
 use n0xis_contracts::Va;
 use serde::Serialize;
@@ -63,14 +66,156 @@ fn carried_by_no_text(c: char) -> bool {
 }
 
 /// The characters a UTF-16 string is read in: ASCII, the Latin, Greek and
-/// Cyrillic letters, and common punctuation, currency, letterlike signs,
-/// arrows and dingbats. With every printable character allowed, two bytes of
-/// binary data almost always read as one: on one library 10 614 of 10 625
-/// UTF-16 "strings" were runs of CJK and Hangul from hash tables and
-/// relocations, where binutils, which reads only ASCII, found 11. So UTF-16
-/// text in CJK and other scripts is not found.
+/// Cyrillic letters some language is written in today ([`letter_of_no_language`]),
+/// and common punctuation, currency, letterlike signs, arrows and dingbats. With
+/// every printable character allowed, two bytes of binary data almost always
+/// read as one: on one library 10 614 of 10 625 UTF-16 "strings" were runs of CJK
+/// and Hangul from hash tables and relocations, where binutils, which reads only
+/// ASCII, found 11. So UTF-16 text in CJK and other scripts is not found.
 fn utf16_text(c: char) -> bool {
-    printable(c) && matches!(c as u32, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x24f | 0x370..=0x52f | 0x2010..=0x205e | 0x20a0..=0x20bf | 0x2100..=0x21ff | 0x2700..=0x27bf)
+    printable(c)
+        && matches!(c as u32, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x24f | 0x37e | 0x384..=0x52f | 0x2010..=0x205e | 0x20a0..=0x20bf | 0x2100..=0x21ff | 0x2700..=0x27bf)
+        && !letter_of_no_language(c)
+}
+
+/// A Latin, Greek or Cyrillic code point (up to U+052F) that no language is
+/// written with today: phonetic, historic and Coptic letters, titlecase
+/// digraphs, combining signs, unassigned code points. A table of small 16-bit
+/// numbers is full of them (`ȂȂȂЅԄЄЄ`), text is not. The letters left in are
+/// those of Unicode CLDR's exemplar sets, main and auxiliary, of every locale
+/// ICU 78 carries, in either case.
+fn letter_of_no_language(c: char) -> bool {
+    match c as u32 {
+        0x149 => true,
+        c @ 0x180..=0x24f => !matches!(
+            c,
+            0x181 | 0x186 | 0x189 | 0x18a | 0x18e..=0x192 | 0x194 | 0x196..=0x199 | 0x19d | 0x1a0 | 0x1a1 | 0x1af..=0x1b4 | 0x1b7 | 0x1c0..=0x1c3 | 0x1cd..=0x1d4 | 0x1dd
+                | 0x1e4..=0x1e9 | 0x1ee | 0x1ef | 0x1f4 | 0x1f5 | 0x1f8 | 0x1f9 | 0x1fe | 0x1ff | 0x218..=0x21b | 0x21e | 0x21f | 0x244
+        ),
+        0x38b | 0x38d | 0x3a2 | 0x3cf | 0x3d2..=0x3d4 | 0x3d7..=0x3ef | 0x3f2 | 0x3f3 | 0x3f6..=0x3ff => true,
+        c @ 0x460..=0x52f => !matches!(
+            c,
+            0x462 | 0x463 | 0x46a | 0x46b | 0x490..=0x49d | 0x4a0..=0x4a5 | 0x4aa | 0x4ab | 0x4ae..=0x4b3 | 0x4b6..=0x4bb | 0x4c9 | 0x4ca | 0x4d0 | 0x4d1 | 0x4d4..=0x4d9
+                | 0x4e2 | 0x4e3 | 0x4e8 | 0x4e9 | 0x4ee | 0x4ef | 0x4f2 | 0x4f3
+        ),
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Latin,
+    Greek,
+    Cyrillic,
+}
+
+/// The script of a letter among the characters [`utf16_text`] lets through;
+/// `None` for one that is not a letter (`µ`, `ª` and `º` are signs here).
+fn script(c: char) -> Option<Script> {
+    match c as u32 {
+        0x41..=0x5a | 0x61..=0x7a | 0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0x24f => Some(Script::Latin),
+        0x386 | 0x388..=0x3ff => Some(Script::Greek),
+        0x400..=0x52f => Some(Script::Cyrillic),
+        _ => None,
+    }
+}
+
+/// Where the text is in a run of UTF-16 characters: index ranges, in order.
+/// Pure ASCII is the run itself, as binutils reads it. Past ASCII a character is
+/// also what two small numbers of a table make (`ÿÿÿÿ`, `āāāā`, `ЀĀЄĀ`: 459 of the
+/// 847 "strings" of one interpreter), so there a run is held to what words are:
+///
+/// - a word is in one script, so a letter past ASCII next to one of another
+///   script past ASCII ends the run between them. Not next to an ASCII letter:
+///   `%sПривіт` and `10 kΩ` are one string each;
+/// - a word holds no letter past ASCII three times in a row, and a Latin word is
+///   mostly ASCII (`çıxışı`, five letters of six past it, is as far as words go).
+///   In one that breaks either, the letters past ASCII are no text;
+/// - what is left must read as text ([`reads_as_text`]), or only its ASCII
+///   stretches are strings.
+///
+/// Every cut is beside a character past ASCII, so no ASCII string is lost or
+/// shortened by any of this. What it does lose is a string of signs or of single
+/// letters (`A4×4`, `— • —`), and it still keeps a table that spells an alphabet.
+fn wide_pieces(run: &[char], min: usize) -> Vec<Range<usize>> {
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    let mut end_piece = |from: &mut usize, end: usize, next: usize| {
+        if *from < end {
+            pieces.push(*from..end);
+        }
+        *from = next;
+    };
+    let mut i = 0;
+    while i < run.len() {
+        let Some(first) = script(run[i]) else {
+            i += 1;
+            continue;
+        };
+        let (start, mut last, mut one_script, mut changed) = (i, first, true, false);
+        i += 1;
+        while let Some(next) = run.get(i).and_then(|&c| script(c)) {
+            if next != last {
+                if !run[i - 1].is_ascii() && !run[i].is_ascii() {
+                    changed = true;
+                    break;
+                }
+                one_script = false;
+            }
+            last = next;
+            i += 1;
+        }
+        let word = &run[start..i];
+        let past_ascii = word.iter().filter(|c| !c.is_ascii()).count();
+        let repeats = word.windows(3).any(|w| !w[0].is_ascii() && w[0] == w[1] && w[1] == w[2]);
+        let too_few_ascii = one_script && first == Script::Latin && word.len() >= 3 && past_ascii * 6 > word.len() * 5;
+        if repeats || too_few_ascii {
+            for (at, _) in word.iter().enumerate().filter(|(_, c)| !c.is_ascii()) {
+                end_piece(&mut from, start + at, start + at + 1);
+            }
+        }
+        if changed {
+            end_piece(&mut from, i, i);
+        }
+    }
+    end_piece(&mut from, run.len(), run.len());
+    pieces
+        .into_iter()
+        .flat_map(|p| if reads_as_text(&run[p.clone()], min) { vec![p] } else { ascii_stretches(run, p) })
+        .collect()
+}
+
+/// Whether a piece of a UTF-16 run is text: it is ASCII but for one character in
+/// five (`%1 — %2`), or holds a word of three letters, or one of two beside a
+/// space (`10 мм`). Asked for strings shorter than that, a word that long will do.
+/// A menu's `&` and an apostrophe are inside a word (`Án&o`, `Ім'я`).
+fn reads_as_text(piece: &[char], min: usize) -> bool {
+    if piece.iter().filter(|c| !c.is_ascii()).count() * 5 <= piece.len() {
+        return true;
+    }
+    let enough = if piece.contains(&' ') { 2 } else { 3 }.min(min.max(1));
+    let mut letters = 0;
+    piece.iter().any(|&c| {
+        match c {
+            '&' | '\'' | '’' => {}
+            c if script(c).is_some() => letters += 1,
+            _ => letters = 0,
+        }
+        letters >= enough
+    })
+}
+
+/// The stretches of ASCII characters in `run[within]`.
+fn ascii_stretches(run: &[char], within: Range<usize>) -> Vec<Range<usize>> {
+    let mut at = within.start;
+    run[within]
+        .split(|c| !c.is_ascii())
+        .map(|s| {
+            let stretch = at..at + s.len();
+            at = stretch.end + 1;
+            stretch
+        })
+        .collect()
 }
 
 /// One UTF-8 character at the start of `b` and its length, if `b` starts with
@@ -106,6 +251,22 @@ impl Run {
         }
         self.text.push(c);
         self.chars += 1;
+    }
+
+    /// End a UTF-16 run: each piece of it that is text ([`wide_pieces`]), when
+    /// long enough. Every character [`utf16_text`] lets through is one unit.
+    fn end_wide(&mut self, base: Va, min: usize, out: &mut Vec<FoundString>) {
+        // Most runs in binary data are a character or two, and most text is ASCII,
+        // which is one piece: neither needs looking into.
+        if self.chars < min.max(1) || self.text.is_ascii() {
+            return self.end(self.start + 2 * self.chars, base, min, StringEncoding::Utf16le, out);
+        }
+        let chars: Vec<char> = std::mem::take(&mut self.text).chars().collect();
+        self.chars = 0;
+        for piece in wide_pieces(&chars, min) {
+            let mut run = Run { start: self.start + 2 * piece.start, text: chars[piece.clone()].iter().collect(), chars: piece.len() };
+            run.end(self.start + 2 * piece.end, base, min, StringEncoding::Utf16le, out);
+        }
     }
 
     /// End the run at byte `end`; keep it when it is long enough.
@@ -169,7 +330,8 @@ fn ascii_pair(unit: u16) -> bool {
 /// start at `base`. Read at even addresses only: compilers align wide strings
 /// to two bytes, and read from an odd address an ASCII wide string turns into
 /// a run of CJK characters that is not there. Two bytes of ASCII text are
-/// never one character ([`ascii_pair`]).
+/// never one character ([`ascii_pair`]), and a run past ASCII is text only where it
+/// reads as words ([`wide_pieces`]).
 pub fn utf16_strings(bytes: &[u8], base: Va, min: usize) -> Vec<FoundString> {
     let mut out = Vec::new();
     let mut run = Run::new();
@@ -193,12 +355,12 @@ pub fn utf16_strings(bytes: &[u8], base: Va, min: usize) -> Vec<FoundString> {
                 i += n;
             }
             _ => {
-                run.end(i, base, min, StringEncoding::Utf16le, &mut out);
+                run.end_wide(base, min, &mut out);
                 i += 2;
             }
         }
     }
-    run.end(i.min(bytes.len()), base, min, StringEncoding::Utf16le, &mut out);
+    run.end_wide(base, min, &mut out);
     out
 }
 
@@ -306,6 +468,58 @@ mod tests {
         let bytes: Vec<u8> = "中文字符串测试\0Привіт\0Ελλάδα\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let found = utf16_strings(&bytes, Va(0), 4);
         assert_eq!(texts(&found), [(16, "Привіт", 6, 12), (30, "Ελλάδα", 6, 12)]);
+    }
+
+    fn wide(units: &str) -> Vec<u8> {
+        units.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_table_of_small_numbers_is_not_wide_text() {
+        // Each measured in an image of this system, between units that end a run.
+        for table in [
+            "ÿÿÿÿÿÿÿÿ",
+            "āāāāāāāāāāāāāāāā",
+            "ԒԐ³ъ",
+            "ЕЄЄЄ",
+            "ȂȂȂЅԄЄЄ",
+            "ϋĀωĐϋĀ",
+            "ŸŸŸŸŸŸŹŹŹŹŹŹŹŹũ",
+            "ǸȀǵĠǺĀ",
+            "ŪūŬŭŮů",
+            "ЀĀЄĀ",
+            "³³³³",
+            "❿➕➛➝➧➯➳➹",
+            "jj¸¸jj",
+        ] {
+            let found = utf16_strings(&wide(&format!("\0{table}\0")), Va(0), 4);
+            assert!(found.iter().all(|s| s.text.is_ascii()), "{table}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn wide_text_in_any_language_read_is_found_whole() {
+        for text in [
+            "Привіт, світе", "Ελληνικά", "Ñandú", "Ärger", "Łódź", "Çıkış", "&Çıkış", "Proqramın çıxışı", "Größe", "žádná", "Görünüş", "Țară", "đang", "Šķēršļi", "Қазақстан", "Ім'я", "Án&o", "10 мм",
+            "%sПривіт", "Пам'ять: %1!u!кБ", "100 kΩ", "© 2020", "%1 — %2", "Microsoft® Windows®", "ҰЛТТЫҚ", "Да, у", "Ўзбек",
+        ] {
+            let found = utf16_strings(&wide(&format!("\0{text}\0")), Va(0), 4);
+            let chars = text.chars().count();
+            assert_eq!(texts(&found), [(2, text, chars, 2 * chars)]);
+        }
+    }
+
+    #[test]
+    fn text_beside_a_table_is_found_without_it() {
+        // The table's last units run into the string: only they are dropped.
+        let found = utf16_strings(&wide("āāāāПривіт, світе\0ЄЄЄЄImageSize\0ȂȂȂȂÜbung\0"), Va(0x100), 4);
+        assert_eq!(texts(&found), [(0x108, "Привіт, світе", 13, 26), (0x12c, "ImageSize", 9, 18), (0x148, "Übung", 5, 10)]);
+    }
+
+    #[test]
+    fn a_shorter_wide_string_is_found_when_asked_for() {
+        assert!(utf16_strings(&wide("\0Да\0"), Va(0), 4).is_empty());
+        assert_eq!(texts(&utf16_strings(&wide("\0Да\0"), Va(0), 2)), [(2, "Да", 2, 4)]);
     }
 
     #[test]
