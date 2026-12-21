@@ -149,15 +149,15 @@ mod tests {
     #[test]
     fn add_list_remove_roundtrip() {
         in_temp_project(|| {
-            add_entry("cheats", sample_entry("hp")).unwrap();
-            add_entry("cheats", sample_entry("mana")).unwrap();
-            assert_eq!(list().unwrap(), vec!["cheats".to_string()]);
+            add_entry("watched", sample_entry("hp")).unwrap();
+            add_entry("watched", sample_entry("mana")).unwrap();
+            assert_eq!(list().unwrap(), vec!["watched".to_string()]);
 
-            let table = load("cheats").unwrap();
+            let table = load("watched").unwrap();
             assert_eq!(table.entries.len(), 2);
 
-            assert!(remove_entry("cheats", "HP").unwrap()); // case-insensitive
-            let table = load("cheats").unwrap();
+            assert!(remove_entry("watched", "HP").unwrap()); // case-insensitive
+            let table = load("watched").unwrap();
             assert_eq!(table.entries.len(), 1);
             assert_eq!(table.entries[0].name, "mana");
         });

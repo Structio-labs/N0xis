@@ -236,7 +236,7 @@ impl Encoded {
     /// `data`: [`PREVIEW_BYTES`] on, or before that the NUL unit that ends its text,
     /// at a whole number of units after the match. It ran on into whatever followed:
     /// a runtime string object's text, the NUL, the next object's header and text
-    /// (`EnableCheats............EnableCh`). A string object's text ends at that same
+    /// (`ReadSettings............ReadSett`). A string object's text ends at that same
     /// NUL, as the length it states is taken only where it reaches exactly there
     /// ([`StringObjects::around`]). Where strings here are cut by a length and not a
     /// NUL, the bytes do not say where one ends, and the preview is as it was.
@@ -662,7 +662,7 @@ mod tests {
 
     /// A preview stops where its string does. It ran on for 64 bytes, past the NUL
     /// into what followed: on a NativeAOT image a literal's preview read
-    /// `EnableCheats............EnableCh`, the next string object's header and text.
+    /// `ReadSettings............ReadSett`, the next string object's header and text.
     /// Planted here: two C strings, then two runtime string objects back to back,
     /// each object's text followed by its NUL unit and then the next object.
     #[test]
