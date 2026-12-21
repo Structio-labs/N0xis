@@ -328,3 +328,12 @@ oracle = "the image's own function table (.pdata, chained entries followed to th
 status = "verified"
 test = ["each_caller_of_a_function_is_named_with_its_start", "what_an_instruction_references_names_the_function_it_is_in", "an_elf_function_is_named_by_its_symbol", "a_word_of_data_is_in_no_function_and_says_why", "a_string_reference_names_its_function_or_says_why_not"]
 measured = "2026-12-21, e5da405 against c6b8323: a 73 MB .NET 10 NativeAOT image (private), 42 rows of four targets checked by a separate .pdata reader and name list: extent 41 right, 1 right as none, name 41 right, 0 wrong (the check shows 25 of 25 wrong when its truth is shifted by one function); 432 rows of 159 random functions 0 wrong; a gcc -O2 -g build, 9 590 rows against nm -S, 0 wrong. References inside unboxing stubs the function list does not hold answer none."
+
+[[claim]]
+id = "decomp.literals"
+layer = "the decompiled body"
+says = "A constant that is the address of a whole string literal prints as its text: a NUL-terminated ASCII string, a wide string (`L\"...\"`), or a runtime string object (with its address in a comment). Where the image's strings do not end at a NUL (rustc, a runtime with string objects), a raw literal is not read to one, and the address prints."
+oracle = "the image's bytes read by a separate reader (string objects: type pointer, length, text, NUL unit; wide strings: UTF-16 up to a NUL unit), objdump for the address each constant is"
+status = "verified"
+test = ["a_string_object_and_a_wide_literal_print_as_their_text", "a_near_miss_of_either_literal_stays_a_number", "text_a_length_cuts_is_not_read_to_a_nul", "a_brace_in_a_literal_does_not_nest"]
+measured = "2026-12-21, 5d16b1b against c6b8323: nine functions of a 73 MB .NET 10 NativeAOT image (private), 84 string objects their code takes the address of, 0 -> 80 printed (3 over the 199-character bound, 1 in a store the output drops), 60 more picked at random 0 -> 60; a Windows runtime DLL, 40 wide literals in 25 functions, 0 -> 40; a rustc-built program, 82 literals the old build printed in 100 functions: 49 longer than the code's length, 15 right, 18 length not found, all printed as addresses by the new build (15 right ones lost)."
