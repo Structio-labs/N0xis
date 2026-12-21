@@ -387,6 +387,14 @@ mod tests {
             .region(Va(BASE + 0x1400), stub(0x1380 - 0x1409))
             .region(Va(BASE + 0x1500), passes_on(0x1000 - 0x1509))
             .region(Va(BASE + 0x1600), passes_on(0x1200 - 0x1609))
+            // `sub rsp, 0x28; test ecx, ecx; je L; call 0x1200; add rsp, 0x28; ret;
+            // L: call rax; add rsp, 0x28; ret`: one path passes on the declared `bool`,
+            // the other what a callee nothing names leaves.
+            .region(
+                Va(BASE + 0x1700),
+                [&[0x48, 0x83, 0xEC, 0x28, 0x85, 0xC9, 0x74, 0x0A, 0xE8][..], &(0x1200i32 - 0x170D).to_le_bytes(), &[0x48, 0x83, 0xC4, 0x28, 0xC3, 0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]]
+                    .concat(),
+            )
             .build()
     }
 
@@ -463,6 +471,22 @@ mod tests {
         // The width, not the name: the caller's return is the register the
         // call left, which the declaration says holds 8 bits, zero-extended.
         assert!(signature.starts_with("uint8_t "), "the declared width reaches the caller: {signature}");
+    }
+
+    /// A declared `bool` comes back extended, so its 8 bits are the whole register's
+    /// value; beside a path whose callee says nothing, the register above them is not
+    /// known, and the function that passes either on says it does not know what it
+    /// returns. Taking the `bool` as 8 bits over bits left as they were printed a
+    /// confident `uint8_t` here (a plant that broke the rule in `declared::defines`
+    /// was not noticed by any test, 2026-12-21).
+    #[test]
+    fn a_declared_bool_beside_an_unknown_callee_leaves_the_return_unknown() {
+        let img = image();
+        let local = crate::annotation_syms::LocalNames::none();
+        let aot = names(&img);
+        let with = StaticNames::without_image(&local, Some(Managed::NativeAot(&aot)));
+        let (signature, _) = pseudo_at(&img, &with, 0x1700);
+        assert!(signature.starts_with("/*unknown*/"), "a path through a callee that says nothing leaves the return unknown: {signature}");
     }
 
     /// A name from the project wins over the metadata's, and the metadata's
