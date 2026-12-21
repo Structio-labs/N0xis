@@ -514,10 +514,26 @@ fn is_code_line(l: &str) -> bool {
 }
 
 /// Net brace nesting a rendered pseudo-C line changes: `if (…) {` → +1, `}` →
-/// −1, `} else {` → 0, `} while (…);` → −1. Safe to count literal braces since
-/// our rendered expressions never contain `{`/`}` (calls use `()`, fields `->`).
+/// −1, `} else {` → 0, `} while (…);` → −1. A brace inside a string literal is
+/// text and is not counted. It was, on the grounds that a rendered expression
+/// holds none: a literal with a `}` kept an `else if` from folding, and one with
+/// a `{` could fold a statement after the `if` into the chain.
 fn brace_delta(l: &str) -> i32 {
-    l.matches('{').count() as i32 - l.matches('}').count() as i32
+    let mut delta = 0;
+    let mut in_literal = false;
+    let mut chars = l.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if in_literal => {
+                chars.next(); // the escaped character, a quote among them
+            }
+            '"' => in_literal = !in_literal,
+            '{' if !in_literal => delta += 1,
+            '}' if !in_literal => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
 }
 
 /// If a captured else-arm is **exactly one `if` statement** spanning the whole
@@ -1610,6 +1626,18 @@ mod tests {
         0xc6, 0x01, 0x44, 0x39, 0xc1, 0x75, 0xb5, 0xeb, 0xee, 0x83, 0xc1, 0x01, 0x83, 0xc6, 0x01, 0x41, 0x39, 0xc8, 0x75, 0x97,
         0xeb, 0xe1,
     ];
+
+    /// A brace in a printed literal is text: it neither keeps an `else if` from
+    /// folding nor closes an `if` that has already closed.
+    #[test]
+    fn a_brace_in_a_literal_does_not_nest() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let whole = lines(&["        if (c) {", r#"            f("\"}");"#, "            g();", "        }"]);
+        let folded = try_else_if(&whole, 1, &BTreeSet::new());
+        assert_eq!(folded, Some(lines(&["    } else if (c) {", r#"        f("\"}");"#, "        g();", "    }"])));
+        let followed = lines(&["        if (c) {", r#"            f(L"{");"#, "        }", r#"        g("}");"#]);
+        assert_eq!(try_else_if(&followed, 1, &BTreeSet::new()), None, "a statement after the `if` is not part of it");
+    }
 
     /// The lines inside each `do { ... } while`, nested ones included.
     fn do_while_bodies(lines: &[String]) -> Vec<Vec<String>> {
