@@ -1,0 +1,9 @@
+why = "rustc hands a formatting call a fixed message as (ptr, 2n+1); read as a length, the decompiler prints the message run on into the next literal, a confident wrong text"
+package = "n0xis-cli"
+test = "every_literal_prints_as_its_length_states_or_as_its_address"
+message = "which is no literal of the source"
+breaks = ["crates/n0xis-core/src/literals.rs: LiteralEvidence<'a>::into_refs"]
+cargo = ["--features", "oracle"]
+
+[target]
+test = "a_literal_prints_with_the_length_its_image_states"

@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 4bd9673..eb37639 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1060,7 +1060,8 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
+         Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
+     });
+     if let Some(refs) = ends.lengths() {
+-        return refs.length_at(va).and_then(|len| read_counted(source, va, len));
++        let _ = refs;
++        return read_c_string(source, va);
+     }
+     if object.is_some() || !ends.reads_text_to_a_nul() {
+         return object;

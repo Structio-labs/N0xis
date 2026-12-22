@@ -1,0 +1,21 @@
+diff --git a/crates/n0xis-core/src/literals.rs b/crates/n0xis-core/src/literals.rs
+index d471b11..efceaf4 100644
+--- a/crates/n0xis-core/src/literals.rs
++++ b/crates/n0xis-core/src/literals.rs
+@@ -262,14 +262,8 @@ impl<'a> LiteralEvidence<'a> {
+             let Some((run, text)) = self.run_at(start) else { continue };
+             let run_end = run + text.len() as u64;
+             let ends_at_boundary = |len: u64| start.checked_add(len).is_some_and(|end| end == run_end || boundaries.contains(&end));
+-            let halved = (n - 1) / 2;
+-            let len = if halved > 0 && ends_at_boundary(halved) {
+-                halved
+-            } else if ends_at_boundary(n) {
+-                n
+-            } else {
+-                continue;
+-            };
++            let _ = ends_at_boundary;
++            let len = n;
+             self.add(start, len, CutKind::CodePair, at);
+         }
+         self.refs

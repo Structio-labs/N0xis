@@ -1,0 +1,9 @@
+why = "on an image rustc built a literal has no NUL after it; read to the next one, it runs on into the literals beside it, or is refused and a literal whose length the code states prints as a number"
+package = "n0xis-cli"
+test = "every_literal_prints_as_its_length_states_or_as_its_address"
+message = "does not print"
+breaks = ["crates/n0xis-core/src/decomp.rs: read_literal"]
+
+cargo = ["--features", "oracle"]
+[target]
+test = "a_literal_prints_with_the_length_its_image_states"
