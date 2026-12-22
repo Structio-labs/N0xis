@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/ir.rs b/crates/n0xis-core/src/ir.rs
+index 3884722..16d327b 100644
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -426,7 +426,7 @@ fn decode_to_stated_end(ctx: &Ctx, bytes: &[u8], start: Va, end: u64, limit: usi
+     };
+     let stated = end.saturating_sub(start.0) as usize;
+     for cut in [stated, stated.saturating_add(crate::sweep::SWEEP_OVERLAP as usize)] {
+-        if cut >= bytes.len() {
++        if cut < usize::MAX {
+             break;
+         }
+         let kept = keep(cut);

@@ -1,0 +1,6 @@
+why = "Every graph whose end the image states decodes its whole window and then cuts it: on a .NET image 1 306 instructions decoded per function to keep 33, and every answer built on such a graph (decompilation, ir build, why) pays it per function: a whole-image ir manifest of an ELF ran 22.1 billion instructions where 11.4 do."
+package = "n0xis-core"
+target = "lib"
+test = "ir::tests::a_stated_end_is_decoded_no_further_than_kept"
+message = "a graph with a stated end decoded past it"
+breaks = ["crates/n0xis-core/src/ir.rs: decode_to_stated_end"]
