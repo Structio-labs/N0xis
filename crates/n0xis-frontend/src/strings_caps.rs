@@ -468,9 +468,12 @@ pub(crate) fn image_literal_refs(src: &Src) -> n0xis_core::LiteralRefs {
     literal_refs(src, &text).1.unwrap_or_default()
 }
 
-/// Every run of text in `ranges`, each with the range it was found in and
-/// whether a NUL ends it, and what each range gave.
-fn runs(src: &Src, ranges: &[ReadRange], min: usize, encodings: &[StringEncoding]) -> Result<(Vec<(FoundString, usize, bool)>, n0xis_sources::RegionCoverage), String> {
+/// A run of text, with the index of the range it was found in and whether a NUL
+/// ends it.
+type Run = (FoundString, usize, bool);
+
+/// Every run of text in `ranges`, and what each range gave.
+fn runs(src: &Src, ranges: &[ReadRange], min: usize, encodings: &[StringEncoding]) -> Result<(Vec<Run>, n0xis_sources::RegionCoverage), String> {
     let mut text = Vec::new();
     let mut read = n0xis_sources::RegionCoverage::default();
     for (i, (_, start, size, placement)) in ranges.iter().enumerate() {
@@ -518,7 +521,7 @@ fn runs(src: &Src, ranges: &[ReadRange], min: usize, encodings: &[StringEncoding
 ///
 /// A section or a code range that does not read gives no evidence and no error:
 /// the scan has its answer, and with no evidence that answer is the run whole.
-fn literal_refs(src: &Src, runs: &[(FoundString, usize, bool)]) -> (LiteralCuts, Option<LiteralRefs>) {
+fn literal_refs(src: &Src, runs: &[Run]) -> (LiteralCuts, Option<LiteralRefs>) {
     let not_applied = |because| (LiteralCuts::NotApplied { because }, None);
     let Src::Static(img) = src else { return not_applied(Some(NotCut::NotAnImage)) };
     let machine = img.image().machine();
