@@ -112,7 +112,8 @@ pub enum StringEnds {
     /// the one fact `strings` cuts its runs by and the decompiler reads a literal
     /// by, so the two cannot disagree on where one ends. Empty where the image
     /// gave none (its relocations were not read, or nothing refers to its text).
-    Length(std::sync::Arc<crate::LiteralRefs>),
+    /// Read only when a literal is to be printed ([`crate::StatedLengths`]).
+    Length(std::sync::Arc<crate::StatedLengths>),
     /// The runtime keeps its literals as string objects ([`StringObjects`]), whose
     /// text is counted and ends at a NUL unit; other text here is not taken to
     /// end where the next NUL is.
@@ -131,10 +132,11 @@ impl StringEnds {
         }
     }
 
-    /// The references with their lengths, where a length ends the image's strings.
+    /// The references with their lengths, where a length ends the image's strings:
+    /// read the first time any caller asks, so ask only to print a literal.
     pub fn lengths(&self) -> Option<&crate::LiteralRefs> {
         match self {
-            Self::Length(refs) => Some(refs),
+            Self::Length(lengths) => Some(lengths.refs()),
             Self::Nul | Self::Objects(_) | Self::NotRead => None,
         }
     }

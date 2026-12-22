@@ -297,6 +297,48 @@ impl LiteralRefs {
     }
 }
 
+/// The references an image states into its text, read the first time a length is
+/// asked for and kept: a whole-image sweep of its code, which a decompile answered
+/// from its cache, and a command that prints no literal, never asks for. Read when
+/// it was made, these cost 0.44 s to 0.76 s on every such call on programs of
+/// 3.5 MB to 7 MB, where the cached decompile took 0.02 s.
+pub struct StatedLengths {
+    refs: std::sync::OnceLock<LiteralRefs>,
+    read: Box<dyn Fn() -> LiteralRefs + Send + Sync>,
+}
+
+impl StatedLengths {
+    /// References `read` gives, when first asked.
+    pub fn when_asked(read: impl Fn() -> LiteralRefs + Send + Sync + 'static) -> Self {
+        Self { refs: std::sync::OnceLock::new(), read: Box::new(read) }
+    }
+
+    /// References already read.
+    pub fn read(refs: LiteralRefs) -> Self {
+        Self { refs: std::sync::OnceLock::from(refs), read: Box::new(LiteralRefs::default) }
+    }
+
+    /// The references, read now if they were not.
+    pub fn refs(&self) -> &LiteralRefs {
+        self.refs.get_or_init(|| (self.read)())
+    }
+}
+
+impl Default for StatedLengths {
+    fn default() -> Self {
+        Self::read(LiteralRefs::default())
+    }
+}
+
+impl std::fmt::Debug for StatedLengths {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.refs.get() {
+            Some(refs) => f.debug_tuple("StatedLengths").field(refs).finish(),
+            None => f.write_str("StatedLengths(not read yet)"),
+        }
+    }
+}
+
 /// The pieces of the run `run`, cut where references say ([the rule](self));
 /// the run as it is when none does. A piece carries `cut_by` when a reference
 /// states it: it starts at a cut one makes, or both its ends are one's. Text left
@@ -617,6 +659,20 @@ mod tests {
 
     fn row(address: u64, text: &str, by: Option<u64>) -> (u64, String, Option<u64>) {
         (address, text.to_string(), by)
+    }
+
+    #[test]
+    fn references_are_read_when_first_asked_and_once() {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        let lengths = StatedLengths::when_asked(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            LiteralRefs([((0x10, 4), CutBy { kind: CutKind::CodePair, at: Va(0x1000) })].into_iter().collect())
+        });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "made, the references are not read");
+        assert_eq!(lengths.refs().length_at(0x10), Some(4));
+        assert_eq!(lengths.refs().length_at(0x10), Some(4));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "asked twice, the references are read once");
     }
 
     #[test]

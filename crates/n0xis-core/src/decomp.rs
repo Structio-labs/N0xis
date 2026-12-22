@@ -2254,7 +2254,7 @@ mod tests {
     /// The references `strings` cuts by, as the decompiler is handed them.
     fn stated(refs: &[(u64, u64)]) -> crate::StringEnds {
         let by = crate::CutBy { kind: crate::CutKind::CodePair, at: Va(0x1000) };
-        crate::StringEnds::Length(std::sync::Arc::new(crate::LiteralRefs(refs.iter().map(|&r| (r, by)).collect())))
+        crate::StringEnds::Length(std::sync::Arc::new(crate::StatedLengths::read(crate::LiteralRefs(refs.iter().map(|&r| (r, by)).collect()))))
     }
 
     /// On an image rustc built a literal prints as exactly the bytes the image
