@@ -293,7 +293,8 @@ impl CfgPass {
         // taking its 119 switch cases out of the function with it. 334 of one
         // Qt build's 15 467 declared functions are longer than the default
         // window, and every one of them was reshaped this way.
-        let stated_len = declared_extent(ctx, input.start).map(|e| e.saturating_sub(input.start.0));
+        let declared = declared_extent(ctx, input.start);
+        let stated_len = declared.map(|e| e.saturating_sub(input.start.0));
         let want = match stated_len {
             // A length read out of an image is never trusted to size a read —
             // the ceiling is what a function could plausibly be, not what the
@@ -309,13 +310,6 @@ impl CfgPass {
         // 0xf434 by its own symbol table, as a whole body. Without a stated
         // extent the limit stays, and where it binds the graph says so.
         let limit = if stated_len.is_some() { bytes.len().max(DEFAULT_MAX_INSNS) } else { DEFAULT_MAX_INSNS };
-        let all = ctx.arch.decode_stream(&bytes, input.start, limit);
-        let decoded_to = all.last().map_or(input.start.0, |l| l.va.0 + u64::from(l.len));
-        let read = decoded_to.saturating_sub(input.start.0) as usize;
-        let ran_out = decoded_to >= end_cap;
-        let limited = all.len() >= limit && input.start.0 + (read as u64) < end_cap;
-        // What the image claims, where it claims more than could be read.
-        let beyond = stated_len.filter(|n| *n as usize > bytes.len()).map(|n| n as usize);
         // An authoritative extent beats the heuristic outright. Two sources
         // state one, and both are read here: the linker's `st_size` on a
         // symbolized ELF (and a PE's `.pdata`, which `symbol_size` reports),
@@ -331,10 +325,21 @@ impl CfgPass {
         // past a `call __stack_chk_fail` into the next function, and stopping
         // short of an exception landing pad that no control-flow edge reaches.
         // With neither source the heuristic is unchanged.
-        let stated_end = declared_extent(ctx, input.start).filter(|e| *e <= end_cap);
+        let stated_end = declared.filter(|e| *e <= end_cap);
         let (instrs, how) = match (input.auto_end, stated_end) {
-            (true, Some(end)) => (all.into_iter().take_while(|i| i.va.0 < end).collect(), GraphEnd::Stated),
+            (true, Some(end)) => (decode_to_stated_end(ctx, &bytes, input.start, end, limit), GraphEnd::Stated),
             (true, None) => {
+                // The heuristic reads the whole window: every direct branch in
+                // it, the later ones too, decides where the function ends
+                // (`truncate_to_function`), so nothing past a cut may go
+                // undecoded here.
+                let all = decode_stream(ctx, &bytes, input.start, limit);
+                let decoded_to = all.last().map_or(input.start.0, |l| l.va.0 + u64::from(l.len));
+                let read = decoded_to.saturating_sub(input.start.0) as usize;
+                let ran_out = decoded_to >= end_cap;
+                let limited = all.len() >= limit && input.start.0 + (read as u64) < end_cap;
+                // What the image claims, where it claims more than could be read.
+                let beyond = stated_len.filter(|n| *n as usize > bytes.len()).map(|n| n as usize);
                 // The heuristic raises the function's end for every **direct**
                 // forward branch it sees. A jump-table case target is not a
                 // direct branch, so a case body emitted after the default's
@@ -374,7 +379,7 @@ impl CfgPass {
                 };
                 (instrs, how)
             }
-            (false, _) => (all, GraphEnd::NotAsked),
+            (false, _) => (decode_stream(ctx, &bytes, input.start, limit), GraphEnd::NotAsked),
         };
 
         // Fold in any `.cold` partition the compiler split out of this function
@@ -391,6 +396,53 @@ impl CfgPass {
 
         build(ctx, &instrs, input.start, how)
     }
+}
+
+/// Of a function whose end the image states (`end`, inside `bytes`), every
+/// instruction that starts before that end, the one that starts before it and
+/// runs past it included — exactly what decoding the whole of `bytes` and
+/// keeping those gives — decoded no further than they are kept.
+///
+/// The whole window was decoded and then cut: `bytes` is at least the default
+/// window, so on a .NET image 20 000 functions with a stated end decoded 1 306
+/// instructions each to keep 33, and on an ELF 1 101 to keep 158, for every
+/// answer built on a graph (decompilation, `ir build`, `why`).
+///
+/// Why the shorter decode is the same: every decoder here walks forward one
+/// instruction at a time, reads no byte past an instruction it emits as valid,
+/// and emits one that needs bytes past those it was handed invalid or not at
+/// all. So of a decode of the first `cut` bytes, each instruction up to the
+/// last valid one is what the whole decode has there, and once the last one
+/// kept is valid and reaches the end, whatever the whole decode has after it
+/// starts at or past the end and is not kept. Otherwise — the end falls inside an instruction, the last one kept
+/// does not decode, or the stream stopped short of the end — a wider cut is
+/// tried: [`SWEEP_OVERLAP`](crate::sweep::SWEEP_OVERLAP) bytes past the end,
+/// which holds any x86 or ARM instruction that starts before it, and then the
+/// whole window, which is the old decode itself.
+fn decode_to_stated_end(ctx: &Ctx, bytes: &[u8], start: Va, end: u64, limit: usize) -> Vec<DecodedInsn> {
+    let keep = |cut: usize| -> Vec<DecodedInsn> {
+        decode_stream(ctx, &bytes[..cut], start, limit).into_iter().take_while(|i| i.va.0 < end).collect()
+    };
+    let stated = end.saturating_sub(start.0) as usize;
+    for cut in [stated, stated.saturating_add(crate::sweep::SWEEP_OVERLAP as usize)] {
+        if cut >= bytes.len() {
+            break;
+        }
+        let kept = keep(cut);
+        if kept.last().is_some_and(|l| l.kind != InsnKind::Invalid && l.va.0 + u64::from(l.len) >= end) {
+            return kept;
+        }
+    }
+    keep(bytes.len())
+}
+
+/// Every decode a graph makes, so that a test can count what building one
+/// cost: decoding is that cost, and nothing in the graph shows it.
+fn decode_stream(ctx: &Ctx, bytes: &[u8], va: Va, max: usize) -> Vec<DecodedInsn> {
+    let out = ctx.arch.decode_stream(bytes, va, max);
+    #[cfg(test)]
+    tests::DECODED.with(|n| n.set(n.get() + out.len()));
+    out
 }
 
 /// Fold in any `.cold` partition the compiler split out of the function at
@@ -465,7 +517,7 @@ fn fold_cold_partitions(ctx: &Ctx, start: Va, mut instrs: Vec<DecodedInsn>) -> V
             continue;
         };
         let end = cold_start.0 + bytes.len() as u64;
-        let cold = ctx.arch.decode_stream(&bytes, cold_start, DEFAULT_MAX_INSNS);
+        let cold = decode_stream(ctx, &bytes, cold_start, DEFAULT_MAX_INSNS);
         for c in cold {
             if c.va.0 < end {
                 present.insert(c.va.0);
@@ -502,7 +554,7 @@ fn fold_detached_parts(ctx: &Ctx, start: Va, mut instrs: Vec<DecodedInsn>) -> Ve
         let cap = (p.end.0.saturating_sub(p.start.0) as usize).min(MAX_DECLARED_EXTENT);
         let Ok(bytes) = ctx.source.read(p.start, cap) else { continue };
         let end = p.start.0 + bytes.len() as u64;
-        for c in ctx.arch.decode_stream(&bytes, p.start, bytes.len().max(DEFAULT_MAX_INSNS)) {
+        for c in decode_stream(ctx, &bytes, p.start, bytes.len().max(DEFAULT_MAX_INSNS)) {
             if c.va.0 < end && present.insert(c.va.0) {
                 instrs.push(c);
             }
@@ -1559,6 +1611,12 @@ mod tests {
     use n0xis_arch::X64;
     use n0xis_sources::Snapshot;
 
+    thread_local! {
+        /// Instructions decoded on this thread by [`decode_stream`]: each test
+        /// runs on a thread of its own.
+        pub(super) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     #[test]
     fn builds_cfg_with_branch_and_defuse() {
         // 0x1000 cmp rcx,0   48 83 f9 00
@@ -2070,6 +2128,86 @@ mod tests {
         assert_eq!(cfg.insn_count, n + 1, "every instruction of the stated extent");
         assert_eq!(cfg.end, Va(0x1000 + n as u64 + 1));
         assert_eq!(cfg.end_by, GraphEnd::Stated);
+    }
+
+    /// A graph whose end the image states decodes no further than it keeps. The
+    /// whole window was decoded and then cut: on a .NET image, 1 306
+    /// instructions decoded per function to keep 33. The instruction that
+    /// starts before the end and runs past it is kept, as it always was, and
+    /// only what holds it is decoded further.
+    #[test]
+    fn a_stated_end_is_decoded_no_further_than_kept() {
+        let arch = X64::new();
+        // 0x1000: 31 c0  xor eax,eax / 0x1002: c3  ret, stated to end at 0x1003,
+        // and a window of filler past it.
+        let stub: Vec<u8> = [0x31, 0xc0, 0xc3].into_iter().chain(std::iter::repeat_n(0x90, 0x1000)).collect();
+        // 0x1000: b8 01 00 00 00  mov eax,1, stated to end inside it, at 0x1002.
+        let straddle: Vec<u8> = [0xb8, 1, 0, 0, 0].into_iter().chain(std::iter::repeat_n(0x90, 0x1000)).collect();
+        for (code, end, kept, slack) in [(stub, 0x1003u64, 2usize, 0usize), (straddle, 0x1002, 1, crate::sweep::SWEEP_OVERLAP as usize)] {
+            let snap = Snapshot::builder().region(Va(0x1000), code).build();
+            let stated = crate::origin::fdes(&[(Va(0x1000), Va(end))]);
+            let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            DECODED.with(|n| n.set(0));
+            let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 0x1000)).unwrap();
+            let decoded = DECODED.with(|n| n.get());
+            assert_eq!((cfg.insn_count, cfg.end_by), (kept, GraphEnd::Stated), "the instructions that start before the stated end {end:#x}");
+            assert!(
+                decoded <= kept + 1 + slack,
+                "a graph with a stated end decoded past it: {decoded} instructions decoded to keep {kept}"
+            );
+        }
+    }
+
+    /// The decode to a stated end keeps exactly what the whole window's decode
+    /// keeps: on bytes no compiler wrote, which end inside instructions, do not
+    /// decode, and (in Thumb) carry an `IT` block across the end, for every end
+    /// in the first 48 bytes, on each instruction set whose decoder walks bytes.
+    #[test]
+    fn a_stated_end_keeps_what_the_whole_window_keeps() {
+        let arches: [(&str, &dyn n0xis_arch::Arch); 5] = [
+            ("x64", &X64::new()),
+            ("x86", &X64::x86()),
+            ("arm64", &n0xis_arch::Arm64::new()),
+            ("a32", &n0xis_arch::Arm32::a32()),
+            ("thumb", &n0xis_arch::Arm32::thumb()),
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for (name, arch) in arches {
+            for round in 0..200 {
+                let mut bytes: Vec<u8> = (0..96)
+                    .map(|_| {
+                        state ^= state << 13;
+                        state ^= state >> 7;
+                        state ^= state << 17;
+                        (state >> 24) as u8
+                    })
+                    .collect();
+                // Half the rounds in code a decoder reads far into: `nop`s, A64
+                // `nop`s, and Thumb `it eq` blocks.
+                if round % 2 == 0 {
+                    let unit: &[u8] = match name {
+                        "x64" | "x86" => &[0x90, 0x48, 0x89, 0xc8],
+                        "arm64" => &[0x1f, 0x20, 0x03, 0xd5],
+                        "a32" => &[0x00, 0xf0, 0x20, 0xe3],
+                        _ => &[0x08, 0xbf, 0x00, 0xbf],
+                    };
+                    for (i, b) in bytes.iter_mut().take(64).enumerate() {
+                        if (i / 4) % 3 != 2 {
+                            *b = unit[i % 4];
+                        }
+                    }
+                }
+                let snap = Snapshot::builder().region(Va(0x1000), bytes.clone()).build();
+                let ctx = Ctx::new(&snap, arch);
+                let whole = arch.decode_stream(&bytes, Va(0x1000), bytes.len());
+                for end in 0x1001..0x1030u64 {
+                    // `DecodedInsn` has no equality; its debug form shows every field.
+                    let want = format!("{:?}", whole.iter().take_while(|i| i.va.0 < end).collect::<Vec<_>>());
+                    let got = format!("{:?}", decode_to_stated_end(&ctx, &bytes, Va(0x1000), end, bytes.len()).iter().collect::<Vec<_>>());
+                    assert_eq!(got, want, "{name}, round {round}: the decode to {end:#x} keeps other instructions than the whole window's");
+                }
+            }
+        }
     }
 
     /// Where no extent is stated the instruction limit stays, and the graph says it
