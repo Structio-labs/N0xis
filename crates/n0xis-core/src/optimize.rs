@@ -149,8 +149,9 @@ impl Pass for OptimizePass {
                 changed |= division_round(&mut blocks, &mut delta);
             }
             changed |= copy_prop_round(&mut blocks, &mut delta);
-            changed |= mem_forward_round(&mut blocks, &mut delta, &alloc_bases, &target, &roles, win64);
-            changed |= dead_store_round(&mut blocks, &mut delta, &target, &roles, win64);
+            let forwarded = mem_forward_round(&mut blocks, &mut delta, &alloc_bases, &target, &roles, win64);
+            changed |= forwarded.is_none();
+            changed |= dead_store_round(&mut blocks, &mut delta, &target, &roles, win64, forwarded);
             changed |= expr_prop_round(&mut blocks, &mut delta, &roles.arguments, ctx.arch.stack_pointer());
             changed |= dce_round(&mut blocks, &mut delta, ctx.arch.stack_pointer());
             if !changed {
@@ -1212,6 +1213,8 @@ fn facts_eq(a: &[Avail], b: &[Avail]) -> bool {
         && a.iter().all(|x| b.iter().any(|y| same_slot(y, &x.base, x.off, x.bits) && y.value == x.value))
 }
 
+/// Forward what the last store left. Where nothing was, the blocks are as they were,
+/// and so is what was found of their addresses: it is given back for the next pass.
 fn mem_forward_round(
     blocks: &mut [SsaBlock],
     delta: &mut Vec<OptDeltaEntry>,
@@ -1219,11 +1222,8 @@ fn mem_forward_round(
     target: &FrameTarget,
     roles: &SlotRoles,
     win64: bool,
-) -> bool {
+) -> Option<Escape> {
     let n = blocks.len();
-    if n == 0 {
-        return false;
-    }
 
     // Predecessor map over the block Vec (indices key on each block's start VA,
     // which is how `Successor::to` addresses an edge target).
@@ -1327,7 +1327,7 @@ fn mem_forward_round(
             }
         }
     }
-    changed
+    (!changed).then_some(esc)
 }
 
 // ---------------------------------------------------------------------
@@ -1339,7 +1339,14 @@ fn mem_forward_round(
 // stage-1 forwarding has replaced every reload with the stored value.
 // ---------------------------------------------------------------------
 
-fn dead_store_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, target: &FrameTarget, roles: &SlotRoles, win64: bool) -> bool {
+fn dead_store_round(
+    blocks: &mut [SsaBlock],
+    delta: &mut Vec<OptDeltaEntry>,
+    target: &FrameTarget,
+    roles: &SlotRoles,
+    win64: bool,
+    known: Option<Escape>,
+) -> bool {
     // Only where a slot prints as a local, so that a store left out is one the reader
     // can see is not there: on the ARM targets a frame prints as plain memory.
     if !target.pushes_return_address() {
@@ -1356,7 +1363,7 @@ fn dead_store_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, tar
     if unlifted_reader {
         return false;
     }
-    let esc = escape_info(blocks, target, roles, win64);
+    let esc = known.unwrap_or_else(|| escape_info(blocks, target, roles, win64));
 
     // Every load in the function that may read the frame: a slot whose address
     // nobody else has can only be read by one of these.

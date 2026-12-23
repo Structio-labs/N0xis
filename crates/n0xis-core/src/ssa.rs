@@ -15,7 +15,7 @@
 //! value is provably *not* that Compare, and the renderer gets an honest
 //! placeholder instead of a stale guess.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use n0xis_arch::{Arch, BinOp, CallTarget, CmpKind, MicroExpr, MicroStmt, UnliftedReads, FLAGS_VAR, JUMP_TARGET_VAR};
 use n0xis_contracts::Va;
@@ -1242,117 +1242,130 @@ pub(crate) fn frame_offsets(blocks: &[SsaBlock], stack_pointer: &str, word_bytes
 /// `and $-8,%esp` the offset from entry is lost, and what a call is given is still a
 /// constant away from what that left: [`frame_offsets_from`] it.
 pub(crate) fn frame_root(blocks: &[SsaBlock], v: &str, word_bytes: Option<u8>) -> String {
-    let probe = Frame { at: HashMap::new(), word_bits: word_bytes.map(|b| u32::from(b) * 8) };
-    let defs: HashMap<&str, &MicroExpr> = blocks
-        .iter()
-        .flat_map(|b| &b.stmts)
-        .filter_map(|s| match &s.stmt {
-            MicroStmt::Assign { dst, value } => Some((dst.as_str(), value)),
-            _ => None,
-        })
-        .collect();
-    let mut cur = v;
-    for _ in 0..=defs.len() {
-        match defs.get(cur).and_then(|e| probe.split(e)) {
-            Some((base, _)) if base != cur => cur = base,
-            _ => break,
-        }
-    }
-    cur.to_string()
+    Moves::of(blocks, word_bytes).root(v).to_string()
 }
 
 /// Offsets from `root` rather than from the stack pointer at entry. See [`frame_root`].
 pub(crate) fn frame_offsets_from(blocks: &[SsaBlock], root: &str, word_bytes: Option<u8>) -> Frame {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Place {
-        At(i128),
-        NotFrame,
-    }
-    // `placed` is the frame so far, read by each step for the newest answer; `at`
-    // beside it also knows what was decided not to be the frame. A version absent
-    // from both has not been reached yet; one never reached is not placed.
-    let mut frame = Frame { at: HashMap::from([(root.to_string(), 0)]), word_bits: word_bytes.map(|b| u32::from(b) * 8) };
-    let mut at: HashMap<String, Place> = HashMap::from([(root.to_string(), Place::At(0))]);
-    let defined: BTreeSet<&str> = blocks
-        .iter()
-        .flat_map(|b| {
-            b.phis.iter().map(|p| p.dst.as_str()).chain(b.stmts.iter().filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
-                _ => None,
-            }))
-        })
-        .collect();
-    // Raise `var` to `p` (never lower it): a phi decided on part of its inputs is
-    // raised again when the rest arrive, and what was placed through it follows.
-    let raise = |at: &mut HashMap<String, Place>, frame: &mut Frame, var: &str, p: Place| -> bool {
-        let next = match at.get(var) {
-            None => p,
-            Some(old) if *old == p => return false,
-            Some(_) => Place::NotFrame,
-        };
-        if at.get(var) == Some(&next) {
-            return false;
-        }
-        match next {
-            Place::At(off) => frame.at.insert(var.to_string(), off),
-            Place::NotFrame => frame.at.remove(var),
-        };
-        at.insert(var.to_string(), next);
-        true
-    };
-    loop {
-        let mut changed = false;
+    Moves::of(blocks, word_bytes).offsets_from(root)
+}
+
+/// The definitions a place can be carried through: a constant away from another
+/// version, or a merge. Read from the blocks once and asked from any root, and a
+/// root's answer costs what is placed from it: a function that loses its stack
+/// pointer at each landing pad has many roots, and going over the whole of it for
+/// each was most of a decompile.
+pub(crate) struct Moves<'b> {
+    steps: Vec<(&'b str, Step<'b>)>,
+    /// The steps that read a version.
+    readers: HashMap<&'b str, Vec<usize>>,
+    /// The step that is a constant away from another version, by its own.
+    shifts: HashMap<&'b str, usize>,
+    word_bits: Option<u32>,
+}
+
+enum Step<'b> {
+    Shift(&'b str, i128),
+    Merge(&'b [PhiInput]),
+}
+
+impl<'b> Moves<'b> {
+    pub(crate) fn of(blocks: &'b [SsaBlock], word_bytes: Option<u8>) -> Moves<'b> {
+        let word_bits = word_bytes.map(|b| u32::from(b) * 8);
+        let split = Frame { at: HashMap::new(), word_bits };
+        let mut moves = Moves { steps: Vec::new(), readers: HashMap::new(), shifts: HashMap::new(), word_bits };
         for b in blocks {
-            for phi in &b.phis {
-                if phi.dst == root {
-                    continue;
+            for p in &b.phis {
+                for i in &p.inputs {
+                    moves.readers.entry(&i.value).or_default().push(moves.steps.len());
                 }
-                let mut joined: Option<Place> = None;
-                for input in &phi.inputs {
-                    let p = match at.get(&input.value) {
-                        Some(p) => *p,
-                        // Defined nowhere in the function: an entry value that is not the
-                        // root, so not the frame.
-                        None if !defined.contains(input.value.as_str()) => Place::NotFrame,
-                        None => continue,
-                    };
-                    joined = Some(match joined {
-                        None => p,
-                        Some(j) if j == p => j,
-                        Some(_) => Place::NotFrame,
-                    });
-                }
-                if let Some(p) = joined {
-                    changed |= raise(&mut at, &mut frame, &phi.dst, p);
-                }
+                moves.steps.push((&p.dst, Step::Merge(&p.inputs)));
             }
             for s in &b.stmts {
                 if let MicroStmt::Assign { dst, value } = &s.stmt
-                    && dst != root
+                    && let Some((base, off)) = split.split(value)
                 {
-                    let p = match frame.offset_of(value) {
-                        Some(off) => Place::At(off),
-                        // Not placeable from what is known: decided once every operand
-                        // it names is decided.
-                        None if frame_operands_decided(value, &at, &defined) => Place::NotFrame,
-                        None => continue,
-                    };
-                    changed |= raise(&mut at, &mut frame, dst, p);
+                    moves.readers.entry(base).or_default().push(moves.steps.len());
+                    moves.shifts.insert(dst, moves.steps.len());
+                    moves.steps.push((dst, Step::Shift(base, off)));
                 }
             }
         }
-        if !changed {
-            return frame;
-        }
+        moves
     }
-}
 
-/// Every version `e` names has a decided place (or is defined nowhere), so an
-/// expression [`Frame::offset_of`] cannot place now never will be.
-fn frame_operands_decided<P>(e: &MicroExpr, at: &HashMap<String, P>, defined: &BTreeSet<&str>) -> bool {
-    let mut vars = BTreeSet::new();
-    collect_expr_vars(e, &mut vars);
-    vars.iter().all(|v| at.contains_key(v) || !defined.contains(v.as_str()))
+    /// See [`frame_root`].
+    pub(crate) fn root<'v>(&self, v: &'v str) -> &'v str
+    where
+        'b: 'v,
+    {
+        let mut cur = v;
+        for _ in 0..=self.shifts.len() {
+            match self.shifts.get(cur).map(|i| &self.steps[*i].1) {
+                Some(Step::Shift(base, _)) if *base != cur => cur = base,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// The offset of every version `root` leads to, by the rules of [`Frame`].
+    pub(crate) fn offsets_from(&self, root: &str) -> Frame {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Place {
+            At(i128),
+            NotFrame,
+        }
+        // What `root` may lead to. A version that is not among these is not the frame,
+        // whatever it is.
+        let mut led: BTreeSet<usize> = BTreeSet::new();
+        let mut undecided: HashSet<&str> = HashSet::new();
+        let mut work: Vec<&str> = vec![root];
+        while let Some(v) = work.pop() {
+            for i in self.readers.get(v).into_iter().flatten().filter(|i| self.steps[**i].0 != root) {
+                if led.insert(*i) {
+                    undecided.insert(self.steps[*i].0);
+                    work.push(self.steps[*i].0);
+                }
+            }
+        }
+        let frame = Frame { at: HashMap::new(), word_bits: self.word_bits };
+        let mut at: HashMap<&str, Place> = HashMap::from([(root, Place::At(0))]);
+        loop {
+            let mut changed = false;
+            for (dst, step) in led.iter().map(|i| &self.steps[*i]) {
+                let place = |v: &str| at.get(v).copied().or_else(|| (!undecided.contains(v)).then_some(Place::NotFrame));
+                let p = match step {
+                    Step::Shift(base, off) => place(base).map(|p| match p {
+                        Place::At(from) => Place::At(frame.wrap(from + off)),
+                        Place::NotFrame => Place::NotFrame,
+                    }),
+                    // Decided on the inputs reached so far.
+                    Step::Merge(inputs) => inputs
+                        .iter()
+                        .filter_map(|i| place(&i.value))
+                        .reduce(|a, b| if a == b { a } else { Place::NotFrame }),
+                };
+                // Raised, never lowered: a phi decided on part of its inputs is raised
+                // again when the rest arrive, and what was placed through it follows.
+                let next = match (at.get(dst), p) {
+                    (_, None) => continue,
+                    (None, Some(p)) => p,
+                    (Some(old), Some(p)) if *old == p => continue,
+                    (Some(_), Some(_)) => Place::NotFrame,
+                };
+                changed |= at.insert(dst, next) != Some(next);
+            }
+            if !changed {
+                break;
+            }
+        }
+        let placed = at.into_iter().filter_map(|(v, p)| match p {
+            Place::At(off) => Some((v.to_string(), off)),
+            Place::NotFrame => None,
+        });
+        Frame { at: placed.collect(), ..frame }
+    }
 }
 
 /// See [`RawFlow::saved`]. A store nothing loads is not a save: at `-O0` that is a

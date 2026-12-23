@@ -26,7 +26,7 @@ use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 
 use crate::Ctx;
-use crate::ssa::{Frame, SsaBlock, frame_offsets, frame_offsets_from};
+use crate::ssa::{Frame, Moves, SsaBlock};
 
 /// What [`FrameView`] asks of the target: read once from the context, since every
 /// round of the optimizer builds a view.
@@ -141,7 +141,8 @@ pub(crate) struct FrameView {
 impl FrameView {
     pub(crate) fn of(blocks: &[SsaBlock], target: &FrameTarget) -> FrameView {
         let Some(sp) = target.sp else { return FrameView::default() };
-        let entry = frame_offsets(blocks, sp, target.word_bytes);
+        let moves = Moves::of(blocks, target.word_bytes);
+        let entry = moves.offsets_from(&format!("{sp}.0"));
         let derived = derived_names(blocks, sp);
         let mut view = FrameView { sp: Some(sp), entry, regions: Vec::new(), derived, sp_in: Vec::new() };
         let unplaced = blocks.iter().flat_map(|b| {
@@ -152,9 +153,8 @@ impl FrameView {
         });
         for name in unplaced.filter(|n| root(n) == sp) {
             if view.place_name(name).is_none() {
-                let from = crate::ssa::frame_root(blocks, name, target.word_bytes);
-                let frame = frame_offsets_from(blocks, &from, target.word_bytes);
-                view.regions.push((from, frame));
+                let from = moves.root(name);
+                view.regions.push((from.to_string(), moves.offsets_from(from)));
             }
         }
         view.sp_in = view.stack_pointer_at_entries(blocks, sp);
@@ -314,23 +314,49 @@ struct Access<'b> {
     at: Va,
 }
 
+/// What every access to one slot says of it together.
+struct SlotUse<'b> {
+    slot: Slot,
+    /// The register all of them keep or put back, if it is one.
+    keeps: Option<&'b str>,
+    loaded: bool,
+    read: bool,
+    stores: Vec<Va>,
+}
+
 impl SlotRoles {
     pub(crate) fn of(blocks: &[SsaBlock], view: &FrameView, target: &FrameTarget) -> SlotRoles {
         let returns = blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(s.stmt, MicroStmt::Return(_)));
-        let seen = frame_accesses(blocks, view, target);
+        let mut seen: Vec<SlotUse> = Vec::new();
+        let mut index: HashMap<Slot, usize> = HashMap::new();
+        for a in frame_accesses(blocks, view, target) {
+            let i = *index.entry(a.slot.clone()).or_insert_with(|| {
+                seen.push(SlotUse { slot: a.slot, keeps: a.keeps, loaded: false, read: false, stores: Vec::new() });
+                seen.len() - 1
+            });
+            let slot = &mut seen[i];
+            slot.keeps = slot.keeps.filter(|k| a.keeps == Some(k));
+            slot.loaded |= a.load;
+            slot.read |= a.load && a.used;
+            if !a.load {
+                slot.stores.push(a.at);
+            }
+        }
+        let over = |slot: &Slot| {
+            let (base, off, bytes) = slot.clone();
+            seen.iter().filter(move |o| o.slot.0 == base && overlap(o.slot.1, o.slot.2, off, bytes))
+        };
         let mut roles = SlotRoles::default();
-        for s in seen.iter().filter(|s| !s.load && s.keeps.is_some()) {
-            let mut there = seen.iter().filter(|o| o.slot.0 == s.slot.0 && overlap(o.slot.1, o.slot.2, s.slot.1, s.slot.2));
-            let alone = there.clone().all(|o| o.slot == s.slot && o.keeps == s.keeps);
-            if alone && (!returns || there.any(|o| o.load)) && !roles.saves.contains(&s.slot) {
+        for s in seen.iter().filter(|s| s.keeps.is_some() && !s.stores.is_empty()) {
+            if over(&s.slot).count() == 1 && (!returns || s.loaded) {
                 roles.saves.push(s.slot.clone());
             }
         }
         let Some(word) = target.word_bytes.map(i128::from) else { return roles };
         let saves = roles.saves.clone();
         let written = |slot: &Slot| {
-            let mut there = seen.iter().filter(|o| o.slot.0 == slot.0 && overlap(o.slot.1, o.slot.2, slot.1, slot.2)).peekable();
-            there.peek().is_some() && there.all(|o| !o.load || !o.used) && !saves.contains(slot)
+            let mut there = over(slot).peekable();
+            there.peek().is_some() && there.all(|o| !o.read) && !saves.contains(slot)
         };
         for (base, sp, tail) in calls_from(blocks, view) {
             // A jump leaves the return address where this function's caller put it.
@@ -338,9 +364,7 @@ impl SlotRoles {
             let slot = |k: i128| (base.clone(), first + k * word, word);
             // One word nothing writes is what aligns the argument after it.
             let end = (0..).find(|k| !written(&slot(*k)) && !written(&slot(k + 1))).unwrap_or(0);
-            let given = (base.clone(), first, end * word);
-            let stores = seen.iter().filter(|s| !s.load && s.slot.0 == given.0 && overlap(s.slot.1, s.slot.2, given.1, given.2));
-            roles.arguments.extend(stores.map(|s| s.at));
+            roles.arguments.extend(over(&(base.clone(), first, end * word)).flat_map(|s| s.stores.iter().copied()));
         }
         roles
     }
