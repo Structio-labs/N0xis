@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -699,7 +699,7 @@
+     /// was never folded into a use, unless it is a copy, which stands where what it
+     /// copies does; and one for flags nothing reads, as `sub rsp,0x28` writes them.
+     fn all_as_written(&self, blocks: &[SsaBlock], sp: &str) -> bool {
+-        let at_origin = |v: &str| !matches!(root(v), "rsp" | "rbp") || self.offset(v, 0) == Some(0);
++        let at_origin = |v: &str| !matches!(root(v), "rsp" | "rbp") || self.offset(v, 0).is_some();
+         let all_at_origin = |e: &MicroExpr| {
+             let mut all = true;
+             crate::optimize::walk_expr_vars(e, &mut |v| all &= at_origin(v));

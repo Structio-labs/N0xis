@@ -686,6 +686,38 @@ impl SlotNames {
         i64::try_from(self.places.entry.wrap(place + i128::from(off) - origin)).ok()
     }
 
+    /// Is every slot called what it was called while a name was the offset its address
+    /// was formed with, from whichever version of `rsp` or `rbp` that was? See
+    /// [`slots_named_as_written`], which asks this of a function.
+    ///
+    /// Yes only where every such version an address may be formed from stands at the
+    /// origin: the offset from it is then the distance from the origin, whichever of
+    /// them it was. A name could be formed from any version something printed reads, so
+    /// this asks where each one read stands, and not only those now in an address: a
+    /// `lea rax,[rsp+8]` was folded into the access through `rax`. Two reads led to
+    /// no name: one that gives the stack pointer its next value, for such a definition
+    /// was never folded into a use, unless it is a copy, which stands where what it
+    /// copies does; and one for flags nothing reads, as `sub rsp,0x28` writes them.
+    fn all_as_written(&self, blocks: &[SsaBlock], sp: &str) -> bool {
+        let at_origin = |v: &str| !matches!(root(v), "rsp" | "rbp") || self.offset(v, 0) == Some(0);
+        let all_at_origin = |e: &MicroExpr| {
+            let mut all = true;
+            crate::optimize::walk_expr_vars(e, &mut |v| all &= at_origin(v));
+            all
+        };
+        let (read, _) = names_read(blocks);
+        blocks.iter().all(|b| {
+            let merged = b.phis.iter().filter(|p| !matches!(root(&p.dst), "rsp" | "rbp") && read.contains(p.dst.as_str()));
+            merged.flat_map(|p| &p.inputs).all(|i| at_origin(&i.value))
+                && b.condition.iter().all(all_at_origin)
+                && b.stmts.iter().all(|s| match &s.stmt {
+                    MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => true,
+                    MicroStmt::Assign { dst, .. } if root(dst) == n0xis_arch::FLAGS_VAR && !read.contains(dst.as_str()) => true,
+                    other => crate::optimize::stmt_read_exprs(other).into_iter().all(all_at_origin),
+                })
+        })
+    }
+
     /// `e` as a name and a constant away from it, as [`Frame`] reads one.
     pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
         self.places.entry.split(e)
@@ -751,6 +783,24 @@ impl SlotNames {
     pub(crate) fn is_joined(&self, sp_version: &str) -> bool {
         self.joined.contains(sp_version)
     }
+}
+
+/// Is every stack slot of the function called what it was called before slots were named
+/// from one origin ([`SlotNames`])? A name was the offset its address was formed with,
+/// so `local_18` could be two slots, and one slot `local_18` before a `push` and
+/// `local_20` after it. What a user saved under such a name can be said of the slot that
+/// has it now only where the answer here is yes; no is "not shown to be", for the
+/// function may still have a name that did not change.
+///
+/// It is asked of the form before propagation, whose addresses are the ones the code
+/// writes, and it is of these instructions: a build that ended the function elsewhere
+/// may have shown a slot of code that is not read here.
+pub fn slots_named_as_written(ctx: &Ctx, cfg: crate::CfgArtifact) -> Result<bool, crate::CoreError> {
+    // On another target no slot had a name, and none has one now.
+    let Some(sp @ "rsp") = ctx.arch.stack_pointer() else { return Ok(true) };
+    let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, cfg)?;
+    let ssa = crate::Pass::run(&crate::SsaPass, ctx, cfg)?;
+    Ok(ssa.raw_flow.slots.all_as_written(&ssa.blocks, sp))
 }
 
 /// Is `e` built only from the stack pointer and constants, at any depth? A one-level
@@ -1210,6 +1260,40 @@ mod tests {
         ];
         let text = printed(code, DecompStyle::Ssa);
         assert!(text.contains("return rcx;"), "the value stored there is lost: {text}");
+    }
+
+    /// A saved name may be placed only where every slot is called what it was while a
+    /// name was the offset as written. A `push` alone ends that: its store is 8 below
+    /// one depth, and the slot 8 below the next had the same name.
+    #[test]
+    fn slots_kept_their_names_only_where_one_place_addresses_them() {
+        let kept = |code: &[u8]| {
+            let snap = Snapshot::builder().region(Va(0x1000), code.to_vec()).build();
+            let arch = X64::new();
+            let ctx = Ctx::new(&snap, &arch);
+            let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), code.len())).unwrap();
+            super::slots_named_as_written(&ctx, cfg).unwrap()
+        };
+        const SUB_18: [u8; 4] = [0x48, 0x83, 0xec, 0x18];
+        const ADD_18: [u8; 4] = [0x48, 0x83, 0xc4, 0x18];
+        const STORE_8: [u8; 4] = [0x89, 0x4c, 0x24, 0x08]; // mov [rsp+8],ecx
+        const LOAD_8: [u8; 4] = [0x8b, 0x44, 0x24, 0x08]; // mov eax,[rsp+8]
+        const RET: [u8; 1] = [0xc3];
+        assert!(kept(&[&STORE_8[..], &LOAD_8, &RET].concat()), "a stack pointer that never moves");
+        assert!(kept(&[&SUB_18[..], &STORE_8, &LOAD_8, &ADD_18, &RET].concat()), "one place for the whole body");
+        // lea rax,[rsp+8]; mov [rax+4],ecx
+        let through = [0x48, 0x8d, 0x44, 0x24, 0x08, 0x89, 0x48, 0x04];
+        assert!(kept(&[&SUB_18[..], &through, &LOAD_8, &ADD_18, &RET].concat()), "an address formed from that place");
+
+        assert!(!kept(&[&STORE_8[..], &SUB_18, &LOAD_8, &ADD_18, &RET].concat()), "`local_8` before the move and after it are two slots");
+        assert!(!kept(&[&[0x53][..], &SUB_18, &STORE_8, &LOAD_8, &ADD_18, &[0x5b], &RET].concat()), "push rbx");
+        // push rbp; mov rbp,rsp; mov [rbp-8],ecx; mov eax,[rbp-8]; pop rbp
+        let framed = [0x55, 0x48, 0x89, 0xe5, 0x89, 0x4d, 0xf8, 0x8b, 0x45, 0xf8, 0x5d];
+        assert!(!kept(&[&framed[..], &RET].concat()), "the save of rbp and the slot at rbp-8 were both `local_neg_8`");
+        // mov rax,rsp; sub rsp,0x18; mov [rax+8],ecx
+        assert!(!kept(&[&[0x48, 0x89, 0xe0][..], &SUB_18, &[0x89, 0x48, 0x08], &LOAD_8, &ADD_18, &RET].concat()), "a copy of an earlier place");
+        // mov ecx,[rbp+8], with rbp the caller's
+        assert!(!kept(&[&SUB_18[..], &[0x8b, 0x4d, 0x08], &STORE_8, &LOAD_8, &ADD_18, &RET].concat()), "`rbp+8` was `local_8` whatever rbp held");
     }
 
     /// `push rax; lea rdx,[rsp+4]; mov rcx,rsp`: two slots four bytes apart, one by an

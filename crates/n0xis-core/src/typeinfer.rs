@@ -361,6 +361,14 @@ pub(crate) fn stack_local_name(offset: i64) -> String {
     format!("{prefix}{magnitude:x}")
 }
 
+/// Is `key` spelled as [`stack_local_name`] spells a slot, or as the naming before it
+/// did? A parameter debug info calls `local_time` is no slot, whatever it starts with.
+pub fn is_stack_local_name(key: &str) -> bool {
+    let Some(rest) = key.strip_prefix("local_") else { return false };
+    let hex = rest.strip_prefix("neg_").unwrap_or(rest);
+    u64::from_str_radix(hex, 16).is_ok_and(|magnitude| format!("{magnitude:x}") == hex)
+}
+
 /// Every slot a key spelled by the **earlier** stack-local naming could mean,
 /// by the name [`stack_local_name`] gives it now — `None` for a key that naming
 /// never produced.
@@ -2296,6 +2304,12 @@ mod tests {
     fn an_earlier_stack_local_key_names_the_slots_it_could_have_meant() {
         assert_eq!(earlier_stack_local_slots("local_8"), Some(vec![stack_local_name(8), stack_local_name(-8)]));
         assert_eq!(earlier_stack_local_slots("local_1f0"), Some(vec![stack_local_name(0x1f0), stack_local_name(-0x1f0)]));
+        for slot in ["local_0", "local_8", "local_neg_8", "local_1f0", "local_8000000000000000"] {
+            assert!(is_stack_local_name(slot), "{slot}");
+        }
+        for other in ["local_time", "local_neg_", "local_", "local_08", "local_A", "rcx", "v3", "@return"] {
+            assert!(!is_stack_local_name(other), "{other}");
+        }
         assert_eq!(earlier_stack_local_slots("local_0"), Some(vec![stack_local_name(0)]), "zero has no sign");
         assert_eq!(earlier_stack_local_slots("local_8000000000000000"), Some(vec![stack_local_name(i64::MIN)]));
         for never in ["local_neg_8", "local_08", "local_A", "local_+8", "local_", "local_8000000000000001", "rcx", "v3", "@return"] {

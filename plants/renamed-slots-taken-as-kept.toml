@@ -1,0 +1,6 @@
+why = "A function whose stack pointer moves between two uses of its slots is taken for one that names each slot as it did, so a name saved for a slot is put on another."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::slots_kept_their_names_only_where_one_place_addresses_them"
+message = "before the move and after it are two slots"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::all_as_written"]

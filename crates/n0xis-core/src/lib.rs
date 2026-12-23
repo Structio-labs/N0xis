@@ -141,6 +141,7 @@ pub use scan::{
     RegionState, ScanCriterion, ScanInput, ScanMatch, ScanPass, ScanReport, ScanState, ScanValue, Slot, ValueType, PREVIEW_LIMIT,
 };
 pub use signatures::{known_signature, KnownParam, KnownSignature};
+pub use frame::slots_named_as_written;
 pub use slice::{SliceArtifact, SliceNode, slice};
 pub use ssa::{Phi, PhiInput, SsaArtifact, SsaBlock, SsaPass, SsaStmt};
 pub use structure::{StructuredOutput, structure};
@@ -151,7 +152,7 @@ pub use rtti::{
 pub use switch::{ResolvedSwitch, SWITCH_CASE_CONFIDENCE, TableBases, TableBasesSource, TableEnd, UNGUARDED_TABLE, resolve_switch};
 pub use typeinfer::{
     CType, FieldAccess, LocalVar, ParamInfo, RecoveredSignature, RecoveredType, ReturnType,
-    TypeArtifact, TypeInferInput, TypeInferPass, abi_arg_registers, earlier_stack_local_slots,
+    TypeArtifact, TypeInferInput, TypeInferPass, abi_arg_registers, earlier_stack_local_slots, is_stack_local_name,
 };
 pub use trace::{NotFollowed, TraceArtifact, TraceInput, TraceNode, TracePass};
 pub use trampoline::{build_trampoline, near_jmp};
