@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+index daae2d2..fba8638 100644
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1145,7 +1145,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool)
+                 // general registers it would order their bits as integers, and there the
+                 // relation keeps its name.
+                 let bits = crate::floats::operand_bits(name)?;
+-                if !names.floats.shows(l, bits) && !names.floats.shows(r, bits) {
++                if false && !names.floats.shows(l, bits) && !names.floats.shows(r, bits) {
+                     return None;
+                 }
+                 render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))

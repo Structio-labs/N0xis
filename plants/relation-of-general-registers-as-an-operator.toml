@@ -1,0 +1,6 @@
+why = "rdi > rsi in C orders the bits of two doubles as integers, another relation"
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
+message = "bits in general registers"
+breaks = ["crates/n0xis-core/src/render.rs: render_computed"]

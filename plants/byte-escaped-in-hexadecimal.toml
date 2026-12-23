@@ -1,0 +1,6 @@
+why = "C takes every hexadecimal digit after the escape, the f of func with them"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::an_escape_ends_before_the_character_after_it"
+message = "[9a, 66, 75, 6e, 63]"
+breaks = ["crates/n0xis-core/src/decomp.rs: c_literal"]

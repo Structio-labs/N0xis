@@ -2676,10 +2676,10 @@ mod tests {
         let taken = [lea(0x1000, 0, 0x2000), vec![0xc3]].concat();
         let of = |data: &[u8]| text_beside(&taken, 0x2000, data, &crate::StringEnds::Nul, None);
         let word = "=== \u{6d4b}\u{8bd5} ===";
-        assert!(of(format!("{word}\0").as_bytes()).contains(&format!("return \"{word}\"")), "{}", of(format!("{word}\0").as_bytes()));
+        assert!(of(format!("{word}\0").as_bytes()).contains(&format!("return \"{word}\"")), "text past ASCII: {}", of(format!("{word}\0").as_bytes()));
         // One byte short of a character, and a character no text carries.
-        assert!(!of(b"abcd\xe6\xb5\0").contains("abcd"), "{}", of(b"abcd\xe6\xb5\0"));
-        assert!(!of("abcd\u{e000}\0".as_bytes()).contains("abcd"), "{}", of("abcd\u{e000}\0".as_bytes()));
+        assert!(!of(b"abcd\xe6\xb5\0").contains("abcd"), "one byte short of a character: {}", of(b"abcd\xe6\xb5\0"));
+        assert!(!of("abcd\u{e000}\0".as_bytes()).contains("abcd"), "a character no text carries: {}", of("abcd\u{e000}\0".as_bytes()));
         // By its length, whose first four bytes end inside a character.
         let ends = stated(&[(0x2000, 9)]);
         let text = text_beside(&taken, 0x2000, "ab\u{6d4b}\u{8bd5}!next".as_bytes(), &ends, None);

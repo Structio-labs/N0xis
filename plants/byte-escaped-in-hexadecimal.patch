@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 7fb1fb7..35539b9 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1246,7 +1246,7 @@ pub(crate) fn c_literal(text: &[u8]) -> String {
+                     lit.push(c);
+                     taken = n;
+                 }
+-                _ => lit.push_str(&format!("\\{b:03o}")),
++                _ => lit.push_str(&format!("\\x{b:02x}")),
+             },
+         }
+         at += taken;
