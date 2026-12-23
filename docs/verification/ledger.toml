@@ -149,7 +149,7 @@ says = "disasm prints the bytes of a jump table in the code as rows of data, one
 oracle = "nm (where each table's bytes are) and objdump (the instructions on both sides, started at the table's end) on oracle/base_switch.S"
 test = ["a_table_in_the_code_is_listed_as_data", "a_listing_says_where_it_did_not_look"]
 status = "verified"
-measured = "2026-12-23, against e9a4656, all the code of seven PE an MSVC build made (private, 38 MB of code, 29.8 of them one image), by the index: 1 109 tables of 82 698 bytes that the graphs read, every byte in one row of data, no target that is not the graph's case; 10 044 804 instruction rows outside the tables the same as before from the same address, 0 differ. Another 15 269 bytes are of tables in functions the graphs were not asked for; on five of the images their 25 jumps are all in a scan made from another disassembler's text, with the same table. The table of a jump in a process was listed on one ELF."
+measured = "2026-12-23, against e9a4656, all the code of seven PE an MSVC build made (private, 38 MB of code, 29.8 of them one image), by the index: 1 109 tables of 82 698 bytes that the graphs read, every byte in one row of data, no target that is not the graph's case; 10 044 804 instruction rows outside the tables the same as before from the same address, 0 differ. Another 15 269 bytes are of tables in functions the graphs were not asked for; their 175 jumps are all in a scan made from another disassembler's text, with the same table. The table of a jump in a process was listed on one ELF."
 
 [[claim]]
 id = "audit.profile-export-count"
@@ -331,6 +331,15 @@ oracle = "the processor running the printed bodies of oracle/o0_switch.c (gcc an
 status = "verified"
 test = ["a_printed_switch_selects_what_the_processor_selects"]
 measured = "2026-12-23, against cf1372c: the gcc -O0 table switches of the public decompiler test set selecting on the address 2 -> 0, its clang -O0 switches said to have no guard 4 -> 0; a 4.7 MB library an MSVC build made, 105 switches, those naming no value 5 -> 1, those selecting on an overwritten name with no word of it 2 -> 0; another Windows library, 71 switches, 1 -> 0. The public behaviour measurement (365 functions) unchanged."
+
+[[claim]]
+id = "decomp.switch-replaces-its-address"
+layer = "the decompiled body"
+says = "Beside a printed `switch` on a table's index the default and the structured styles print no statement that gives a value only the jump's address was worked out from; one that something printed reads, or that makes a call, stays. The `goto` style prints no switched expression and keeps them all."
+oracle = "a script that compares the bodies of the build before with the build after line by line: each line that differs is an assignment taken out, with its name nowhere in the text left"
+test = ["a_switch_leaves_no_word_of_the_address_it_replaced", "what_a_case_reads_of_the_dispatch_is_printed", "a_call_under_the_name_of_the_address_jumped_to_is_printed"]
+status = "verified"
+measured = "2026-12-23, against 786b0ad, 48 stripped programs of the public decompiler test set (gcc and clang, -O0, -O2, -O3), 3 101 functions: of 15 bodies with a table's `switch`, 28 lines taken out in the default style and 51 in the structured one, all of them assignments, no name of theirs left in the text; no other line of any body changed, and none in the `goto` style. @PE@"
 
 [[claim]]
 id = "decomp.no-phantom-copies"
