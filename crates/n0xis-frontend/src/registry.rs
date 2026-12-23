@@ -951,7 +951,7 @@ fn decomp_style(name: &str) -> Option<n0xis_core::DecompStyle> {
     DECOMP_STYLES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-/// The keys of every variable the function at `input` shows in any style —
+/// The variables the function at `input` shows in any style, by key —
 /// what a saved variable annotation is placed among
 /// (`AnnotationRecord::placed_vars`), by the decompile and by every
 /// `annotate` command alike, so a rename lands on the same slot whichever of
@@ -960,11 +960,13 @@ fn decomp_style(name: &str) -> Option<n0xis_core::DecompStyle> {
 /// Read from decompiles with no renames or types applied: a key is a
 /// variable's name before any rename, so renames cannot change the set, and
 /// the set is what decides where a saved rename goes — it cannot depend on one.
-fn function_var_keys(
+/// With them, whether the slots among them are called what they were before slots
+/// were named from one origin: a rename saved then is applied only where they are.
+fn function_vars(
     ctx: &n0xis_core::Ctx,
     input: n0xis_core::CfgInput,
     struct_defs: &std::collections::HashMap<String, BTreeMap<i64, String>>,
-) -> Result<std::collections::BTreeSet<String>, String> {
+) -> Result<n0xis_project::annotate::FunctionVars, String> {
     let none = std::collections::HashMap::new();
     let mut keys = std::collections::BTreeSet::new();
     for (_, style) in DECOMP_STYLES {
@@ -972,22 +974,35 @@ fn function_var_keys(
         let vars = pf.get("variables").and_then(|v| v.as_array()).ok_or_else(|| "the decompiler listed no variables".to_string())?;
         keys.extend(vars.iter().filter_map(|v| v.get("key").and_then(|k| k.as_str())).map(str::to_string));
     }
-    Ok(keys)
+    let (cfg, _) = n0xis_pipeline::cfg_cached(ctx, input).map_err(|e| e.to_string())?;
+    let slots_named_as_written = n0xis_core::slots_named_as_written(ctx, cfg).map_err(|e| e.to_string())?;
+    Ok(n0xis_project::annotate::FunctionVars { keys, slots_named_as_written })
 }
 
-/// [`function_var_keys`] for the function a request names (`addr` and an
+/// [`function_vars`] for the function a request names (`addr` and an
 /// image, as `decomp.pseudo` reads them).
-pub(crate) fn function_var_keys_at(args: &Value) -> Result<std::collections::BTreeSet<String>, String> {
-    let mut keys = None;
+pub(crate) fn function_vars_at(args: &Value) -> Result<n0xis_project::annotate::FunctionVars, String> {
+    let mut found = None;
     let answer = with_cfg_ctx(args, RttiUse::Answers, |ctx, input, _, _| {
         let struct_defs = n0xis_project::types_db::field_maps().into_iter().collect();
-        keys = Some(function_var_keys(ctx, input, &struct_defs));
+        found = Some(function_vars(ctx, input, &struct_defs));
         Response::success("", Value::Null)
     });
-    match (answer, keys) {
-        (_, Some(keys)) => keys,
+    match (answer, found) {
+        (_, Some(vars)) => vars,
         (Response::Err(f), None) => Err(format!("{}: {}", f.error.code, f.error.message)),
         (Response::Ok(_), None) => Err("the function could not be decompiled".to_string()),
+    }
+}
+
+/// Add to an answer about a function, as `waiting_vars`, the variable names and
+/// types its user saved that are applied to nothing in it. Absent when there are none.
+pub(crate) fn list_waiting(data: &mut Value, earlier: &[n0xis_project::annotate::EarlierVar]) {
+    let waiting = n0xis_project::annotate::waiting_vars(earlier);
+    if !waiting.is_empty()
+        && let Some(data) = data.as_object_mut()
+    {
+        data.insert("waiting_vars".to_string(), json!(waiting));
     }
 }
 
@@ -2203,14 +2218,14 @@ impl Plugin for AnalysisPasses {
                     // renames (fed into the pass / cache key) and its comment
                     // (rendered as a header after). Loaded once from `.n0x/`.
                     // Its variable keys are placed among the function's own
-                    // variables first: a key saved under the earlier stack-local
-                    // naming may mean either of two slots, and is applied only
-                    // where the function has one of them.
+                    // variables first: a key saved under an earlier naming of stack
+                    // locals may be another slot's name now, and is applied only
+                    // where the function shows which slot it meant.
                     //
                     // A store that cannot be read renders the function without
                     // it; `Registry::dispatch` puts the reason on the answer.
                     let rec = n0xis_project::annotate::get(scope, fn_start).unwrap_or(None);
-                    let placed = match rec.as_ref().map(|r| r.placed_vars(|| function_var_keys(ctx, input, &struct_defs).map(Some))) {
+                    let placed = match rec.as_ref().map(|r| r.placed_vars(|| function_vars(ctx, input, &struct_defs).map(Some))) {
                         None => n0xis_project::annotate::PlacedVars::default(),
                         Some(Ok(placed)) => placed,
                         Some(Err(e)) => return Response::error("decomp-failed", format!("the function's variables could not be listed to place its saved renames: {e}")),
@@ -2250,9 +2265,10 @@ impl Plugin for AnalysisPasses {
                         lines.append(arr);
                         *arr = lines;
                     }
+                    list_waiting(&mut val, &placed.earlier);
                     let resp = ok_json(n0xis_contracts::schema::v0::DECOMP_PSEUDO, val, label);
-                    // What became of a rename saved under the earlier naming is
-                    // said first: applied or not, the page alone cannot tell.
+                    // What became of a rename saved under an earlier naming is
+                    // said first: the page alone cannot tell.
                     let mut notes = placed.notes();
                     if style == n0xis_core::DecompStyle::Ssa && !explain {
                         notes.push("optimizer delta omitted (it measured larger than the pseudocode); pass explain:true, or use `ir.explain`".to_string());

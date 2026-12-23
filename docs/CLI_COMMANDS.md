@@ -1225,15 +1225,22 @@ Assert (or clear) a free-text comment at an address.
 Show the current facts + full history for one address.
 - Sources (optional): `--file` | `--pid` | `--snapshot` | `--remote-cmd`, and `--arch`; a `serve`
   session supplies its own. They say whose records are shown (a WebAssembly module's own, or the
-  native map). Stack locals were once named by the offset's magnitude (`local_8`
-  was both `+8` and `-8`; now `local_8` / `local_neg_8`). A variable name or type stored under
-  a key of that naming is kept apart, in `earlier_var_names` / `earlier_var_types`, and is never
-  read as a current key: it applies only where the function has exactly one of the slots it
-  could mean, and `meta.note` says what became of it — with the image, applied, ambiguous, or
-  absent; without one, the slots it could mean. The next variable write to that function with
-  the image stores a key that lands on one slot under that slot's name. A file from before
-  `var_key_version` reads unchanged and is only rewritten by a write; every record written now
-  carries `var_key_version: 2`.
+  native map). What a stack local's name says changed twice: it was the magnitude of the offset
+  its address was formed with (`local_8` was both `+8` and `-8`), then that offset with its sign
+  (one slot was `local_8` before a `push` and `local_10` after it), and is now the slot's
+  distance from one origin the function has. A variable name or type stored under a key of an
+  earlier naming is kept apart, in `earlier_var_names` / `earlier_var_types` (the first) and
+  `version_2_var_names` / `version_2_var_types` (the second), and is never read as a current
+  key: it applies only in a function whose slots are all shown to be called what they were, and
+  only on the one slot it could mean there. A function is shown to be that when everything it
+  forms from `rsp` or `rbp` is formed where the origin is: one `push` is enough for it not to
+  be. Those applied to nothing are listed in `waiting_vars`, here with the image, in the answer
+  of a variable write and in `decomp pseudo`: `field`, `key`, `value`, `key_version`, `why`
+  (`slots-renamed`, `ambiguous`, `taken`, `absent`, `unchecked`) and a `note` that says how to
+  set it again. Setting the same name on the slot it belongs to ends its wait. The next variable
+  write to that function with the image stores a key that lands on one slot under that slot's
+  name. A file of an earlier `var_key_version`, or from before it, reads unchanged and is only
+  rewritten by a write; every record written now carries `var_key_version: 3`.
 - An annotation store this build cannot read (a damaged file, a record of a newer
   `var_key_version`) is an error here and for every write, which never overwrites it; every
   other command still answers and names the error in `meta.note`.

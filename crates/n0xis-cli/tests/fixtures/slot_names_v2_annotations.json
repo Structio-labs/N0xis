@@ -1,0 +1,44 @@
+{
+  "0x1030": {
+    "va": "0x1030",
+    "var_names": {
+      "local_8": "late",
+      "rdi": "n"
+    },
+    "var_types": {
+      "local_8": "unsigned long"
+    },
+    "var_key_version": 2,
+    "history": [
+      {
+        "field": "var:local_8",
+        "new": "late",
+        "unix": 1798043205
+      },
+      {
+        "field": "vartype:local_8",
+        "new": "unsigned long",
+        "unix": 1798043205
+      },
+      {
+        "field": "var:rdi",
+        "new": "n",
+        "unix": 1798043205
+      }
+    ]
+  },
+  "0x10a4": {
+    "va": "0x10a4",
+    "var_names": {
+      "local_8": "given"
+    },
+    "var_key_version": 2,
+    "history": [
+      {
+        "field": "var:local_8",
+        "new": "given",
+        "unix": 1798043206
+      }
+    ]
+  }
+}

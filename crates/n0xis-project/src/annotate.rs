@@ -67,16 +67,15 @@ pub struct AnnotationChange {
 /// The current facts about one address, plus the full history that produced
 /// them. Any field can be absent (nothing asserted yet).
 ///
-/// Variable annotations live in two pairs of maps, one per naming of stack
-/// locals. A stack local's key is its synthesized name, and that name changed:
-/// it was `local_<hex>` of the offset's **magnitude**, so the slots at `+8` and
-/// `-8` were both `local_8`; it is now signed (`local_8`, `local_neg_8` —
-/// `typeinfer::stack_local_name`). A rename saved under `local_8` before the
-/// change may mean either slot, and read as a current key it silently lands on
-/// `+8`, a different variable. So a key of the earlier naming is never stored
-/// where current keys are: it is kept in [`Self::earlier_var_names`] /
-/// [`Self::earlier_var_types`] and placed by [`Self::placed_vars`] among the
-/// variables a function actually has. There is no version to consult in
+/// Variable annotations live in three pairs of maps, one per naming of stack
+/// locals. A stack local's key is its synthesized name, and what that name says
+/// changed twice ([`EarlierNaming`]): it was the **magnitude** of the offset its
+/// address was formed with, then that offset with its sign, and is now the slot's
+/// distance from one origin the function has. A key saved before a change may be
+/// the name of another slot now, and read as a current key it silently lands
+/// there. So a key of an earlier naming is never stored where current keys are: it
+/// is kept in the maps of its own naming and placed by [`Self::placed_vars`] among
+/// the variables a function actually has. There is no version to consult in
 /// memory; which map a key is in *is* which naming it was written under.
 ///
 /// On disk the record is [`RecordOnDisk`], which carries that version as
@@ -98,13 +97,19 @@ pub struct AnnotationRecord {
     /// displayed name (`local_78`, `rcx`, `v3`) → a C-type string, plus the
     /// reserved key `"@return"` for the return type. Parallel to [`Self::var_names`].
     pub var_types: BTreeMap<String, String>,
-    /// Renames stored under a key of the earlier stack-local naming that has
-    /// not been settled onto one slot: never applied as an exact key, only
-    /// placed by the earlier naming's rule ([`Self::placed_vars`]). Private, so
-    /// nothing outside this module can move a key between the two namings.
+    /// Renames stored under a key of [`EarlierNaming::Magnitude`] that has not
+    /// been settled onto one slot: never applied as an exact key, only placed by
+    /// that naming's rule ([`Self::placed_vars`]). Private, so nothing outside
+    /// this module can move a key between the namings.
     earlier_var_names: BTreeMap<String, String>,
     /// Types stored the same way. Parallel to [`Self::earlier_var_names`].
     earlier_var_types: BTreeMap<String, String>,
+    /// Renames stored under a key of [`EarlierNaming::AsWritten`], kept the same
+    /// way. Apart from the magnitude naming's, since `local_8` of one is not
+    /// `local_8` of the other and a record can hold both.
+    version_2_var_names: BTreeMap<String, String>,
+    /// Types stored the same way. Parallel to [`Self::version_2_var_names`].
+    version_2_var_types: BTreeMap<String, String>,
     /// User bookmark ("favorite") on this address — so a Bookmarks/Notes panel can
     /// list it even when nothing else is asserted here (a plain "remember this
     /// line/function"). A function rename or a line comment is already navigable;
@@ -113,10 +118,71 @@ pub struct AnnotationRecord {
     pub history: Vec<AnnotationChange>,
 }
 
-/// The variable-key naming every record is written under now: stack locals
-/// named by sign. A record without `var_key_version` is version 1, the
-/// magnitude naming; version 1 is never written.
-const VAR_KEY_VERSION: u64 = 2;
+/// The variable-key naming every record is written under now: a stack local is
+/// named by its distance from the function's one origin. A record without
+/// `var_key_version` is version 1. Only this version is written.
+const VAR_KEY_VERSION: u64 = 3;
+
+/// A naming of stack locals that is not the one of now. Each is what a file's
+/// `var_key_version` says its keys were written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlierNaming {
+    /// Version 1: the magnitude of the offset the address was formed with, so
+    /// `rsp + 8` and `rsp - 8` were both `local_8`.
+    Magnitude,
+    /// Version 2: that offset with its sign, from whichever register version the
+    /// address was formed from, so one slot was `local_8` before a `push` and
+    /// `local_10` after it, and two slots could share one name.
+    AsWritten,
+}
+
+impl EarlierNaming {
+    const ALL: [EarlierNaming; 2] = [EarlierNaming::Magnitude, EarlierNaming::AsWritten];
+
+    /// The naming a file of this version has its keys in; `None` is the one of
+    /// now. A version this build does not know is an error, not a guess: reading
+    /// a newer naming's keys by an older rule is the wrong answer the version
+    /// exists to prevent.
+    fn of_version(version: Option<u64>) -> std::result::Result<Option<EarlierNaming>, u64> {
+        match version {
+            None | Some(1) => Ok(Some(EarlierNaming::Magnitude)),
+            Some(2) => Ok(Some(EarlierNaming::AsWritten)),
+            Some(VAR_KEY_VERSION) => Ok(None),
+            Some(other) => Err(other),
+        }
+    }
+
+    fn version(self) -> u64 {
+        match self {
+            EarlierNaming::Magnitude => 1,
+            EarlierNaming::AsWritten => 2,
+        }
+    }
+
+    /// The slots a key of this naming could mean, as the offsets their addresses
+    /// were formed with. Those are the names the slots have now only in a function
+    /// whose slots kept theirs ([`FunctionVars::slots_named_as_written`]). A key
+    /// that naming never printed stands for itself.
+    fn candidates(self, key: &str) -> Vec<String> {
+        let slots = match self {
+            EarlierNaming::Magnitude => n0xis_core::earlier_stack_local_slots(key),
+            EarlierNaming::AsWritten => None,
+        };
+        slots.unwrap_or_else(|| vec![key.to_string()])
+    }
+}
+
+/// The variables a function has, as a saved annotation is placed among them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FunctionVars {
+    /// The key of each, under the naming of now.
+    pub keys: BTreeSet<String>,
+    /// Every stack slot of the function is shown to be called what it was called
+    /// while a name was the offset its address was formed with
+    /// (`n0xis_core::slots_named_as_written`). Where it is not, a key of an earlier
+    /// naming may be the name of another slot now, and is applied to none.
+    pub slots_named_as_written: bool,
+}
 
 /// An [`AnnotationRecord`] as `annotations.json` (and every answer that
 /// carries a record) spells it.
@@ -137,8 +203,13 @@ struct RecordOnDisk {
     earlier_var_names: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     earlier_var_types: BTreeMap<String, String>,
-    /// Which naming the keys of `var_names` / `var_types` were written under.
-    /// Absent: version 1, a file from before the field.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    version_2_var_names: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    version_2_var_types: BTreeMap<String, String>,
+    /// Which naming the keys of `var_names` / `var_types` were written under
+    /// ([`EarlierNaming::of_version`]). Absent: version 1, a file from before the
+    /// field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     var_key_version: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -150,12 +221,13 @@ struct RecordOnDisk {
 impl TryFrom<RecordOnDisk> for AnnotationRecord {
     type Error = String;
 
-    /// A version-1 record's keys are sorted by naming as they are read: every
-    /// key the naming change reinterprets goes to the earlier maps, and the
-    /// rest — keys the two namings spell alike — stay exact. A version this
-    /// build does not know is an error, not a guess: reading a newer naming's
-    /// keys by an older rule is the wrong answer the version exists to prevent.
+    /// The keys of a record of an earlier version are sorted by naming as they are
+    /// read: every stack local's goes to the maps of the naming it was written
+    /// under, and the rest, which all namings spell alike, stay exact.
     fn try_from(d: RecordOnDisk) -> std::result::Result<Self, String> {
+        let written_under = EarlierNaming::of_version(d.var_key_version).map_err(|other| {
+            format!("the record at {} has var_key_version {other}, which is newer than this build reads (it knows 1 to {VAR_KEY_VERSION})", d.va)
+        })?;
         let mut record = AnnotationRecord {
             va: d.va,
             name: d.name,
@@ -165,33 +237,26 @@ impl TryFrom<RecordOnDisk> for AnnotationRecord {
             var_types: d.var_types,
             earlier_var_names: d.earlier_var_names,
             earlier_var_types: d.earlier_var_types,
+            version_2_var_names: d.version_2_var_names,
+            version_2_var_types: d.version_2_var_types,
             bookmark: d.bookmark,
             history: d.history,
         };
-        match d.var_key_version {
-            None | Some(1) => {
-                for which in VarMap::BOTH {
-                    let reinterpreted: Vec<String> = which.of(&record).keys().filter(|k| reinterpreted(k)).cloned().collect();
-                    for key in reinterpreted {
-                        let value = which.of_mut(&mut record).remove(&key).unwrap_or_default();
-                        if which.earlier_mut(&mut record).insert(key.clone(), value).is_some() {
-                            // Only a hand-edited file can get here; dropping either
-                            // value would lose one the user saved.
-                            return Err(format!(
-                                "the record at {} holds `{key}` both as a version-1 key and under earlier_var_{}s",
-                                record.va,
-                                which.label()
-                            ));
-                        }
-                    }
+        let Some(naming) = written_under else { return Ok(record) };
+        for which in VarMap::BOTH {
+            let (locals, rest): (BTreeMap<String, String>, _) = std::mem::take(which.of_mut(&mut record)).into_iter().partition(|(key, _)| n0xis_core::is_stack_local_name(key));
+            *which.of_mut(&mut record) = rest;
+            for (key, value) in locals {
+                if which.earlier_mut(naming, &mut record).insert(key.clone(), value).is_some() {
+                    // Only a hand-edited file can get here; dropping either
+                    // value would lose one the user saved.
+                    return Err(format!(
+                        "the record at {} holds the {} of `{key}` twice under the naming of version {}",
+                        record.va,
+                        which.label(),
+                        naming.version()
+                    ));
                 }
-            }
-            Some(VAR_KEY_VERSION) => {}
-            Some(other) => {
-                return Err(format!(
-                    "the record at {} has var_key_version {other}, which is newer than this build reads (it knows 1 and {VAR_KEY_VERSION})",
-                    record.va
-                ));
             }
         }
         Ok(record)
@@ -209,25 +274,13 @@ impl From<AnnotationRecord> for RecordOnDisk {
             var_types: r.var_types,
             earlier_var_names: r.earlier_var_names,
             earlier_var_types: r.earlier_var_types,
+            version_2_var_names: r.version_2_var_names,
+            version_2_var_types: r.version_2_var_types,
             var_key_version: Some(VAR_KEY_VERSION),
             bookmark: r.bookmark,
             history: r.history,
         }
     }
-}
-
-/// Whether the naming change gave `key` a different reading: the earlier
-/// naming printed it, and the slots it meant are not just itself (`local_8`
-/// was `+8` or `-8`; `local_0` is `local_0` either way).
-fn reinterpreted(key: &str) -> bool {
-    n0xis_core::earlier_stack_local_slots(key).is_some_and(|slots| !(slots.len() == 1 && slots[0] == key))
-}
-
-/// The slots an earlier-naming key could mean, by their current names. A key
-/// that reached the earlier maps by hand without being one of that naming's
-/// stands for itself.
-fn earlier_candidates(key: &str) -> Vec<String> {
-    n0xis_core::earlier_stack_local_slots(key).unwrap_or_else(|| vec![key.to_string()])
 }
 
 /// One of a record's two kinds of variable annotation.
@@ -255,19 +308,28 @@ impl VarMap {
         }
     }
 
-    /// The earlier-naming map.
-    fn earlier(self, record: &AnnotationRecord) -> &BTreeMap<String, String> {
-        match self {
-            VarMap::Names => &record.earlier_var_names,
-            VarMap::Types => &record.earlier_var_types,
+    /// The map of keys written under an earlier naming.
+    fn earlier(self, naming: EarlierNaming, record: &AnnotationRecord) -> &BTreeMap<String, String> {
+        match (naming, self) {
+            (EarlierNaming::Magnitude, VarMap::Names) => &record.earlier_var_names,
+            (EarlierNaming::Magnitude, VarMap::Types) => &record.earlier_var_types,
+            (EarlierNaming::AsWritten, VarMap::Names) => &record.version_2_var_names,
+            (EarlierNaming::AsWritten, VarMap::Types) => &record.version_2_var_types,
         }
     }
 
-    fn earlier_mut(self, record: &mut AnnotationRecord) -> &mut BTreeMap<String, String> {
-        match self {
-            VarMap::Names => &mut record.earlier_var_names,
-            VarMap::Types => &mut record.earlier_var_types,
+    fn earlier_mut(self, naming: EarlierNaming, record: &mut AnnotationRecord) -> &mut BTreeMap<String, String> {
+        match (naming, self) {
+            (EarlierNaming::Magnitude, VarMap::Names) => &mut record.earlier_var_names,
+            (EarlierNaming::Magnitude, VarMap::Types) => &mut record.earlier_var_types,
+            (EarlierNaming::AsWritten, VarMap::Names) => &mut record.version_2_var_names,
+            (EarlierNaming::AsWritten, VarMap::Types) => &mut record.version_2_var_types,
         }
+    }
+
+    /// Every key of `record` written under an earlier naming, with its naming.
+    fn earlier_keys(self, record: &AnnotationRecord) -> impl Iterator<Item = (EarlierNaming, &String, &String)> {
+        EarlierNaming::ALL.into_iter().flat_map(move |naming| self.earlier(naming, record).iter().map(move |(k, v)| (naming, k, v)))
     }
 
     fn of_placed(self, placed: &mut PlacedVars) -> &mut BTreeMap<String, String> {
@@ -316,6 +378,9 @@ pub enum EarlierOutcome {
     Taken(String),
     /// The function has none of the candidates.
     Absent,
+    /// The function's slots are not shown to have the names they had, so the key
+    /// may be another slot's name now: applied to none, whichever it has.
+    SlotsRenamed,
     /// No function was looked at (no image was named).
     Unchecked,
 }
@@ -324,11 +389,29 @@ pub enum EarlierOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EarlierVar {
     which: VarMap,
+    pub naming: EarlierNaming,
     pub key: String,
     pub value: String,
-    /// The slots the key could mean, by their current names.
+    /// The slots the key could mean ([`EarlierNaming::candidates`]).
     pub candidates: Vec<String>,
     pub outcome: EarlierOutcome,
+}
+
+/// A saved variable name or type that is applied to no variable, as an answer
+/// about the function lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WaitingVar {
+    /// `"name"` or `"type"`.
+    pub field: &'static str,
+    /// The variable's name when it was saved.
+    pub key: String,
+    pub value: String,
+    /// The `var_key_version` whose naming `key` is in.
+    pub key_version: u64,
+    /// `slots-renamed`, `ambiguous`, `taken`, `absent` or `unchecked`.
+    pub why: &'static str,
+    /// The same said in a sentence, with how to set it again.
+    pub note: String,
 }
 
 impl EarlierVar {
@@ -340,30 +423,67 @@ impl EarlierVar {
     /// The sentence every answer that shows the function's annotations
     /// carries for it — the decompile, `annotate show`, a variable write.
     pub fn note(&self) -> String {
-        let EarlierVar { which, key, value, candidates, outcome } = self;
-        let field = which.label();
-        let head = format!(
-            "variable {field} `{value}` is stored under `{key}`, a key of the earlier stack-local naming, which gave {} that one name",
-            quoted(candidates)
-        );
+        let EarlierVar { which, naming, key, value, candidates, outcome } = self;
+        let (field, command) = (which.label(), which.command());
+        let head = match naming {
+            EarlierNaming::Magnitude => format!(
+                "variable {field} `{value}` is stored under `{key}`, a key of the earlier stack-local naming, which gave {} that one name",
+                quoted(candidates)
+            ),
+            EarlierNaming::AsWritten => format!("variable {field} saved under an earlier slot naming: `{key}` = `{value}`"),
+        };
         match outcome {
             EarlierOutcome::Applied(slot) => format!(
                 "{head}; this function has only `{slot}`, so it is applied there, and the next variable write to this function stores it under `{slot}`"
             ),
             EarlierOutcome::Ambiguous(present) => format!(
-                "{head}; this function has {}, so it is applied to none — re-apply it to the one it meant (`{} --var <one> --value '{value}'`)",
-                quoted(present),
-                which.command()
+                "{head}; this function has {}, so it is applied to none — re-apply it to the one it meant (`{command} --var <one> --value '{value}'`)",
+                quoted(present)
             ),
             EarlierOutcome::Taken(slot) => format!(
                 "{head}; this function has only `{slot}`, which has its own {field} stored under that name, so `{key}` is not applied"
             ),
-            EarlierOutcome::Absent => format!("{head}; this function has none of them, so it is not applied"),
+            EarlierOutcome::Absent => {
+                let none = if candidates.len() == 1 { format!("no `{}`", candidates[0]) } else { "none of them".to_string() };
+                format!("{head}; this function has {none}, so it is not applied")
+            }
+            EarlierOutcome::SlotsRenamed => format!(
+                "{head}; slots of this function may have other names now, so it is applied to none — set it again on the slot it belongs to (`{command} --var <slot> --value '{value}'`)"
+            ),
             EarlierOutcome::Unchecked => {
-                format!("{head}; it applies only where the function has exactly one of them — name the image (`--file`) to see which")
+                format!("{head}; it applies only where the function shows which slot it meant — name the image (`--file`) to see")
             }
         }
     }
+
+    /// The entry an answer lists it by, unless it is applied.
+    pub fn waiting(&self) -> Option<WaitingVar> {
+        let why = match &self.outcome {
+            EarlierOutcome::Applied(_) => return None,
+            EarlierOutcome::Ambiguous(_) => "ambiguous",
+            EarlierOutcome::Taken(_) => "taken",
+            EarlierOutcome::Absent => "absent",
+            EarlierOutcome::SlotsRenamed => "slots-renamed",
+            EarlierOutcome::Unchecked => "unchecked",
+        };
+        Some(WaitingVar { field: self.field(), key: self.key.clone(), value: self.value.clone(), key_version: self.naming.version(), why, note: self.note() })
+    }
+
+    /// Is it applied under the very name it was saved under? The page then shows
+    /// what the user saved where they saved it, and there is nothing to say.
+    fn applied_as_saved(&self) -> bool {
+        self.naming == EarlierNaming::AsWritten && matches!(self.outcome, EarlierOutcome::Applied(_))
+    }
+}
+
+/// One sentence per annotation of an earlier naming that has something to say.
+pub fn earlier_notes(earlier: &[EarlierVar]) -> Vec<String> {
+    earlier.iter().filter(|e| !e.applied_as_saved()).map(EarlierVar::note).collect()
+}
+
+/// Those applied to no variable, as an answer lists them.
+pub fn waiting_vars(earlier: &[EarlierVar]) -> Vec<WaitingVar> {
+    earlier.iter().filter_map(EarlierVar::waiting).collect()
 }
 
 fn quoted(names: &[String]) -> String {
@@ -381,9 +501,9 @@ pub struct PlacedVars {
 }
 
 impl PlacedVars {
-    /// One sentence per earlier-naming annotation.
+    /// See [`earlier_notes`].
     pub fn notes(&self) -> Vec<String> {
-        self.earlier.iter().map(EarlierVar::note).collect()
+        earlier_notes(&self.earlier)
     }
 }
 
@@ -393,20 +513,30 @@ impl PlacedVars {
 pub struct VarWrite {
     pub record: AnnotationRecord,
     pub earlier: Vec<EarlierVar>,
+    /// The keys of earlier namings whose value this write set again, and which so
+    /// no longer wait.
+    pub replaced: Vec<String>,
 }
 
 impl AnnotationRecord {
-    /// **The** earlier naming's rule: where entry `key` of the earlier map
-    /// `which` lands among `function_vars` (the keys of the variables the
-    /// function has; `None` when there is no function to look at). Every
-    /// reader of a record's variable annotations and the rekeying on write
-    /// ask here.
-    fn place_earlier(&self, which: VarMap, key: &str, function_vars: Option<&BTreeSet<String>>) -> EarlierOutcome {
-        let Some(vars) = function_vars else { return EarlierOutcome::Unchecked };
-        let present: Vec<String> = earlier_candidates(key).into_iter().filter(|s| vars.contains(s)).collect();
+    /// **The** rule of the earlier namings: where the entry `key` that
+    /// `naming` wrote in `which` lands among the variables the function has
+    /// (`None` when there is no function to look at). Every reader of a record's
+    /// variable annotations and the rekeying on write ask here.
+    fn place_earlier(&self, which: VarMap, naming: EarlierNaming, key: &str, function: Option<&FunctionVars>) -> EarlierOutcome {
+        let Some(function) = function else { return EarlierOutcome::Unchecked };
+        if !function.slots_named_as_written {
+            return EarlierOutcome::SlotsRenamed;
+        }
+        let present: Vec<String> = naming.candidates(key).into_iter().filter(|s| function.keys.contains(s)).collect();
+        // What was saved later says more: the current naming's value, then the one
+        // saved while names were as written.
+        let taken = |slot: &String| {
+            which.of(self).contains_key(slot) || (naming == EarlierNaming::Magnitude && which.earlier(EarlierNaming::AsWritten, self).contains_key(slot))
+        };
         match present.as_slice() {
             [] => EarlierOutcome::Absent,
-            [slot] if which.of(self).contains_key(slot) => EarlierOutcome::Taken(slot.clone()),
+            [slot] if taken(slot) => EarlierOutcome::Taken(slot.clone()),
             [slot] => EarlierOutcome::Applied(slot.clone()),
             _ => EarlierOutcome::Ambiguous(present),
         }
@@ -416,42 +546,38 @@ impl AnnotationRecord {
     /// variables: it holds an earlier-naming one. A record without one applies
     /// the same whatever the function has.
     pub fn needs_function_vars(&self) -> bool {
-        !(self.earlier_var_names.is_empty() && self.earlier_var_types.is_empty())
+        VarMap::BOTH.into_iter().any(|which| which.earlier_keys(self).next().is_some())
     }
 
     /// This record's variable annotations placed among the variables the
     /// function has. Exact keys apply as they are; an earlier-naming key
     /// lands per [`Self::place_earlier`] and is reported either way.
-    /// `function_vars` answers the variables' keys, or `None` when there is no
-    /// function to look at; it is called only when the record holds an
+    /// `function_vars` answers the function's variables, or `None` when there is
+    /// no function to look at; it is called only when the record holds an
     /// earlier-naming annotation ([`Self::needs_function_vars`]), so a reader
     /// pays for listing the variables only when the answer can change.
     pub fn placed_vars<E>(
         &self,
-        function_vars: impl FnOnce() -> std::result::Result<Option<BTreeSet<String>>, E>,
+        function_vars: impl FnOnce() -> std::result::Result<Option<FunctionVars>, E>,
     ) -> std::result::Result<PlacedVars, E> {
         let vars = if self.needs_function_vars() { function_vars()? } else { None };
         Ok(self.place_among(vars.as_ref()))
     }
 
-    fn place_among(&self, function_vars: Option<&BTreeSet<String>>) -> PlacedVars {
-        let mut out = PlacedVars::default();
+    fn place_among(&self, function: Option<&FunctionVars>) -> PlacedVars {
+        let mut out = PlacedVars { var_names: self.var_names.clone(), var_types: self.var_types.clone(), earlier: Vec::new() };
         for which in VarMap::BOTH {
-            for (key, value) in which.of(self) {
-                which.of_placed(&mut out).insert(key.clone(), value.clone());
-            }
-        }
-        for which in VarMap::BOTH {
-            for (key, value) in which.earlier(self) {
-                let outcome = self.place_earlier(which, key, function_vars);
+            for (naming, key, value) in which.earlier_keys(self) {
+                let outcome = self.place_earlier(which, naming, key, function);
                 if let EarlierOutcome::Applied(slot) = &outcome {
                     which.of_placed(&mut out).insert(slot.clone(), value.clone());
                 }
                 out.earlier.push(EarlierVar {
                     which,
+                    naming,
                     key: key.clone(),
                     value: value.clone(),
-                    candidates: earlier_candidates(key),
+                    candidates: naming.candidates(key),
                     outcome,
                 });
             }
@@ -459,30 +585,57 @@ impl AnnotationRecord {
         out
     }
 
-    /// Settle what `function_vars` can settle: every earlier-naming entry that
-    /// lands on one slot moves to the exact map under that slot's name,
-    /// recorded in history as `var-key` / `vartype-key` (old key → new key).
+    /// Settle what the function can settle: every earlier-naming entry that
+    /// lands on one slot moves to the exact map under that slot's name.
     /// The value is untouched, and every other earlier entry stays where it is;
     /// nothing is ever dropped.
-    fn rekey(&mut self, function_vars: Option<&BTreeSet<String>>) {
-        let moves: Vec<(VarMap, String, String)> = VarMap::BOTH
-            .into_iter()
-            .flat_map(|which| which.earlier(self).keys().map(move |k| (which, k.clone())))
-            .filter_map(|(which, key)| match self.place_earlier(which, &key, function_vars) {
-                EarlierOutcome::Applied(slot) => Some((which, key, slot)),
-                _ => None,
-            })
-            .collect();
-        for (which, key, slot) in moves {
-            let Some(value) = which.earlier_mut(self).remove(&key) else { continue };
-            which.of_mut(self).insert(slot.clone(), value);
+    fn rekey(&mut self, function: Option<&FunctionVars>) {
+        let mut moves: Vec<(VarMap, EarlierNaming, String, String)> = Vec::new();
+        for which in VarMap::BOTH {
+            for (naming, key, _) in which.earlier_keys(self) {
+                if let EarlierOutcome::Applied(slot) = self.place_earlier(which, naming, key, function) {
+                    moves.push((which, naming, key.clone(), slot));
+                }
+            }
+        }
+        for (which, naming, key, slot) in moves {
+            if let Some(value) = self.take_earlier(which, naming, &key, &slot) {
+                which.of_mut(self).insert(slot, value);
+            }
+        }
+    }
+
+    /// Take an earlier-naming entry out, whose value is `slot`'s from now on,
+    /// recorded in history as `var-key` / `vartype-key` (old key → new key) unless
+    /// the two are spelled alike.
+    fn take_earlier(&mut self, which: VarMap, naming: EarlierNaming, key: &str, slot: &str) -> Option<String> {
+        let value = which.earlier_mut(naming, self).remove(key)?;
+        if key != slot {
             self.history.push(AnnotationChange {
                 field: format!("{}-key", which.history_prefix()),
-                old: Some(key),
-                new: Some(slot),
+                old: Some(key.to_string()),
+                new: Some(slot.to_string()),
                 unix: now_unix_secs(),
             });
         }
+        Some(value)
+    }
+
+    /// `value` was just set on `slot`: the waiting entry it replaces waits no
+    /// longer. That is the one saved with this very value, for a user who finds
+    /// `local_18` = `count` waiting sets `count` on the slot it belongs to; under the
+    /// same name if there is one, and otherwise only where one entry has the value,
+    /// for of two the write does not say which it meant. An entry with another value
+    /// is about another slot, whatever its key, and stays. Returns the keys taken.
+    fn settle_replaced(&mut self, which: VarMap, slot: &str, value: &str) -> Vec<String> {
+        let mut same: Vec<(EarlierNaming, String)> =
+            which.earlier_keys(self).filter(|(_, _, v)| *v == value).map(|(naming, key, _)| (naming, key.clone())).collect();
+        if same.iter().any(|(_, key)| key == slot) {
+            same.retain(|(_, key)| key == slot);
+        } else if same.len() > 1 {
+            return Vec::new();
+        }
+        same.into_iter().filter_map(|(naming, key)| self.take_earlier(which, naming, &key, slot).map(|_| key)).collect()
     }
 }
 
@@ -704,7 +857,7 @@ pub fn set_comment(scope: &Scope, va: Va, comment: Option<String>) -> Result<Ann
 /// (`local_78`, `rcx`, `v3`). Appended to history as `var:<key>` so the rename is
 /// versioned truth like every other annotation.
 ///
-/// `function_vars` answers the keys of the variables the function has, or
+/// `function_vars` answers the variables the function has, or
 /// `None` when there is no function to look at; it is asked only when the
 /// record holds an earlier-naming annotation. With them, each such
 /// annotation that lands on one slot is first settled under that slot's name
@@ -714,7 +867,7 @@ pub fn set_var_name<E: std::fmt::Display>(
     va: Va,
     key: &str,
     value: Option<String>,
-    function_vars: impl FnOnce() -> std::result::Result<Option<BTreeSet<String>>, E>,
+    function_vars: impl FnOnce() -> std::result::Result<Option<FunctionVars>, E>,
 ) -> Result<VarWrite> {
     set_var(scope, va, VarMap::Names, key, value, function_vars)
 }
@@ -728,7 +881,7 @@ pub fn set_var_type<E: std::fmt::Display>(
     va: Va,
     key: &str,
     value: Option<String>,
-    function_vars: impl FnOnce() -> std::result::Result<Option<BTreeSet<String>>, E>,
+    function_vars: impl FnOnce() -> std::result::Result<Option<FunctionVars>, E>,
 ) -> Result<VarWrite> {
     set_var(scope, va, VarMap::Types, key, value, function_vars)
 }
@@ -739,7 +892,7 @@ fn set_var<E: std::fmt::Display>(
     which: VarMap,
     key: &str,
     value: Option<String>,
-    function_vars: impl FnOnce() -> std::result::Result<Option<BTreeSet<String>>, E>,
+    function_vars: impl FnOnce() -> std::result::Result<Option<FunctionVars>, E>,
 ) -> Result<VarWrite> {
     let mut all = load_all(scope)?;
     let record = all.entry(va.to_string()).or_insert_with(|| AnnotationRecord { va, ..Default::default() });
@@ -768,7 +921,11 @@ fn set_var<E: std::fmt::Display>(
             }
         }
     }
-    let write = VarWrite { record: record.clone(), earlier: record.place_among(vars.as_ref()).earlier };
+    let replaced = match which.of(record).get(key).cloned() {
+        Some(set) => record.settle_replaced(which, key, &set),
+        None => Vec::new(),
+    };
+    let write = VarWrite { record: record.clone(), earlier: record.place_among(vars.as_ref()).earlier, replaced };
     save_all(scope, &all)?;
     Ok(write)
 }
@@ -936,8 +1093,14 @@ mod tests {
         });
     }
 
-    fn vars(keys: &[&str]) -> BTreeSet<String> {
-        keys.iter().map(|k| k.to_string()).collect()
+    /// A function whose slots are called what they always were.
+    fn vars(keys: &[&str]) -> FunctionVars {
+        FunctionVars { keys: keys.iter().map(|k| k.to_string()).collect(), slots_named_as_written: true }
+    }
+
+    /// One whose slots are not shown to be.
+    fn renamed_vars(keys: &[&str]) -> FunctionVars {
+        FunctionVars { slots_named_as_written: false, ..vars(keys) }
     }
 
     fn names(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -963,38 +1126,39 @@ mod tests {
     }
 
     /// The four places a version-1 `local_<hex>` can land, by which of its two
-    /// slots the function has — every one reported — and the keys the change
-    /// did not touch, exact and silent.
+    /// slots the function has — every one reported — a slot's key that naming
+    /// never printed, which stands for itself, and a register's, exact and silent.
     #[test]
     fn an_earlier_stack_local_key_lands_by_the_slots_the_function_has() {
         let record = version_1(&[("local_8", "saved"), ("rcx", "counter"), ("local_neg_10", "kept")]);
-        let untouched = names(&[("rcx", "counter"), ("local_neg_10", "kept")]);
+        let untouched = names(&[("rcx", "counter")]);
+        let never_printed = ("local_neg_10", &EarlierOutcome::Absent);
 
         let only_above = placed(&record, Some(&["local_8", "rcx"]));
-        assert_eq!(only_above.var_names, names(&[("local_8", "saved"), ("rcx", "counter"), ("local_neg_10", "kept")]));
-        assert_eq!(outcomes(&only_above), vec![("local_8", &EarlierOutcome::Applied("local_8".into()))]);
+        assert_eq!(only_above.var_names, names(&[("local_8", "saved"), ("rcx", "counter")]));
+        assert_eq!(outcomes(&only_above), vec![("local_8", &EarlierOutcome::Applied("local_8".into())), never_printed]);
 
         let only_below = placed(&record, Some(&["local_neg_8", "rcx"]));
-        assert_eq!(only_below.var_names, names(&[("local_neg_8", "saved"), ("rcx", "counter"), ("local_neg_10", "kept")]));
-        assert_eq!(outcomes(&only_below), vec![("local_8", &EarlierOutcome::Applied("local_neg_8".into()))]);
+        assert_eq!(only_below.var_names, names(&[("local_neg_8", "saved"), ("rcx", "counter")]));
+        assert_eq!(outcomes(&only_below), vec![("local_8", &EarlierOutcome::Applied("local_neg_8".into())), never_printed]);
 
         let both = placed(&record, Some(&["local_8", "local_neg_8"]));
         assert_eq!(both.var_names, untouched, "applied to neither");
         let both_slots = vec!["local_8".to_string(), "local_neg_8".to_string()];
-        assert_eq!(outcomes(&both), vec![("local_8", &EarlierOutcome::Ambiguous(both_slots))]);
+        assert_eq!(outcomes(&both), vec![("local_8", &EarlierOutcome::Ambiguous(both_slots)), never_printed]);
         let note = &both.notes()[0];
         assert!(note.contains("`local_8`") && note.contains("`local_neg_8`") && note.contains("saved"), "{note}");
 
         let neither = placed(&record, Some(&["local_10"]));
         assert_eq!(neither.var_names, untouched);
-        assert_eq!(outcomes(&neither), vec![("local_8", &EarlierOutcome::Absent)]);
+        assert_eq!(outcomes(&neither), vec![("local_8", &EarlierOutcome::Absent), never_printed]);
     }
 
     /// A key written now is exact: `local_8` is the `+8` slot, though the
     /// function has `-8` too, and nothing about it depends on the function.
     #[test]
     fn a_current_stack_local_key_is_exact() {
-        let json = serde_json::json!({ "va": "0x1000", "var_names": { "local_8": "now" }, "var_key_version": 2 });
+        let json = serde_json::json!({ "va": "0x1000", "var_names": { "local_8": "now" }, "var_key_version": 3 });
         let record: AnnotationRecord = serde_json::from_value(json).unwrap();
         assert!(!record.needs_function_vars(), "nothing in it depends on the function");
         let both = placed(&record, Some(&["local_8", "local_neg_8"]));
@@ -1018,27 +1182,129 @@ mod tests {
         assert_eq!(outcomes(&unchecked), vec![("local_8", &EarlierOutcome::Unchecked)]);
     }
 
-    /// Reading a version-1 record sorts its keys by naming: a key the change
-    /// reinterprets goes aside, one the two namings spell alike stays exact.
-    /// Every record is written as version 2 and reads back the same; a
+    /// Reading a version-1 record sorts its keys by naming: a stack slot's goes
+    /// aside, one that names no slot stays exact.
+    /// Every record is written as version 3 and reads back the same; a
     /// version this build does not know is refused.
     #[test]
-    fn a_version_1_record_reads_into_two_namings_and_writes_as_version_2() {
+    fn a_version_1_record_reads_into_two_namings_and_writes_as_version_3() {
         let record = version_1(&[("local_8", "a"), ("local_0", "b"), ("local_neg_8", "c"), ("rcx", "d"), ("local_8000000000000000", "e")]);
-        assert_eq!(record.var_names, names(&[("local_0", "b"), ("local_neg_8", "c"), ("rcx", "d")]));
-        assert_eq!(record.earlier_var_names, names(&[("local_8", "a"), ("local_8000000000000000", "e")]));
+        assert_eq!(record.var_names, names(&[("rcx", "d")]));
+        assert_eq!(record.earlier_var_names, names(&[("local_8", "a"), ("local_0", "b"), ("local_neg_8", "c"), ("local_8000000000000000", "e")]));
 
         let written = serde_json::to_value(&record).unwrap();
-        assert_eq!(written["var_key_version"], 2);
+        assert_eq!(written["var_key_version"], 3);
         assert_eq!(written["earlier_var_names"]["local_8"], "a");
         let again: AnnotationRecord = serde_json::from_value(written.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&again).unwrap(), written, "a version-2 record reads back as written");
+        assert_eq!(serde_json::to_value(&again).unwrap(), written, "it reads back as written");
 
         let newer = serde_json::json!({ "va": "0x1000", "var_key_version": 99 });
         let refused = serde_json::from_value::<AnnotationRecord>(newer).unwrap_err().to_string();
         assert!(refused.contains("99"), "{refused}");
         let doubled = serde_json::json!({ "va": "0x1000", "var_names": { "local_8": "a" }, "earlier_var_names": { "local_8": "b" } });
         assert!(serde_json::from_value::<AnnotationRecord>(doubled).is_err(), "never drops one of two values for a key");
+    }
+
+    /// A record as a build that named a slot by the offset as written holds it.
+    fn version_2(var_names: &[(&str, &str)], var_types: &[(&str, &str)]) -> AnnotationRecord {
+        let json = serde_json::json!({ "va": "0x1000", "var_names": names(var_names), "var_types": names(var_types), "var_key_version": 2 });
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// A slot's name saved while it was the offset as written is applied where the
+    /// function's slots are shown to have kept theirs, and nowhere else, though the
+    /// function has a slot of that name: that one is another. What names no slot
+    /// applies either way.
+    #[test]
+    fn a_slots_name_as_written_waits_where_the_slots_were_renamed() {
+        let record = version_2(&[("local_18", "count"), ("rcx", "counter"), ("v3", "total")], &[("local_18", "int"), ("@return", "long")]);
+        let has = ["local_18", "local_8", "rcx", "v3"];
+
+        let renamed = record.placed_vars(|| Ok::<_, ()>(Some(renamed_vars(&has)))).unwrap();
+        assert_eq!(renamed.var_names, names(&[("rcx", "counter"), ("v3", "total")]), "what was saved for another slot is not this one's");
+        assert_eq!(renamed.var_types, names(&[("@return", "long")]));
+        let waiting = waiting_vars(&renamed.earlier);
+        let said: Vec<_> = waiting.iter().map(|w| (w.field, w.key.as_str(), w.value.as_str(), w.key_version, w.why)).collect();
+        assert_eq!(said, vec![("name", "local_18", "count", 2, "slots-renamed"), ("type", "local_18", "int", 2, "slots-renamed")]);
+        assert!(waiting[0].note.contains("`local_18` = `count`") && waiting[0].note.contains("set it again on the slot it belongs to"), "{}", waiting[0].note);
+        assert_eq!(renamed.notes().len(), 2);
+
+        let kept = placed(&record, Some(&has));
+        assert_eq!(kept.var_names, names(&[("local_18", "count"), ("rcx", "counter"), ("v3", "total")]));
+        assert_eq!(kept.var_types, names(&[("local_18", "int"), ("@return", "long")]));
+        assert!(waiting_vars(&kept.earlier).is_empty() && kept.notes().is_empty(), "shown where it was saved, so there is nothing to say");
+
+        let gone = placed(&record, Some(&["local_8"]));
+        assert_eq!(waiting_vars(&gone.earlier)[0].why, "absent");
+        assert_eq!(waiting_vars(&placed(&record, None).earlier)[0].why, "unchecked");
+    }
+
+    /// The magnitude naming's rule speaks of offsets as written too: where the slots
+    /// were renamed its key is applied to none, the one candidate the function has
+    /// included. Of one slot's two earlier names the later saved is applied.
+    #[test]
+    fn a_magnitude_key_waits_where_the_slots_were_renamed() {
+        let record = version_1(&[("local_8", "saved")]);
+        let renamed = record.placed_vars(|| Ok::<_, ()>(Some(renamed_vars(&["local_neg_8"])))).unwrap();
+        assert!(renamed.var_names.is_empty());
+        assert_eq!(outcomes(&renamed), vec![("local_8", &EarlierOutcome::SlotsRenamed)]);
+
+        let mut both = version_2(&[("local_8", "later")], &[]);
+        both.earlier_var_names = names(&[("local_8", "earlier")]);
+        let one = placed(&both, Some(&["local_8"]));
+        assert_eq!(one.var_names, names(&[("local_8", "later")]));
+        assert_eq!(outcomes(&one)[0], ("local_8", &EarlierOutcome::Taken("local_8".into())));
+    }
+
+    /// Read and written back, a record keeps every key and value a user saved, each
+    /// under the naming it was saved in, and says the version of now.
+    #[test]
+    fn a_record_of_any_version_keeps_every_key_when_written() {
+        let mut version_2 = version_2(&[("local_18", "count"), ("rcx", "counter")], &[("local_neg_8", "int")]);
+        version_2.earlier_var_names = names(&[("local_18", "older")]);
+        let written = serde_json::to_value(&version_2).unwrap();
+        assert_eq!(written["var_key_version"], 3);
+        assert_eq!(written["var_names"], serde_json::json!({ "rcx": "counter" }));
+        assert_eq!(written["version_2_var_names"], serde_json::json!({ "local_18": "count" }));
+        assert_eq!(written["version_2_var_types"], serde_json::json!({ "local_neg_8": "int" }));
+        assert_eq!(written["earlier_var_names"], serde_json::json!({ "local_18": "older" }));
+        let again: AnnotationRecord = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&again).unwrap(), written);
+
+        // What is written now is exact, whatever the function's slots were called.
+        let now: AnnotationRecord =
+            serde_json::from_value(serde_json::json!({ "va": "0x1000", "var_names": { "local_18": "now" }, "var_key_version": 3 })).unwrap();
+        assert!(!now.needs_function_vars());
+        assert_eq!(placed(&now, None).var_names, names(&[("local_18", "now")]));
+
+        let twice = serde_json::json!({ "va": "0x1000", "var_key_version": 2, "var_names": { "local_8": "a" }, "version_2_var_names": { "local_8": "b" } });
+        assert!(serde_json::from_value::<AnnotationRecord>(twice).is_err(), "never drops one of two values for a key");
+    }
+
+    /// Setting a waiting name again, on the slot it belongs to, ends its wait and is
+    /// in the record's history. Another name given to the slot spelled as the waiting
+    /// one is says nothing of it: that is another slot.
+    #[test]
+    fn a_waiting_name_set_again_waits_no_longer() {
+        in_temp_project(|| {
+            plant(&[version_2(&[("local_18", "count"), ("local_20", "size")], &[("local_18", "int"), ("local_20", "int")])]);
+            let function = || Ok::<_, String>(Some(renamed_vars(&["local_18", "local_8"])));
+            let other = set_var_name(&img(), Va(0x1000), "local_18", Some("saved_rbp".into()), function).unwrap();
+            assert!(other.replaced.is_empty());
+            assert_eq!(other.record.var_names, names(&[("local_18", "saved_rbp")]));
+            assert_eq!(other.record.version_2_var_names, names(&[("local_18", "count"), ("local_20", "size")]));
+
+            let again = set_var_name(&img(), Va(0x1000), "local_8", Some("count".into()), function).unwrap();
+            assert_eq!(again.replaced, vec!["local_18"]);
+            assert_eq!(again.record.version_2_var_names, names(&[("local_20", "size")]));
+            let last = again.record.history.last().unwrap();
+            assert_eq!((last.field.as_str(), last.old.as_deref(), last.new.as_deref()), ("var-key", Some("local_18"), Some("local_8")));
+
+            // Two wait with this type, and the write does not say which it meant.
+            let either = set_var_type(&img(), Va(0x1000), "local_8", Some("int".into()), function).unwrap();
+            assert!(either.replaced.is_empty());
+            assert_eq!(either.record.version_2_var_types.len(), 2);
+        });
     }
 
     /// A write settles every earlier key that lands on one slot under that
@@ -1077,7 +1343,7 @@ mod tests {
 
             let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(store_path(IMAGE_STORE).unwrap()).unwrap()).unwrap();
             let raw = &raw[IMG];
-            assert_eq!(raw["0x1000"]["var_key_version"], 2);
+            assert_eq!(raw["0x1000"]["var_key_version"], 3);
             assert_eq!(raw["0x1000"]["var_names"]["local_8"], "current");
             assert_eq!(raw["0x1000"]["earlier_var_names"]["local_8"], "earlier");
         });

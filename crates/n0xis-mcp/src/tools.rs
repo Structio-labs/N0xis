@@ -426,9 +426,9 @@ pub struct AnnotateSetRequest {
 pub struct AnnotateShowRequest {
     pub addr: String,
     /// The image the function is in. With one, a variable name or type stored
-    /// under a key of the earlier stack-local naming (`local_8` was both +8 and
-    /// -8) is checked against the function's variables, and one that cannot be
-    /// placed is named in the note; without one the note says which saved keys
+    /// under a key of an earlier stack-local naming (`local_8` may be another
+    /// slot's name now) is checked against the function's variables, and one that
+    /// cannot be placed is listed in `waiting_vars`; without one the note says which saved keys
     /// depend on the function.
     #[serde(default)]
     pub file: Option<String>,
@@ -1032,7 +1032,7 @@ impl N0xisServer {
     #[tool(description = "The current name/type/comment + full history recorded at an address, if any.")]
     fn annotate_get(&self, Parameters(a): Parameters<AnnotateShowRequest>) -> String {
         // Dispatched through the shared registry — the same `annotate.show` the
-        // CLI runs, so a variable rename saved under the earlier stack-local
+        // CLI runs, so a variable rename saved under an earlier stack-local
         // naming is noted here exactly as it is there.
         emit(n0xis_frontend::build_registry().dispatch(
             "annotate.show",

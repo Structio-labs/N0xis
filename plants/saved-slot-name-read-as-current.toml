@@ -1,0 +1,6 @@
+why = "A name a user saved while a slot was called by the offset as written is read as a name of now: `late`, saved on `local_8`, prints on the slot where an argument is pushed."
+package = "n0xis-project"
+target = "lib"
+test = "annotate::tests::a_slots_name_as_written_waits_where_the_slots_were_renamed"
+message = "what was saved for another slot is not this one's"
+breaks = ["crates/n0xis-project/src/annotate.rs: AnnotationRecord::try_from"]

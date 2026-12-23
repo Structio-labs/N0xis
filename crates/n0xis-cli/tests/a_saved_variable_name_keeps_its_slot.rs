@@ -17,6 +17,10 @@
 //! `fixtures/stack_slots_v1_annotations.json`, **written by the build before the
 //! version field existed** (`annotate var/vartype` with no image, so nothing
 //! checked the key): it pins the format an existing project has on disk.
+//!
+//! The name then changed again, from the offset as written to the slot's distance from
+//! one origin. `fixtures/slot_names.so` and `fixtures/slot_names_v2_annotations.json`,
+//! written by the released 0.3.9, are the same for that change.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -200,7 +204,7 @@ fn an_earlier_key_with_neither_slot_present_lands_nowhere() {
 
 /// A write to a version-1 record moves every key that lands on one slot to
 /// that slot's current name, keeps the value, records the move, and makes the
-/// record version 2. The rest of the file is rewritten as version 2 too, each
+/// record version 3. The rest of the file is rewritten as version 3 too, each
 /// earlier key set aside with its value.
 #[test]
 fn a_write_moves_a_version_1_record_onto_the_current_naming() {
@@ -211,13 +215,13 @@ fn a_write_moves_a_version_1_record_onto_the_current_naming() {
     let rec = &p.stored()[BELOW];
     assert_eq!(rec["var_names"], serde_json::json!({ "local_neg_8": "planted_below" }), "the name moved to the slot it meant: {rec}");
     assert_eq!(rec["var_types"], serde_json::json!({ "local_neg_8": "char *" }), "{rec}");
-    assert_eq!(rec["var_key_version"], 2, "{rec}");
+    assert_eq!(rec["var_key_version"], 3, "{rec}");
     let moved = rec["history"].as_array().into_iter().flatten().any(|h| h["field"] == "var-key" && h["old"] == "local_8" && h["new"] == "local_neg_8");
     assert!(moved, "the move is in the record's history: {rec}");
     let stored = p.stored();
     for (untouched, value) in [(BOTH, "planted_both"), (ABOVE, "planted_above"), (OTHER, "planted_none")] {
         let rec = &stored[untouched];
-        assert_eq!(rec["var_key_version"], 2, "{rec}");
+        assert_eq!(rec["var_key_version"], 3, "{rec}");
         assert_eq!(rec["earlier_var_names"]["local_8"], value, "kept aside, never read as a current key: {rec}");
         assert!(rec.get("var_names").is_none(), "{rec}");
     }
@@ -279,16 +283,83 @@ fn a_later_write_settles_an_earlier_key_once_the_image_disambiguates() {
 /// A key written now is exact: `local_8` is the `+8` slot, though the function
 /// has `-8` as well.
 #[test]
-fn a_version_2_key_is_exact() {
+fn a_key_written_now_is_exact() {
     let p = Project::new("v2", None);
     let w = p.run(&["annotate", "var", "--file", &image(), "--addr", BOTH, "--var", "local_8", "--value", "written_now"]);
     assert_eq!(w["ok"], true, "{w}");
-    assert_eq!(p.stored()[BOTH]["var_key_version"], 2, "a record written now is version 2");
+    assert_eq!(p.stored()[BOTH]["var_key_version"], 3, "a record written now is version 3");
 
     let d = p.decomp(BOTH);
     let text = pseudo(&d);
     assert!(text.contains("written_now") && text.contains("local_neg_8"), "`local_8` is +8 exactly:\n{text}");
     assert!(!note(&d).contains("written_now"), "{d}");
+}
+
+/// `two_places` of `fixtures/slot_names.so`: gcc's, with `rsp` 16 bytes lower once two
+/// arguments are pushed. By its instructions `late` is at `rsp+8` before that, and the
+/// pushed `7` is at the `rsp+8` slot of the numbering of now.
+const TWO_PLACES: &str = "0x1030";
+/// `one_place` of the same: `given` is at `rsp+8` throughout.
+const ONE_PLACE: &str = "0x10a4";
+
+/// A project with the records the released 0.3.9 wrote for that image, bound to it:
+/// `local_8` of `two_places` is `late`, an `unsigned long`, `rdi` is `n`, and `local_8`
+/// of `one_place` is `given`.
+fn with_v2_annotations(tag: &str) -> (Project, String) {
+    let file = fixture("slot_names.so").to_str().expect("utf-8 path").to_string();
+    let p = Project::new(tag, Some(&fixture("slot_names_v2_annotations.json")));
+    let bound = p.run(&["annotate", "bind", "--file", &file]);
+    assert_eq!(bound["data"]["bound"], 2, "{bound}");
+    (p, file)
+}
+
+/// A slot's name was the offset its address was written with, and is now its distance
+/// from one origin. `local_8`, which the user called `late`, is now the name of the
+/// slot an argument is pushed to: read as a current key it printed `late = 0x7;`. It is
+/// applied to nothing, and the answers list it; what names no slot is applied.
+#[test]
+fn a_name_of_a_slot_as_written_is_not_shown_on_the_slot_named_so_now() {
+    let (p, file) = with_v2_annotations("as-written");
+    let d = p.run(&["decomp", "pseudo", "--file", &file, "--addr", TWO_PLACES]);
+    let text = pseudo(&d);
+    assert!(text.contains("local_8 = 0x7;"), "the pushed argument is the slot called `local_8` now:\n{text}");
+    assert!(!text.contains("late") && !text.contains("unsigned long"), "the user's word is on a slot it was not saved for:\n{text}");
+    assert!(text.contains("two_places(uint64_t n)"), "a parameter's name says no slot, and stays:\n{text}");
+    let listed = |answer: &Value| -> Vec<(String, String, String, String)> {
+        let of = |w: &Value, k: &str| w[k].as_str().unwrap_or_default().to_string();
+        answer["data"]["waiting_vars"].as_array().into_iter().flatten().map(|w| (of(w, "field"), of(w, "key"), of(w, "value"), of(w, "why"))).collect()
+    };
+    let waiting = |field: &str, value: &str| (field.to_string(), "local_8".to_string(), value.to_string(), "slots-renamed".to_string());
+    let both = vec![waiting("name", "late"), waiting("type", "unsigned long")];
+    assert_eq!(listed(&d), both, "{d}");
+    assert!(note(&d).contains("`local_8` = `late`") && note(&d).contains("set it again on the slot it belongs to"), "{d}");
+    let shown = p.run(&["annotate", "show", "--addr", TWO_PLACES, "--file", &file]);
+    assert_eq!(listed(&shown), both, "{shown}");
+
+    // The slot `late` belongs to, by the instructions: 0x10 above the pushed one.
+    let set = p.run(&["annotate", "var", "--file", &file, "--addr", TWO_PLACES, "--var", "local_18", "--value", "late"]);
+    assert_eq!(listed(&set), vec![waiting("type", "unsigned long")], "set again, it waits no longer: {set}");
+    let rec = &p.stored()[TWO_PLACES];
+    assert_eq!(rec["var_names"], serde_json::json!({ "local_18": "late", "rdi": "n" }), "{rec}");
+    assert!(rec.get("version_2_var_names").is_none(), "{rec}");
+    assert_eq!(rec["version_2_var_types"]["local_8"], "unsigned long", "{rec}");
+    let text = pseudo(&p.run(&["decomp", "pseudo", "--file", &file, "--addr", TWO_PLACES]));
+    assert!(text.contains("&late;") && text.contains("local_8 = 0x7;"), "{text}");
+}
+
+/// Where one place of the stack pointer addresses every slot, the offset as written is
+/// the distance from the origin: the name is applied where it was saved, with nothing
+/// to say of it.
+#[test]
+fn a_name_of_a_slot_as_written_stays_where_the_slots_kept_their_names() {
+    let (p, file) = with_v2_annotations("kept");
+    let d = p.run(&["decomp", "pseudo", "--file", &file, "--addr", ONE_PLACE]);
+    let text = pseudo(&d);
+    assert!(text.contains("given = rax.1;") && !text.contains("local_8"), "{text}");
+    assert!(d["data"].get("waiting_vars").is_none() && !note(&d).contains("given"), "{d}");
+    let w = p.run(&["annotate", "var", "--file", &file, "--addr", ONE_PLACE, "--var", "local_0", "--value", "late"]);
+    assert_eq!(w["ok"], true, "{w}");
+    assert_eq!(p.stored()[ONE_PLACE]["var_names"], serde_json::json!({ "local_0": "late", "local_8": "given" }));
 }
 
 /// The file an existing project has — no version field anywhere — loads, every

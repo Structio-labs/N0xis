@@ -11,7 +11,7 @@
 //! `decomp.pseudo` are the same kind of call.
 
 use n0xis_contracts::{Response, TableEntry, TableLocator, TableValueType, Va, schema};
-use n0xis_project::annotate::Scope;
+use n0xis_project::annotate::{AnnotationRecord, EarlierVar, Scope, VarWrite, earlier_notes};
 use serde_json::{Value, json};
 
 use crate::registry::{Capability, Origin, Plugin, Registry};
@@ -205,23 +205,36 @@ fn resolve_var(vars: &[ListedVar], var: &str, addr: &str) -> Result<(String, Str
     }
 }
 
-/// The keys of the variables a saved variable annotation is placed among —
-/// the same set the decompile places it among — or `None` when the request
+/// The variables a saved variable annotation is placed among — the same the
+/// decompile places it among — or `None` when the request
 /// names no image and there is no function to look at.
-fn placement_vars(args: &Value) -> Result<Option<std::collections::BTreeSet<String>>, String> {
+fn placement_vars(args: &Value) -> Result<Option<n0xis_project::annotate::FunctionVars>, String> {
     if !names_image(args) {
         return Ok(None);
     }
-    crate::registry::function_var_keys_at(args).map(Some)
+    crate::registry::function_vars_at(args).map(Some)
 }
 
-/// A variable write's answer: the record, and every note it carries — how
-/// `var` was read, and what became of each of the function's annotations
-/// stored under the earlier stack-local naming.
-fn var_write_answer(target: &Target, write: n0xis_project::annotate::VarWrite, note: Option<String>) -> Response<Value> {
-    let notes: Vec<String> = note.into_iter().chain(write.earlier.iter().map(|e| e.note())).collect();
-    let answer = target.answer(write.record);
+/// A record's answer with what became of each of its variable annotations stored
+/// under an earlier naming: `waiting_vars` for those applied to nothing, and a note
+/// after the ones given.
+fn record_answer(target: &Target, record: AnnotationRecord, earlier: &[EarlierVar], mut notes: Vec<String>) -> Response<Value> {
+    notes.extend(earlier_notes(earlier));
+    let mut data = match serde_json::to_value(record) {
+        Ok(data) => data,
+        Err(e) => return err_pair("serialize", e.to_string()),
+    };
+    crate::registry::list_waiting(&mut data, earlier);
+    let answer = target.answer(data);
     if notes.is_empty() { answer } else { answer.with_note(notes.join("; ")) }
+}
+
+/// A variable write's answer: the record, how `var` was read, and which waiting
+/// name or type the write set again.
+fn var_write_answer(target: &Target, write: VarWrite, note: Option<String>) -> Response<Value> {
+    let again = write.replaced.iter().map(|key| format!("what was saved under `{key}` before slots were renamed is set here, and waits no longer"));
+    let notes = note.into_iter().chain(again).collect();
+    record_answer(target, write.record, &write.earlier, notes)
 }
 
 /// The note a write carries when nothing could check `var`.
@@ -451,7 +464,7 @@ impl Plugin for ProjectOps {
 
         reg.add(Capability::new(
             "annotate.show",
-            "Every annotation recorded at an address, including its history. A variable name or type stored under a key of the earlier stack-local naming (`earlier_var_names`/`earlier_var_types`) is named in the note: with an image (`file`…), where it lands among the function's variables; without one, the slots it could mean.",
+            "Every annotation recorded at an address, including its history. A variable name or type stored under a key of an earlier stack-local naming (`earlier_var_names`/`earlier_var_types`, `version_2_var_names`/`version_2_var_types`) is applied only where the function shows which slot it meant; those applied to nothing are listed in `waiting_vars`, and the note says why.",
             Some(schema::v1::ANNOTATION),
             Origin::Builtin,
             Box::new(|args| {
@@ -472,9 +485,7 @@ impl Plugin for ProjectOps {
                             Ok(placed) => placed,
                             Err(e) => return err_pair("not-checked", format!("the function's variables could not be listed: {e}")),
                         };
-                        let notes = placed.notes();
-                        let answer = target.answer(rec);
-                        if notes.is_empty() { answer } else { answer.with_note(notes.join("; ")) }
+                        record_answer(&target, rec, &placed.earlier, Vec::new())
                     }
                     Ok(None) => err_pair("not-found", format!("no annotations recorded at {va}")),
                     Err(e) => err_pair("annotate-failed", format!("{e:#}")),
@@ -508,14 +519,14 @@ impl Plugin for ProjectOps {
                 let scope = &target.scope;
                 match n0xis_project::annotate::list(scope) {
                     Ok(records) => {
-                        // No function is decompiled here, so a key of the earlier
+                        // No function is decompiled here, so a key of an earlier
                         // stack-local naming cannot be placed; say which records
                         // hold one.
                         let pending: Vec<String> = records.iter().filter(|r| r.needs_function_vars()).map(|r| r.va.to_string()).collect();
                         let mut notes = Vec::new();
                         if !pending.is_empty() {
                             notes.push(format!(
-                                "{} hold variable names or types stored under keys of the earlier stack-local naming (`earlier_var_names`/`earlier_var_types`; `local_8` was both +8 and -8), which apply only where the function has exactly one of the two; `annotate show --addr <addr> --file <image>` says where each lands",
+                                "{} hold variable names or types stored under keys of an earlier stack-local naming (`earlier_var_names`/`earlier_var_types`, `version_2_var_names`/`version_2_var_types`), which apply only where the function shows which slot they meant; `annotate show --addr <addr> --file <image>` says what becomes of each",
                                 pending.join(", ")
                             ));
                         }

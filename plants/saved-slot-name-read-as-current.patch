@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-project/src/annotate.rs b/crates/n0xis-project/src/annotate.rs
+--- a/crates/n0xis-project/src/annotate.rs
++++ b/crates/n0xis-project/src/annotate.rs
+@@ -242,7 +242,7 @@
+             bookmark: d.bookmark,
+             history: d.history,
+         };
+-        let Some(naming) = written_under else { return Ok(record) };
++        let Some(naming) = written_under.filter(|n| *n == EarlierNaming::Magnitude) else { return Ok(record) };
+         for which in VarMap::BOTH {
+             let (locals, rest): (BTreeMap<String, String>, _) = std::mem::take(which.of_mut(&mut record)).into_iter().partition(|(key, _)| n0xis_core::is_stack_local_name(key));
+             *which.of_mut(&mut record) = rest;

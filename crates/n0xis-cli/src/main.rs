@@ -1465,9 +1465,10 @@ struct AnnotateImageArgs {
     /// wrong addresses, a known limit.
     /// With an image, a variable is also checked against the function's
     /// variables: `var` and `vartype` refuse a name that is not one and store
-    /// a name the page shows under its key; a saved name or type keyed by the
-    /// earlier stack-local naming (`local_8` was both +8 and -8) is placed on
-    /// the slot it means, or named in the note when it cannot be. Without one
+    /// a name the page shows under its key; a saved name or type keyed by an
+    /// earlier stack-local naming (`local_8` may be another slot's name now) is
+    /// placed on the slot it meant where the function shows which that was, and
+    /// otherwise applied to none and listed in `waiting_vars`. Without one
     /// nothing is checked, and the answer says so.
     #[arg(long)]
     file: Option<String>,
