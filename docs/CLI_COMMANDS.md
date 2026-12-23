@@ -302,7 +302,7 @@ Show the resolved project root, config, and storage paths.
 
 ### `project cache [--clear]`
 How much disk the project's caches use, per kind (`ir-cache`, `xref-index`, `decomp-cache`,
-`discover-cache`), and in total. A cache is only what the engine can rebuild from the image
+`discover-cache`, `answers-cache`, `aot-names`, `literal-refs`), and in total. A cache is only what the engine can rebuild from the image
 alone; names, comments, types, patches, tables and recovered names are never touched.
 - `--clear` — remove every cache entry, then report `freed` (bytes) and any file that could not
   be removed (`failures`).
