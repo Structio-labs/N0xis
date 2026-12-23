@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_stated_length_reads_exactly_that_many_bytes"
 message = "the stated length ends the literal, not the NUL"
-breaks = ["crates/n0xis-core/src/decomp.rs: read_literal"]
+breaks = ["crates/n0xis-core/src/decomp.rs: literal_at"]

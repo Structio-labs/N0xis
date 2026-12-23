@@ -1,13 +1,13 @@
 diff --git a/crates/n0xis-core/src/xref.rs b/crates/n0xis-core/src/xref.rs
-index 0d1db14..fc72898 100644
+index 0ee9b9e..ccddd48 100644
 --- a/crates/n0xis-core/src/xref.rs
 +++ b/crates/n0xis-core/src/xref.rs
-@@ -875,7 +875,8 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
+@@ -988,7 +988,8 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
          }
          // A range whose start cannot be read adds nothing, as it did when the
          // index broke out of its chunk loop on a failed read.
--        let _ = sweep_bare(ctx, start, size, chunk, |ins| {
-+        let _ = sweep_code(ctx, start, size, chunk, |ins| {
+-        let swept = sweep_bare(ctx, start, size, chunk, |ins| {
++        let swept = sweep_code(ctx, start, size, chunk, |ins| {
 +            let ins = &ins.bare();
              idx.insns += 1;
              if recognizes && is_indirect_jump(ins) {

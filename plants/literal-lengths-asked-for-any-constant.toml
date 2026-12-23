@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::lengths_are_read_only_where_a_literal_could_start"
 message = "the image's references were read for"
-breaks = ["crates/n0xis-core/src/decomp.rs: read_literal"]
+breaks = ["crates/n0xis-core/src/decomp.rs: literal_at"]

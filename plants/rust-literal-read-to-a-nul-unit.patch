@@ -1,9 +1,9 @@
 diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
-index 4bd9673..eb37639 100644
+index 359ebcb..52bce5c 100644
 --- a/crates/n0xis-core/src/decomp.rs
 +++ b/crates/n0xis-core/src/decomp.rs
-@@ -1060,7 +1060,8 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
-         Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
+@@ -1099,7 +1099,8 @@ fn literal_at(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::S
+         Some(Literal::new(text, 0, |lit| format!("{lit} /* string object 0x{va:x} */")))
      });
      if let Some(refs) = ends.lengths() {
 -        return refs.length_at(va).and_then(|len| read_counted(source, va, len));

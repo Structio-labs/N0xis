@@ -2,7 +2,7 @@ why = "on an image rustc built a literal has no NUL after it; read to the next o
 package = "n0xis-cli"
 test = "every_literal_prints_as_its_length_states_or_as_its_address"
 message = "does not print"
-breaks = ["crates/n0xis-core/src/decomp.rs: read_literal"]
+breaks = ["crates/n0xis-core/src/decomp.rs: literal_at"]
 
 cargo = ["--features", "oracle"]
 [target]
