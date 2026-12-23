@@ -29,6 +29,7 @@ mod x64_lift;
 
 pub use arm32::{Arm32, arm32reg};
 pub use arm64::{Arm64, arm64reg};
+pub use flags::FloatRelation;
 pub use frame::FrameInfo;
 pub use insn::{BareInsn, DecodeError, DecodedInsn, IndexedTarget, InsnKind};
 pub use microir::{

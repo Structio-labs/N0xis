@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp, FLAGS_VAR};
+use n0xis_arch::{BinOp, CallTarget, FloatRelation, MicroExpr, MicroStmt, UnOp, FLAGS_VAR};
 use n0xis_contracts::Va;
 
 use crate::demangle::demangle;
@@ -873,11 +873,26 @@ fn render_array_base(base: &MicroExpr, names: &RenderNames) -> String {
     }
 }
 
+/// The integer comparison that holds exactly where `op` does not; `None` for an operator
+/// that is no comparison.
+fn opposite_comparison(op: BinOp) -> Option<BinOp> {
+    Some(match op {
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Ult => BinOp::Uge,
+        BinOp::Uge => BinOp::Ult,
+        BinOp::Ule => BinOp::Ugt,
+        BinOp::Ugt => BinOp::Ule,
+        BinOp::Slt => BinOp::Sge,
+        BinOp::Sge => BinOp::Slt,
+        BinOp::Sle => BinOp::Sgt,
+        BinOp::Sgt => BinOp::Sle,
+        _ => return None,
+    })
+}
+
 fn is_comparison(op: BinOp) -> bool {
-    matches!(
-        op,
-        BinOp::Eq | BinOp::Ne | BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge | BinOp::Slt | BinOp::Sle | BinOp::Sgt | BinOp::Sge
-    )
+    opposite_comparison(op).is_some()
 }
 
 /// Does C give this operand fewer bits than a register has, by the cast or the
@@ -1021,6 +1036,9 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::And | BinOp::Or | BinOp::Xor), l, r) => {
             format!("({} {} {})", render_computed(l, names, under_narrow_cast), bin_op_text(*op), render_computed(r, names, under_narrow_cast))
         }
+        // Zero is what a false condition is, so this is the condition negated, and `!`
+        // is how C says that of a truth value.
+        MicroExpr::Binary(BinOp::Eq, l, r) if is_zero(r) && is_condition(l) => format!("!{}", render_expr(l, names)),
         MicroExpr::Binary(op, l, r) => {
             format!("({} {} {})", render_expr(l, names), bin_op_text(*op), render_expr(r, names))
         }
@@ -1066,7 +1084,9 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
             }
         }
         MicroExpr::OpaqueFlags { mnemonic } => format!("/*flags after {mnemonic}*/"),
-        MicroExpr::Call { target, args } => render_call(target, args, names),
+        MicroExpr::Call { target, args } => FloatRelation::of(e)
+            .and_then(|(relation, _, [l, r])| render_float_relation(relation, &render_expr(l, names), &render_expr(r, names)))
+            .unwrap_or_else(|| render_call(target, args, names)),
         MicroExpr::Unknown(s) => format!("/*{s}*/"),
     }
 }
@@ -1157,25 +1177,28 @@ fn declared_params(callee: &str) -> Option<(&str, usize)> {
     Some((qualified, params))
 }
 
-/// The C operator an `__fcmp_*` intrinsic is exactly equivalent to.
+/// A floating-point relation as C, where C says it exactly.
 ///
-/// Only the **ordered** predicates qualify. `ult` is "less than *or
-/// unordered*", which is what `x < y` compiles to but not what `x < y` means
-/// when either side is NaN — printing it as `<` would quietly assert the two
-/// are the same. `uno`/`ord` have no operator at all. Those keep their names,
-/// which is a longer line and a true one.
-fn float_compare_operator(name: &str) -> Option<&'static str> {
-    let rest = name.strip_prefix("__fcmp_")?;
-    let (pred, _width) = rest.rsplit_once('_')?;
-    Some(match pred {
-        "ogt" => ">",
-        "oge" => ">=",
-        "olt" => "<",
-        "ole" => "<=",
-        "oeq" => "==",
-        "one" => "!=",
-        _ => return None,
-    })
+/// C's `<`, `<=`, `>`, `>=` and `==` are false for a NaN and its `!=` is true for one,
+/// so those six print as they are, and a relation that also holds for a NaN is the
+/// negation of the one that does not: `ucomisd a,b; jbe` tests `!(a > b)`, never
+/// `a <= b`. "Less or greater" and "equal or unordered" (`jne` and `je` alone after a
+/// float compare), and the test for a NaN itself, are no operator's, and keep the name
+/// of what they test: `jne` printed as `a != b` was true for the NaN it is false for.
+fn render_float_relation(relation: FloatRelation, lhs: &str, rhs: &str) -> Option<String> {
+    use FloatRelation as R;
+    let operator = |r: R| match r {
+        _ if r == R::LESS => Some("<"),
+        _ if r == R::LESS.or(R::EQUAL) => Some("<="),
+        _ if r == R::GREATER => Some(">"),
+        _ if r == R::GREATER.or(R::EQUAL) => Some(">="),
+        _ if r == R::EQUAL => Some("=="),
+        _ if r == R::EQUAL.opposite() => Some("!="),
+        _ => None,
+    };
+    operator(relation)
+        .map(|op| format!("({lhs} {op} {rhs})"))
+        .or_else(|| operator(relation.opposite()).map(|op| format!("!({lhs} {op} {rhs})")))
 }
 
 fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> String {
@@ -1183,17 +1206,6 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
     // resolution, no known-signature lookup, and no padding trim (its arguments
     // are precise, not the Win64 four-register spray a real call carries).
     if let CallTarget::Intrinsic(name) = target {
-        // A floating-point comparison is a *relation*, and a reader wants to see
-        // one. The lift names these after the predicate they actually test —
-        // `o` ordered, `u` "or unordered" — because after `ucomisd` a NaN takes
-        // the `jb` branch, and flattening that to `<` would state something the
-        // machine does not do. So the ordered forms print as operators, and the
-        // ones whose meaning `<` cannot carry keep their name.
-        if let Some(op) = float_compare_operator(name)
-            && let [lhs, rhs] = args
-        {
-            return format!("{} {op} {}", render_expr(lhs, names), render_expr(rhs, names));
-        }
         let inner = args.iter().map(|a| render_expr(a, names)).collect::<Vec<_>>().join(", ");
         return format!("{name}({inner})");
     }
@@ -1349,31 +1361,57 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
     })
 }
 
-/// Structural negation of an already-rendered condition *expression* (not
-/// text) — used by the structuring pass when it needs `!cond` for a
-/// `while`/`do-while` whose natural exit arm is the "true" edge. Negating the
-/// typed expression (rather than string-munging rendered text, as v0 did)
-/// means the result renders through the exact same `render_expr` path.
-pub fn negate_condition(e: &MicroExpr) -> MicroExpr {
+/// `e` as a condition's operand that is itself true or false: nothing but 0 or 1, or a
+/// condition the engine could not read, whose place its mark holds.
+fn is_condition(e: &MicroExpr) -> bool {
     match e {
-        MicroExpr::Binary(op, l, r) if is_comparison(*op) => {
-            let negated = match *op {
-                BinOp::Eq => BinOp::Ne,
-                BinOp::Ne => BinOp::Eq,
-                BinOp::Ult => BinOp::Uge,
-                BinOp::Uge => BinOp::Ult,
-                BinOp::Ule => BinOp::Ugt,
-                BinOp::Ugt => BinOp::Ule,
-                BinOp::Slt => BinOp::Sge,
-                BinOp::Sge => BinOp::Slt,
-                BinOp::Sle => BinOp::Sgt,
-                BinOp::Sgt => BinOp::Sle,
-                other => other,
-            };
-            MicroExpr::Binary(negated, l.clone(), r.clone())
-        }
-        other => MicroExpr::Unary(UnOp::Not, Box::new(other.clone())),
+        MicroExpr::Binary(BinOp::And | BinOp::Or, l, r) => is_condition(l) && is_condition(r),
+        MicroExpr::Binary(op, ..) => is_comparison(*op),
+        MicroExpr::Unknown(_) => true,
+        _ => FloatRelation::of(e).is_some(),
     }
+}
+
+fn is_zero(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Const { value: 0, .. })
+}
+
+/// The condition that holds exactly where `e` does not. Negating the typed expression,
+/// and not its text, means the result prints through the same path as any other.
+///
+/// Every answer is a condition: a comparison becomes the opposite one, a floating one
+/// the relation of the outcomes left over ([`FloatRelation::opposite`]), and whatever
+/// else a branch tests is compared with zero, which is what "not taken" means. The
+/// last was `~e`, the complement of an *integer*: `~1` is -2, so
+/// `if ((a != b) || (~ordered(a, b)))` was true for every `a` and `b`.
+pub fn negate_condition(e: &MicroExpr) -> MicroExpr {
+    if let MicroExpr::Binary(op, l, r) = e
+        && let Some(opposite) = opposite_comparison(*op)
+    {
+        return MicroExpr::Binary(opposite, l.clone(), r.clone());
+    }
+    if let MicroExpr::Const { value, bits } = e {
+        return MicroExpr::constant(i128::from(*value == 0), *bits);
+    }
+    FloatRelation::of(e)
+        .and_then(|(relation, width, args)| relation.opposite().over(width, args.to_vec()))
+        .unwrap_or_else(|| MicroExpr::binary(BinOp::Eq, e.clone(), MicroExpr::constant(0, 64)))
+}
+
+/// Two conditions joined into one relation, where both compare the same two floats:
+/// `ucomisd a,b; jne x; jp x` goes to `x` when `a` and `b` are ordered and unequal, or
+/// unordered, and that is C's `a != b`. `None` where they are not such a pair.
+pub(crate) fn join_float_relations(op: BinOp, a: &MicroExpr, b: &MicroExpr) -> Option<MicroExpr> {
+    let ((ra, wa, args_a), (rb, wb, args_b)) = (FloatRelation::of(a)?, FloatRelation::of(b)?);
+    if wa != wb || args_a != args_b {
+        return None;
+    }
+    let joined = match op {
+        BinOp::And => ra.and(rb),
+        BinOp::Or => ra.or(rb),
+        _ => return None,
+    };
+    joined.over(wa, args_a.to_vec())
 }
 
 #[cfg(test)]
@@ -1445,6 +1483,51 @@ mod tests {
         // dropped before.
         let unnamed = RenderNames::new(&[], &crate::UnnamedFunction::Address);
         assert!(render_stmt(&constant, &unnamed).is_some(), "unchanged when the ISA names no stack pointer");
+    }
+
+    /// The four ways two floats compare, as the processor's `ucomis` tells them apart,
+    /// against what C makes of the printed condition. `!(a > b)` and `a <= b` part at the
+    /// NaN, and so do `a != b` and "ordered and not equal".
+    #[test]
+    fn a_negated_float_condition_holds_exactly_where_the_condition_does_not() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let text = |e: &MicroExpr| render_expr(e, &names);
+        let fcmp = |pred: &str| MicroExpr::intrinsic(format!("__fcmp_{pred}_sd"), vec![MicroExpr::var("xmm0"), MicroExpr::var("xmm1")]);
+        for (pred, printed, negated) in [
+            ("ogt", "(xmm0 > xmm1)", "!(xmm0 > xmm1)"),
+            ("oge", "(xmm0 >= xmm1)", "!(xmm0 >= xmm1)"),
+            ("ult", "!(xmm0 >= xmm1)", "(xmm0 >= xmm1)"),
+            ("ule", "!(xmm0 > xmm1)", "(xmm0 > xmm1)"),
+            ("ueq", "__fcmp_ueq_sd(xmm0, xmm1)", "__fcmp_one_sd(xmm0, xmm1)"),
+            ("one", "__fcmp_one_sd(xmm0, xmm1)", "__fcmp_ueq_sd(xmm0, xmm1)"),
+            ("uno", "__fcmp_uno_sd(xmm0, xmm1)", "__fcmp_ord_sd(xmm0, xmm1)"),
+            ("oeq", "(xmm0 == xmm1)", "(xmm0 != xmm1)"),
+        ] {
+            assert_eq!(text(&fcmp(pred)), printed, "{pred}");
+            assert_eq!(text(&negate_condition(&fcmp(pred))), negated, "not {pred}");
+            assert_eq!(negate_condition(&negate_condition(&fcmp(pred))), fcmp(pred), "{pred} twice");
+        }
+        // `jne; jp` to one place is C's `!=`, and its negation `==`.
+        let either = join_float_relations(BinOp::Or, &fcmp("one"), &fcmp("uno")).expect("the same two floats");
+        assert_eq!(text(&either), "(xmm0 != xmm1)");
+        assert_eq!(text(&negate_condition(&either)), "(xmm0 == xmm1)");
+        // Together they hold for everything, which no relation of the two says.
+        assert_eq!(join_float_relations(BinOp::Or, &fcmp("ogt"), &fcmp("ule")), None);
+    }
+
+    /// Whatever a branch tests, "not taken" is that it is zero, and C's `~` is not that:
+    /// `~1` is -2, and true.
+    #[test]
+    fn a_condition_that_is_no_comparison_negates_to_zero_or_not() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let text = |e: &MicroExpr| render_expr(&negate_condition(e), &names);
+        assert_eq!(text(&MicroExpr::constant(1, 8)), "0x0", "a branch always taken");
+        assert_eq!(text(&MicroExpr::constant(0, 8)), "0x1", "a branch never taken");
+        assert_eq!(text(&MicroExpr::Unknown("cond(jg)".into())), "!/*cond(jg)*/");
+        assert_eq!(text(&MicroExpr::var("rax")), "(rax == 0x0)");
+        let below = MicroExpr::binary(BinOp::Ult, MicroExpr::var("rax"), MicroExpr::var("rcx"));
+        let equal = MicroExpr::binary(BinOp::Eq, MicroExpr::var("rax"), MicroExpr::constant(0, 64));
+        assert_eq!(text(&MicroExpr::binary(BinOp::Or, below, equal)), "!((rax < /*u*/ rcx) | (rax == 0x0))");
     }
 
     #[test]

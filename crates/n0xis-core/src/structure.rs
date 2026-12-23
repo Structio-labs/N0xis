@@ -22,7 +22,7 @@ use n0xis_arch::{BinOp, MicroExpr, MicroStmt, Bits, JUMP_TARGET_VAR};
 
 use crate::dom::{DomTree, block_graph};
 use crate::ir::CfgArtifact;
-use crate::render::{negate_condition, render_condition, render_expr, render_stmt, RenderNames};
+use crate::render::{join_float_relations, negate_condition, render_condition, render_expr, render_stmt, RenderNames};
 use crate::ssa::SsaBlock;
 
 /// Result of structuring: the rendered lines plus telemetry mirroring v0's
@@ -364,12 +364,10 @@ fn emit_if_else(ctx: &mut Ctx, n: usize, until: Option<usize>) {
             return;
         }
         if !body_has && else_has {
-            // The negation of a folded condition is not a field this holds, so
-            // it is spelled rather than re-derived: `!(a || b)`.
-            ctx.out.push(format!("{p0}if (!({folded_cond})) {{"));
+            ctx.out.push(format!("{p0}if ({}) {{", folded_cond.negated(ctx.names)));
             ctx.out.extend(else_lines);
         } else {
-            ctx.out.push(format!("{p0}if ({folded_cond}) {{"));
+            ctx.out.push(format!("{p0}if ({}) {{", folded_cond.text(ctx.names)));
             ctx.out.extend(body_lines);
             if else_has {
                 ctx.out.push(format!("{p0}}} else {{"));
@@ -583,11 +581,36 @@ fn try_else_if(else_lines: &[String], indent: usize, keep_labels: &BTreeSet<usiz
     Some(out)
 }
 
+/// Two branches folded into one condition.
+enum Folded {
+    /// One condition says both.
+    One(MicroExpr),
+    /// `(a) && (b)`, `(a) || (b)`: joined in the text only.
+    Joined(String),
+}
+
+impl Folded {
+    fn text(&self, names: &RenderNames) -> String {
+        match self {
+            Folded::One(e) => render_condition(e, names),
+            Folded::Joined(text) => text.clone(),
+        }
+    }
+
+    fn negated(&self, names: &RenderNames) -> String {
+        match self {
+            Folded::One(e) => render_condition(&negate_condition(e), names),
+            // Not a field this holds, so it is spelled rather than re-derived: `!(a || b)`.
+            Folded::Joined(text) => format!("!({text})"),
+        }
+    }
+}
+
 /// Fold a 2-block short-circuit chain rooted at `n` into `&&`/`||`, mirroring
 /// v0's pattern: `B` must be a "pure guard" (a lone `cjmp` with no rendered
 /// body lines — i.e. nothing but the comparison that became its condition)
 /// reached only from `A`.
-fn try_short_circuit(ctx: &Ctx, n: usize, cond_a: &str, t: usize, f: usize) -> Option<(String, usize, usize, Vec<usize>)> {
+fn try_short_circuit(ctx: &Ctx, n: usize, cond_a: &str, t: usize, f: usize) -> Option<(Folded, usize, usize, Vec<usize>)> {
     let is_pure_guard = |b: usize| -> bool {
         if b == n || ctx.is_header[b] || ctx.cfg.blocks[b].terminator != "cjmp" {
             return false;
@@ -598,29 +621,37 @@ fn try_short_circuit(ctx: &Ctx, n: usize, cond_a: &str, t: usize, f: usize) -> O
         ctx.body_lines[b].iter().all(|l| l.trim_start().starts_with("//") || l.trim().is_empty())
     };
 
+    // `cond_a op b`, `b` negated where the guard's other arm is the shared one.
+    let joined = |op: BinOp, b: usize, negated: bool| -> Folded {
+        let cond_b = ctx.conds[b].as_ref().map(|e| if negated { negate_condition(e) } else { e.clone() });
+        if let (Some(ea), Some(eb)) = (&ctx.conds[n], &cond_b)
+            && let Some(one) = join_float_relations(op, ea, eb)
+        {
+            return Folded::One(one);
+        }
+        let cond_b = cond_b.map_or_else(|| "/*?*/".to_string(), |e| render_condition(&e, ctx.names));
+        Folded::Joined(format!("({cond_a}) {} ({cond_b})", if op == BinOp::And { "&&" } else { "||" }))
+    };
+
     if is_pure_guard(t) {
         let (bt, bf) = cjmp_arms(ctx.cfg, ctx.succ, t);
         if let (Some(bt), Some(bf)) = (bt, bf) {
-            let cond_b = cond_text(ctx, t);
             if bf == f {
-                return Some((format!("({cond_a}) && ({cond_b})"), bt, f, vec![t]));
+                return Some((joined(BinOp::And, t, false), bt, f, vec![t]));
             }
             if bt == f {
-                let neg_b = negated_cond_text(ctx, t);
-                return Some((format!("({cond_a}) && ({neg_b})"), bf, f, vec![t]));
+                return Some((joined(BinOp::And, t, true), bf, f, vec![t]));
             }
         }
     }
     if is_pure_guard(f) {
         let (bt, bf) = cjmp_arms(ctx.cfg, ctx.succ, f);
         if let (Some(bt), Some(bf)) = (bt, bf) {
-            let cond_b = cond_text(ctx, f);
             if bt == t {
-                return Some((format!("({cond_a}) || ({cond_b})"), t, bf, vec![f]));
+                return Some((joined(BinOp::Or, f, false), t, bf, vec![f]));
             }
             if bf == t {
-                let neg_b = negated_cond_text(ctx, f);
-                return Some((format!("({cond_a}) || ({neg_b})"), t, bt, vec![f]));
+                return Some((joined(BinOp::Or, f, true), t, bt, vec![f]));
             }
         }
     }

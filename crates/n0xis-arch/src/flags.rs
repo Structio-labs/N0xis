@@ -150,25 +150,92 @@ fn float_branch_condition(cmp: &str, jcc: &str, args: &[MicroExpr]) -> Option<Mi
         's' => "ss",
         _ => return None,
     };
-    let pred = match jcc {
-        "ja" => "ogt",
-        "jae" => "oge",
+    let relation = match jcc {
+        "ja" => FloatRelation::GREATER,
+        "jae" => FloatRelation::GREATER.or(FloatRelation::EQUAL),
         // CF is set by *less* **and** by unordered.
-        "jb" => "ult",
-        "jbe" => "ule",
+        "jb" => FloatRelation::LESS.or(FloatRelation::UNORDERED),
+        "jbe" => FloatRelation::GREATER.opposite(),
         // ZF is set by *equal* **and** by unordered.
-        "je" => "ueq",
+        "je" => FloatRelation::EQUAL.or(FloatRelation::UNORDERED),
         // …so its negation is "ordered and not equal".
-        "jne" => "one",
-        "jp" => "uno",
-        "jnp" => "ord",
+        "jne" => FloatRelation::LESS.or(FloatRelation::GREATER),
+        "jp" => FloatRelation::UNORDERED,
+        "jnp" => FloatRelation::UNORDERED.opposite(),
         // SF and OF are zero after a float compare, so `js`/`jg`/`jl`/… are
         // either constant or an alias of the above. Compilers do not emit them
         // here, and guessing which alias was meant is exactly the kind of
         // plausible answer this refuses to produce.
         _ => return None,
     };
-    Some(MicroExpr::intrinsic(format!("__fcmp_{pred}_{width}"), args.to_vec()))
+    relation.over(width, args.to_vec())
+}
+
+/// Which outcomes of a floating-point comparison a condition holds for. Two floats
+/// compare in exactly one of four ways (less, equal, greater, unordered: a NaN on
+/// either side), so a condition *is* a set of them: its negation is the complement
+/// and nothing else, and "either of two" is the union. Written as a pair of operators
+/// instead, `>` negates to `<=`, which is false for the NaN the branch was taken on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloatRelation(u8);
+
+/// LLVM's `fcmp` names, which the intrinsics carry (`__fcmp_ogt_sd`): `o` holds for no
+/// NaN, `u` for every one. The two sets with no name hold always and never.
+const FLOAT_RELATION_NAMES: [(&str, FloatRelation); 14] = {
+    const fn set(outcomes: u8) -> FloatRelation {
+        FloatRelation(outcomes)
+    }
+    [
+        ("olt", set(0b0001)),
+        ("oeq", set(0b0010)),
+        ("ole", set(0b0011)),
+        ("ogt", set(0b0100)),
+        ("one", set(0b0101)),
+        ("oge", set(0b0110)),
+        ("ord", set(0b0111)),
+        ("uno", set(0b1000)),
+        ("ult", set(0b1001)),
+        ("ueq", set(0b1010)),
+        ("ule", set(0b1011)),
+        ("ugt", set(0b1100)),
+        ("une", set(0b1101)),
+        ("uge", set(0b1110)),
+    ]
+};
+
+impl FloatRelation {
+    pub const LESS: Self = FloatRelation(0b0001);
+    pub const EQUAL: Self = FloatRelation(0b0010);
+    pub const GREATER: Self = FloatRelation(0b0100);
+    pub const UNORDERED: Self = FloatRelation(0b1000);
+
+    pub const fn or(self, other: Self) -> Self {
+        FloatRelation(self.0 | other.0)
+    }
+
+    pub const fn and(self, other: Self) -> Self {
+        FloatRelation(self.0 & other.0)
+    }
+
+    /// Holds exactly where this does not.
+    pub const fn opposite(self) -> Self {
+        FloatRelation(!self.0 & 0b1111)
+    }
+
+    /// The comparison `e` is: its relation, its width suffix (`sd`, `ss`) and its operands.
+    pub fn of(e: &MicroExpr) -> Option<(Self, &str, &[MicroExpr; 2])> {
+        let MicroExpr::Call { target: CallTarget::Intrinsic(name), args } = e else { return None };
+        let (pred, width) = name.strip_prefix("__fcmp_")?.rsplit_once('_')?;
+        let (_, relation) = FLOAT_RELATION_NAMES.iter().find(|(n, _)| *n == pred)?;
+        Some((*relation, width, args.as_slice().try_into().ok()?))
+    }
+
+    /// This relation of `args`, at the width `width` names. `None` for the two sets that
+    /// say nothing of the operands.
+    pub fn over(self, width: &str, args: Vec<MicroExpr>) -> Option<MicroExpr> {
+        let (pred, _) = FLOAT_RELATION_NAMES.iter().find(|(_, r)| *r == self)?;
+        Some(MicroExpr::intrinsic(format!("__fcmp_{pred}_{width}"), args))
+    }
 }
 
 /// The floating-point compares, whose flags [`float_branch_condition`] reads.
