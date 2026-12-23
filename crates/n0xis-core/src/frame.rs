@@ -534,22 +534,23 @@ impl SlotNames {
     /// that is printed calls a slot the same.
     pub(crate) fn of(blocks: &[SsaBlock], sp: &str, word_bytes: Option<u8>) -> SlotNames {
         let places = Places::of(blocks, sp, word_bytes);
-        // An aligned stack pointer (`and rsp,-32`) is no known distance from entry, and
-        // is one address all the same: moved once, before anything repeats. The slots
-        // of such a function are counted from there.
+        // A stack pointer aligned (`and rsp,-32`), or moved by what a call returned (the
+        // probe before a frame of a page or more: `call; sub rsp,rax`), is no known
+        // distance from entry, and is one address all the same: moved once, before
+        // anything repeats. The slots of such a function are counted from there.
         let once = blocks.first().filter(|b| !blocks.iter().flat_map(|b| &b.successors).any(|s| s.to == b.start));
-        let aligned: HashSet<&str> = once
+        let moved_once: HashSet<&str> = once
             .iter()
             .flat_map(|b| &b.stmts)
             .filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => Some(dst.as_str()),
+                MicroStmt::Assign { dst, .. } if root(dst) == sp => Some(dst.as_str()),
                 _ => None,
             })
             .collect();
         let one_address = |base: &Base| match base {
             Base::Frame => true,
             Base::Absolute => false,
-            Base::Var(name) => aligned.contains(name.as_str()),
+            Base::Var(name) => moved_once.contains(name.as_str()),
         };
         // How many slots are addressed from each place: from the frame pointer, from the
         // stack pointer, and those the stack pointer comes to point at. The last are what
@@ -1194,6 +1195,28 @@ mod tests {
         let given: Vec<&&str> = lines.iter().filter(|l| l.starts_with(&format!("{stored} = "))).collect();
         assert!(!stored.contains("local") && given.len() == 2 && given[0].ends_with("= &local_0;"), "the stack pointer is not a variable given on both ways in: {text}");
         assert!(!text.contains("local_ff8"), "a slot at no known depth is named: {text}");
+    }
+
+    /// `mov eax,0x2000; call probe; sub rsp,rax`: a frame of a page or more. Its slots
+    /// keep their names, each as far from the others as its address is.
+    #[test]
+    fn a_frame_a_probe_gives_the_size_of_keeps_its_names() {
+        let code = vec![
+            0x53, // push rbx
+            0xb8, 0x00, 0x20, 0x00, 0x00, // mov eax,0x2000
+            0xe8, 0xf5, 0x0f, 0x00, 0x00, // call 0x2000
+            0x48, 0x29, 0xc4, // sub rsp,rax
+            0x48, 0x89, 0x54, 0x24, 0x40, // mov [rsp+0x40],rdx
+            0x48, 0x8d, 0x44, 0x24, 0x48, // lea rax,[rsp+0x48]
+            0x48, 0x89, 0x07, // mov [rdi],rax
+            0x48, 0x89, 0x67, 0x08, // mov [rdi+8],rsp
+            0x48, 0x81, 0xc4, 0x00, 0x20, 0x00, 0x00, // add rsp,0x2000
+            0x5b, // pop rbx
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains("local_40 = ") && text.contains("= &local_48;") && text.contains("= &local_0;"), "the frame has lost its names: {text}");
+        assert!(!text.contains("&local_0 = "), "an address is assigned to: {text}");
     }
 
     /// A block no branch the engine read leads to is entered with the stack pointer at no
