@@ -37,14 +37,29 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
     if let Some(relation) = name.strip_prefix("__fcmp_") {
         return of(relation.rsplit_once('_')?.1);
     }
+    if let Some((from, _)) = conversion(name) {
+        return of(from);
+    }
     let m = name.strip_prefix("__")?;
     let m = m.strip_prefix('v').unwrap_or(m);
-    if let Some(conversion) = m.strip_prefix("cvtt").or_else(|| m.strip_prefix("cvt")) {
-        return of(conversion.split_once('2')?.0);
-    }
     let (stem, suffix) = m.split_at_checked(m.len().checked_sub(2)?)?;
     let fused = ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|f| stem.strip_prefix(f).is_some_and(|order| order.len() == 3));
     if ARITHMETIC.contains(&stem) || fused { of(suffix) } else { None }
+}
+
+/// The two types the name of a conversion states: `sd` and `ss` of `cvtsd2ss`.
+fn conversion(name: &str) -> Option<(&str, &str)> {
+    let m = name.strip_prefix("__")?;
+    let m = m.strip_prefix('v').unwrap_or(m);
+    m.strip_prefix("cvtt").or_else(|| m.strip_prefix("cvt"))?.split_once('2')
+}
+
+/// Whether the intrinsic `name` gives a floating-point number.
+fn gives_a_number(name: &str) -> bool {
+    match conversion(name) {
+        Some((_, to)) => matches!(to, "sd" | "ss" | "pd" | "ps"),
+        None => !name.starts_with("__fcmp_") && operand_bits(name).is_some(),
+    }
 }
 
 /// What the body reads a value as, one mark per kind of reader.
@@ -100,6 +115,19 @@ impl FloatConstants {
     /// The width `var` is read at, where all of the body reads it as floating point.
     pub(crate) fn width_of(&self, var: &str) -> Option<Bits> {
         self.vars.get(var).copied()
+    }
+
+    /// Whether `e`, read as a floating-point number of `bits`, prints as something a
+    /// reader takes for one: a vector register, the result of a floating operation, a
+    /// number with a point. `rdi > rsi` orders two integers, whatever was asked of them.
+    pub(crate) fn shows(&self, e: &MicroExpr, bits: Bits) -> bool {
+        match e {
+            MicroExpr::Var(v) => ["xmm", "ymm", "zmm"].iter().any(|file| v.starts_with(file)),
+            MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => gives_a_number(name),
+            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => self.shows(l, bits) || self.shows(r, bits),
+            MicroExpr::Select { a, b, .. } => self.shows(a, bits) || self.shows(b, bits),
+            _ => self.number(e, bits).is_some(),
+        }
     }
 
     /// `e` as a number of `bits`, where it is a constant read as one.

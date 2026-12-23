@@ -1141,6 +1141,13 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::Call { target, args } => FloatRelation::of(e)
             .and_then(|(relation, _, [l, r])| {
                 let CallTarget::Intrinsic(name) = target else { return None };
+                // An operator is of floats only where one of its sides is: between two
+                // general registers it would order their bits as integers, and there the
+                // relation keeps its name.
+                let bits = crate::floats::operand_bits(name)?;
+                if !names.floats.shows(l, bits) && !names.floats.shows(r, bits) {
+                    return None;
+                }
                 render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
             })
             .unwrap_or_else(|| render_call(target, args, names)),
@@ -1592,6 +1599,14 @@ mod tests {
         let either = join_float_relations(BinOp::Or, &fcmp("one"), &fcmp("uno")).expect("the same two floats");
         assert_eq!(text(&either), "(xmm0 != xmm1)");
         assert_eq!(text(&negate_condition(&either)), "(xmm0 == xmm1)");
+        // Between general registers an operator is of integers, and orders two negative
+        // numbers the other way round; one floating side makes it of floats.
+        let over = |l: MicroExpr| MicroExpr::intrinsic("__fcmp_ult_sd", vec![l, MicroExpr::var("rsi")]);
+        assert_eq!(text(&over(MicroExpr::var("rdi"))), "__fcmp_ult_sd(rdi, rsi)", "bits in general registers");
+        assert_eq!(text(&negate_condition(&over(MicroExpr::var("rdi")))), "__fcmp_oge_sd(rdi, rsi)", "bits in general registers");
+        assert_eq!(text(&over(MicroExpr::var("xmm3"))), "!(xmm3 >= rsi)");
+        let sum = MicroExpr::intrinsic("__addsd", vec![MicroExpr::var("rdi"), MicroExpr::var("rdx")]);
+        assert_eq!(text(&over(sum)), "!(__addsd(rdi, rdx) >= rsi)");
         // Together they hold for everything, which no relation of the two says.
         assert_eq!(join_float_relations(BinOp::Or, &fcmp("ogt"), &fcmp("ule")), None);
     }
