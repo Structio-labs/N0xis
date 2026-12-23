@@ -167,7 +167,7 @@ impl Pass for DecodePass {
 /// listing does not, since what follows is what was asked for. Not on an
 /// architecture that identifies functions by index: it decodes one body from
 /// its start, and a step past a byte it could not read lands in its operands.
-fn listing(
+pub(crate) fn listing(
     ctx: &Ctx,
     bytes: &[u8],
     input: DecodeInput,

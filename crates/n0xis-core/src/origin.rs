@@ -73,6 +73,11 @@ impl StatedFunction {
         (va >= self.start && va < self.end) || self.detached.iter().any(|p| p.holds(va))
     }
 
+    /// Every range of its code: `[start, end)`, then its parts apart.
+    pub fn stretches(&self) -> Vec<(Va, Va)> {
+        std::iter::once((self.start, self.end)).chain(self.detached.iter().map(|p| (p.start, p.end))).collect()
+    }
+
     /// The one range of this function `va` lies in — `[start, end)` or a part
     /// apart — for a reader that decodes the code before `va`.
     pub fn range_holding(&self, va: Va) -> Option<(Va, Va)> {

@@ -566,51 +566,84 @@ static XREF_MEMO: std::sync::Mutex<Option<(String, std::sync::Arc<n0xis_core::Xr
 /// **and the actual code bytes**, so changed bytes miss (never a stale hit), and
 /// the in-process memo is keyed by the source's identity.
 pub fn xref_index_for(ctx: &Ctx, ranges: &[(Va, u64)], label: &str, refs: &n0xis_core::CodeReferences) -> std::sync::Arc<n0xis_core::XrefIndex> {
-    let memo_key = ctx.source.identity().map(|id| format!("{id}|{}|{ranges:?}|{refs:?}", ctx.arch.decoder_id()));
-    if let Some(wanted) = &memo_key
-        && let Ok(memo) = XREF_MEMO.lock()
-        && let Some((kept, idx)) = memo.as_ref()
-        && kept == wanted
-    {
-        return idx.clone();
+    let memo_key = xref_memo_key(ctx, ranges, refs);
+    if let Some(idx) = memoized_xref_index(&memo_key) {
+        return idx;
     }
-    // Sound key: analyzer generation + label + range shape + a hash of the actual
-    // code bytes (read once). Hashing the section is far cheaper than the decode
-    // pass a scan would do, and it's paid at most once per session (memo above).
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    "xref".hash(&mut h);
-    label.hash(&mut h);
-    // What code is read for besides branches comes from the image's relocations,
-    // which are not the code's bytes.
-    refs.hash(&mut h);
-    for (start, size) in ranges {
-        start.0.hash(&mut h);
-        size.hash(&mut h);
-        if let Ok(bytes) = ctx.source.read(*start, *size as usize) {
-            bytes.hash(&mut h);
-        }
-    }
-    let key = format!("{}{:016x}", xref_cache_generation(), h.finish());
+    let place = XrefPlace::hashed(ctx, ranges, label, refs, memo_key);
     sweep_stale_xref_once();
-
-    let idx = if let Ok(Some(json)) = n0xis_project::xref_index::get(&key)
-        && let Ok(idx) = serde_json::from_str::<n0xis_core::XrefIndex>(&json)
-    {
-        idx
-    } else {
+    place.on_disk().unwrap_or_else(|| {
         let built = n0xis_core::build_xref_index_with(ctx, ranges, refs);
         if let Ok(json) = serde_json::to_string(&built) {
-            let _ = n0xis_project::xref_index::put(&key, &json);
+            let _ = n0xis_project::xref_index::put(&place.key, &json);
         }
-        built
-    };
-    let arc = std::sync::Arc::new(idx);
-    if let Some(memo_key) = memo_key
-        && let Ok(mut memo) = XREF_MEMO.lock()
-    {
-        *memo = Some((memo_key, arc.clone()));
+        place.remember(built)
+    })
+}
+
+/// Where [`xref_index_for`] keeps the index of one image: for a command that is better
+/// with it and whose answer is not worth a decode of the whole image (`disasm`). It is the
+/// image's for as long as the image is, so a session makes it once.
+pub struct XrefPlace {
+    memo_key: Option<String>,
+    /// On disk.
+    key: String,
+}
+
+impl XrefPlace {
+    pub fn of(ctx: &Ctx, ranges: &[(Va, u64)], label: &str, refs: &n0xis_core::CodeReferences) -> Self {
+        Self::hashed(ctx, ranges, label, refs, xref_memo_key(ctx, ranges, refs))
     }
-    arc
+
+    /// The index, where it is built: in this process or on disk. Never builds it.
+    pub fn kept(&self) -> Option<std::sync::Arc<n0xis_core::XrefIndex>> {
+        memoized_xref_index(&self.memo_key).or_else(|| self.on_disk())
+    }
+
+    /// Sound key: analyzer generation + label + range shape + a hash of the actual
+    /// code bytes (read once). Hashing the section is far cheaper than the decode
+    /// pass a scan would do, and it's paid at most once per session (memo above).
+    fn hashed(ctx: &Ctx, ranges: &[(Va, u64)], label: &str, refs: &n0xis_core::CodeReferences, memo_key: Option<String>) -> Self {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        "xref".hash(&mut h);
+        label.hash(&mut h);
+        // What code is read for besides branches comes from the image's relocations,
+        // which are not the code's bytes.
+        refs.hash(&mut h);
+        for (start, size) in ranges {
+            start.0.hash(&mut h);
+            size.hash(&mut h);
+            if let Ok(bytes) = ctx.source.read(*start, *size as usize) {
+                bytes.hash(&mut h);
+            }
+        }
+        XrefPlace { memo_key, key: format!("{}{:016x}", xref_cache_generation(), h.finish()) }
+    }
+
+    fn on_disk(&self) -> Option<std::sync::Arc<n0xis_core::XrefIndex>> {
+        let json = n0xis_project::xref_index::get(&self.key).ok()??;
+        Some(self.remember(serde_json::from_str(&json).ok()?))
+    }
+
+    fn remember(&self, idx: n0xis_core::XrefIndex) -> std::sync::Arc<n0xis_core::XrefIndex> {
+        let arc = std::sync::Arc::new(idx);
+        if let Some(memo_key) = &self.memo_key
+            && let Ok(mut memo) = XREF_MEMO.lock()
+        {
+            *memo = Some((memo_key.clone(), arc.clone()));
+        }
+        arc
+    }
+}
+
+fn xref_memo_key(ctx: &Ctx, ranges: &[(Va, u64)], refs: &n0xis_core::CodeReferences) -> Option<String> {
+    ctx.source.identity().map(|id| format!("{id}|{}|{ranges:?}|{refs:?}", ctx.arch.decoder_id()))
+}
+
+fn memoized_xref_index(wanted: &Option<String>) -> Option<std::sync::Arc<n0xis_core::XrefIndex>> {
+    let memo = XREF_MEMO.lock().ok()?;
+    let (kept, idx) = memo.as_ref()?;
+    (Some(kept) == wanted.as_ref()).then(|| idx.clone())
 }
 
 /// One registered plugin's response to an artifact, or why it didn't produce

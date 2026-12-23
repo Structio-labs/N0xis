@@ -135,7 +135,8 @@ pub struct IndexedTarget {
     pub body: Option<Va>,
 }
 
-fn ser_hex_bytes<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+/// Bytes as a listing shows them (`"48 89 c8"`), an instruction's or not.
+pub fn ser_hex_bytes<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
     let hex = bytes
         .iter()
         .map(|b| format!("{b:02x}"))

@@ -440,7 +440,7 @@ pub fn xref_entry(ctx: &Ctx, from: Va, to: Option<Va>, to_function: Option<u32>,
 /// when no function is stated to start from.
 const JUMP_LOOKBACK: u64 = 4096;
 /// The most of one function decoded for a jump in it.
-const FUNCTION_LOOKBACK: u64 = 1 << 20;
+pub(crate) const FUNCTION_LOOKBACK: u64 = 1 << 20;
 
 /// The function the image states `at` is code of, its parts apart included: for a
 /// reader that decodes the code before `at` (from the part that holds it), or that
@@ -470,15 +470,21 @@ fn instructions_up_to(ctx: &Ctx, at: Va) -> Option<(Vec<n0xis_arch::DecodedInsn>
 /// neither is stated, or no decode lands on `at`.
 pub(crate) fn function_code(ctx: &Ctx, at: Va) -> Option<std::borrow::Cow<'static, [n0xis_arch::DecodedInsn]>> {
     let stretches: Vec<(Va, Va)> = match stated_function(ctx, at) {
-        Some(f) => std::iter::once((f.start, f.end)).chain(f.detached().iter().map(|p| (p.start, p.end))).collect(),
+        Some(f) => f.stretches(),
         None => vec![ctx.between_functions(at)?],
     };
+    let code = decode_stretches(ctx, &stretches)?;
+    code.iter().any(|i| i.va == at).then(|| code.into())
+}
+
+/// Each of `stretches`, decoded from its start, as far as [`FUNCTION_LOOKBACK`].
+pub(crate) fn decode_stretches(ctx: &Ctx, stretches: &[(Va, Va)]) -> Option<Vec<n0xis_arch::DecodedInsn>> {
     let mut code = Vec::new();
-    for (start, end) in stretches {
+    for &(start, end) in stretches {
         let bytes = ctx.source.read(start, end.0.saturating_sub(start.0).min(FUNCTION_LOOKBACK) as usize).ok()?;
         code.extend(ctx.arch.decode_range(&bytes, start, bytes.len()));
     }
-    code.iter().any(|i| i.va == at).then(|| code.into())
+    Some(code)
 }
 
 /// What the index keeps of one indirect jump. Stated from code alone, as the
@@ -564,8 +570,9 @@ pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, ways: &mu
     // No other table's base is known yet: the guard, the function's extent and its
     // instructions say how long this one is, and it is refused where they do not.
     let read = dispatch.resolve(ctx, &TableBases::default()).table_bytes();
+    let dispatch = IndexedDispatch::from(dispatch);
     let table_bytes = with_words_after(ctx, &dispatch, at, read);
-    Some(PassedDispatch { dispatch: dispatch.into(), table_bytes })
+    Some(PassedDispatch { dispatch, table_bytes })
 }
 
 /// The bytes of a dispatch's table that are no code: `read`, what its guard counts, and
@@ -582,11 +589,11 @@ pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, ways: &mu
 /// function before the table. The first four bytes of a next function say that of
 /// themselves about once in 2^32 over the length of this one, and where an image states
 /// a function the words end whatever they say.
-fn with_words_after(ctx: &Ctx, dispatch: &Dispatch, at: Va, read: Option<(u64, u64)>) -> Option<(u64, u64)> {
-    let label = dispatch.disp.label.as_ref()?.at?;
-    let table = dispatch.disp.table?.0;
+pub(crate) fn with_words_after(ctx: &Ctx, dispatch: &IndexedDispatch, at: Va, read: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let Some(crate::switch::Entries::FromLabel { label, through, .. }) = dispatch.entries else { return None };
+    let table = dispatch.table?;
     // Of a table of indexes after an unread table nothing says where it ends.
-    if read.is_none() && dispatch.disp.through.is_some() {
+    if read.is_none() && through.is_some() {
         return None;
     }
     let function = crate::switch::CodeOf::jump(ctx, at)?;
@@ -610,7 +617,7 @@ fn dispatch_of(ctx: &Ctx, at: Va) -> Result<IndexedDispatch, &'static str> {
 }
 
 /// A dispatch's table, read from the image.
-fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases) -> Result<crate::switch::TableRead, &'static str> {
+pub(crate) fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases) -> Result<crate::switch::TableRead, &'static str> {
     let table = d.table.ok_or(crate::switch::NO_TABLE)?;
     let entries = d.entries.ok_or(crate::switch::NO_LABEL)?;
     crate::switch::read_table(ctx, entries, Va(table), at, d.bound, bases)

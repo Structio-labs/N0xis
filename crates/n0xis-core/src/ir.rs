@@ -1035,7 +1035,7 @@ fn edge_confidence(kind: &str) -> f32 {
 /// A function's instructions with its jump tables read ([`read_tables`]).
 pub(crate) struct Tabled<'a> {
     /// Without the bytes of its tables.
-    instrs: std::borrow::Cow<'a, [DecodedInsn]>,
+    pub instrs: std::borrow::Cow<'a, [DecodedInsn]>,
     /// By the address of the dispatching jump, as is what was read of its table.
     pub dispatches: BTreeMap<u64, Dispatch>,
     switches_at: BTreeMap<u64, ResolvedSwitch>,

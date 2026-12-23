@@ -81,6 +81,7 @@ mod xref;
 mod xref_string;
 mod sweep;
 mod literals;
+mod listed_tables;
 
 pub use stack::{on_analysis_stack, ANALYSIS_STACK_BYTES};
 pub use ceiling::{lift_while_writing, parse_memory_size, set_memory_ceiling, CeilingAlloc, LiftedWhileWriting};
@@ -102,6 +103,7 @@ pub use ui_locate::{
     UiLocateArtifact, UiLocateInput, UiLocatePass,
 };
 pub use decode::{DecodeInput, DecodeOutput, DecodePass, Shortfall};
+pub use listed_tables::{list_with_tables, CodeTables, DataRow, ListedAs, Listing, ListingRow, NearFunction, TableOf};
 pub use decomp::{DecompInput, DecompPass, DecompStyle, PseudoFunction};
 pub use callee::{with_kept_answers, AnswerStore, KeptAnswers};
 pub use deobfuscate::{DeobfuscateArtifact, DeobfuscatePass, JunkInsn, OpaqueBranch};

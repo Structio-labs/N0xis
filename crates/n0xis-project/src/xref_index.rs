@@ -20,12 +20,11 @@ fn path_for(key: &str) -> Result<std::path::PathBuf> {
     if key.is_empty() || key.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '.']) {
         anyhow::bail!("invalid xref-index key '{key}'");
     }
-    let dir = resolve()?.xref_index_dir();
-    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    Ok(dir.join(format!("{key}.json")))
+    Ok(resolve()?.xref_index_dir().join(format!("{key}.json")))
 }
 
-/// Fetch a stored index's raw JSON, if present.
+/// Fetch a stored index's raw JSON, if present. Leaves no directory behind: `disasm` only
+/// asks whether there is one.
 pub fn get(key: &str) -> Result<Option<String>> {
     let path = path_for(key)?;
     if !path.exists() {
@@ -37,6 +36,9 @@ pub fn get(key: &str) -> Result<Option<String>> {
 /// Store an index's raw JSON under `key`, overwriting any previous entry.
 pub fn put(key: &str, json: &str) -> Result<()> {
     let path = path_for(key)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
     fs::write(&path, json).with_context(|| format!("write {}", path.display()))
 }
 

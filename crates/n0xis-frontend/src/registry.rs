@@ -1769,16 +1769,18 @@ impl Plugin for AnalysisPasses {
                 let ctx = n0xis_core::Ctx::new(resolved.src.as_mem(), arch.as_ref());
                 let input = n0xis_core::DecodeInput::count(addr, usize_arg(args, "count", DEFAULT_DECODE_COUNT));
                 let note = outside_code_note(&resolved.src, addr);
-                match n0xis_core::Pass::run(&n0xis_core::DecodePass, &ctx, input) {
+                let tables = crate::listed_tables::ListedTables::of(&resolved.src, arch.as_ref(), &resolved.label, input);
+                match n0xis_core::list_with_tables(&ctx, input, &tables.tables) {
                     Ok(out) => match serde_json::to_value(&out) {
                         Ok(mut v) => {
                             attach_comments(&mut v, &crate::annotation_syms::scope_of(&resolved.src));
                             // Fewer instructions than asked for says why, first.
-                            let short = out.short.map(|why| format!("{} of {} instructions asked: {why}", out.count, input.max_insns));
-                            add_note(
-                                add_note(Response::success(n0xis_contracts::schema::v1::DECODE, v).with_source(resolved.label), short),
-                                note,
-                            )
+                            let data = out.insns.len() - out.count;
+                            let rows = (data > 0).then(|| format!("{data} of the rows are a jump table's data"));
+                            let why: Vec<String> = rows.into_iter().chain(out.short.map(|why| why.to_string())).collect();
+                            let short = (!why.is_empty()).then(|| format!("{} of {} instructions asked: {}", out.count, input.max_insns, why.join(", and ")));
+                            let resp = Response::success(n0xis_contracts::schema::v1::DECODE, v).with_source(resolved.label);
+                            add_note(add_note(add_note(resp, tables.note(&resolved.src, &out)), short), note)
                         }
                         Err(e) => Response::error("serialize", e.to_string()),
                     },
