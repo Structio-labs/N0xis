@@ -11,7 +11,7 @@
 //! indirect `switch` in a live process gets its edges filled in, which a
 //! file-only disassembler cannot do (CONCEPT §5.1).
 
-use n0xis_arch::{DecodedInsn, IndexBound, InsnKind, IndexTable, Label, SwitchDispatch, SwitchKind, Widened};
+use n0xis_arch::{DecodedInsn, IndexBound, InsnKind, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
 use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +67,10 @@ pub struct ResolvedSwitch {
     /// Why the read of the table stopped where it did. `None` where nothing was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<TableEnd>,
+    /// Why no case was read, in the words `xref from` answers the same jump with. `None`
+    /// where they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// [`ResolvedSwitch::index`] as the JSON keys `bound` (a guard's) and `width`.
@@ -300,28 +304,22 @@ pub(crate) struct Dispatch {
 
 impl Dispatch {
     /// The dispatch of the indirect jump that `insns` end at. **The one recogniser**,
-    /// the graph's and `xref`'s. `whole` is all the code of the jump's function, and
-    /// where in it the jump is: asked for only where the code before the jump, as it
-    /// lies, does not say every fact of a dispatch by a label.
-    ///
-    /// A compiler that lays blocks out by how often they run puts the dispatch
-    /// apart from its guard, `cmp eax, 57; jbe dispatch`, behind blocks that have
-    /// nothing to do with it: the `pop r14` of an earlier exit is then the last
-    /// instruction before the table to write the register its base is in. What
-    /// control passed on its way there is not what lies before it, and is read by
-    /// [`only_way_to`]: 47 of the 165 tables of six system libraries.
-    pub fn at<'a>(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize, whole: impl FnOnce() -> Option<(std::borrow::Cow<'a, [DecodedInsn]>, usize)>) -> Option<Self> {
-        let read = |insns: &[DecodedInsn], block_start: usize| {
-            let disp = ctx.arch.detect_switch_with_context(insns, block_start)?;
-            let index = ctx.arch.index_guard(insns, &disp);
-            Some(Dispatch { disp, index })
-        };
-        let as_it_lies = read(insns, block_start)?;
+    /// the graph's and `xref`'s. `whole` is all the code of the jump's function: asked
+    /// for only where the code before the jump, as it lies, does not say every fact of
+    /// a dispatch by a label ([`dispatches_of`]).
+    pub fn at<'a>(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize, whole: impl FnOnce() -> Option<std::borrow::Cow<'a, [DecodedInsn]>>) -> Option<Self> {
+        let as_it_lies = Self::read(ctx, insns, block_start)?;
         if as_it_lies.disp.label.is_none() || as_it_lies.says_all() {
             return Some(as_it_lies);
         }
-        let by_the_way = whole().map(|(code, jump)| only_way_to(&code, jump)).and_then(|(way, block)| read(&way, block)).filter(Self::says_all);
-        Some(by_the_way.unwrap_or(as_it_lies))
+        let of_the_function = whole().and_then(|code| crate::ir::read_tables(ctx, &code, Some(&TableBases::default())).dispatches.remove(&as_it_lies.disp.at.0));
+        Some(of_the_function.unwrap_or(as_it_lies))
+    }
+
+    fn read(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize) -> Option<Self> {
+        let disp = ctx.arch.detect_switch_with_context(insns, block_start)?;
+        let index = ctx.arch.index_guard(insns, &disp);
+        Some(Dispatch { disp, index })
     }
 
     /// Whether the table, the label and a guard of the index are all known.
@@ -329,55 +327,252 @@ impl Dispatch {
         self.disp.table.is_some() && self.disp.label.as_ref().is_some_and(|l| l.at.is_some()) && matches!(self.index, Some(IndexBound::Guard(_)))
     }
 
+    /// Whether both say the same of the table: where it is, where the table of its
+    /// indexes is, what its words are, and how many there are.
+    fn agrees_with(&self, other: &Self) -> bool {
+        let label = |d: &Self| d.disp.label.as_ref().and_then(|l| l.at);
+        (self.disp.table, self.disp.through, label(self), self.index) == (other.disp.table, other.disp.through, label(other), other.index)
+    }
+
     pub fn resolve(&self, ctx: &Ctx, bases: &TableBases) -> ResolvedSwitch {
         resolve(ctx, &self.disp, self.index, bases)
     }
 }
 
-/// The instructions control passes to reach `insns[jump]`, back from it for as long as
-/// there is one way in: a block nothing but one jump goes to, or nothing but the code
-/// before it. Ends at the jump; the second is where its own block begins in it.
+/// Every dispatch of a function's code, by the address of its jump, and its table read
+/// against `bases`, or the bases a graph reads with where there are none to give.
 ///
-/// It stops at the first block with two ways in, so whatever it holds is passed every
-/// time, and the last to write a register on it is what the register holds.
-/// `insns` is the whole function, since a way in it does not hold is not seen.
-fn only_way_to(insns: &[DecodedInsn], jump: usize) -> (Vec<DecodedInsn>, usize) {
-    let mut from: std::collections::HashMap<Va, Vec<usize>> = std::collections::HashMap::new();
-    for (i, ins) in insns.iter().enumerate() {
-        if let (InsnKind::Jump | InsnKind::CondJump, Some(t)) = (ins.kind, ins.target) {
-            from.entry(t).or_default().push(i);
+/// Most are read from the code before the jump as it lies. Two things a compiler does
+/// leave a dispatch by a label without its facts there. One that lays blocks out by
+/// how often they run puts the dispatch apart from its guard, `cmp eax, 57; jbe
+/// dispatch`, behind blocks that have nothing to do with it: the `pop r14` of an
+/// earlier exit is then the last instruction before the table to write the register
+/// its base is in. And one that takes the image's base once, at the top of the
+/// function, for everything the function reads by it, leaves a dispatch inside a loop
+/// with nothing on the only way to it that sets the register.
+///
+/// Both are read by the ways through the function ([`Ways`]), and that has a circle in
+/// it: where a table is not read, its cases are blocks nothing is known to go to, and
+/// the way to the next dispatch may lead through one. In a loop around a `switch` it
+/// leads through its own. So the tables are supposed first, each as the ways there are
+/// say, and then the supposition is tested with every edge it makes: a register holds
+/// an address at a jump only where **every** way back meets the `lea` of that address
+/// first, and a way that ends elsewhere, at the function's start, at a block nothing is
+/// known to go to (where an unwinder may come in), ends the claim. What fails is given
+/// up, and the rest tested again without its edges, until all that is left holds by the
+/// edges of what is left. No run of the function can then be the first to reach a
+/// dispatch some other way, since all it passed before went by these edges.
+///
+/// Two things it takes as given, as the graph does: a jump through a register that has
+/// not the shape of a dispatch leaves the function, and a call comes back with the
+/// registers the convention keeps. A dispatch that stays unread may go anywhere in the
+/// function, and the register must hold the same there.
+pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&TableBases>) -> std::collections::BTreeMap<u64, (Dispatch, ResolvedSwitch)> {
+    let mut found: Vec<(usize, Dispatch)> = Vec::new();
+    let mut block_start = 0usize;
+    for (idx, ins) in insns.iter().enumerate() {
+        if ins.kind == InsnKind::Jump
+            && ins.target.is_none()
+            && let Some(d) = Dispatch::read(ctx, &insns[..=idx], block_start)
+        {
+            found.push((idx, d));
+        }
+        // A terminator ends the block, so the next instruction starts one —
+        // the same rule `compute_leaders` follows.
+        if ends_block(ins.kind) {
+            block_start = idx + 1;
         }
     }
-    let falls_into = |i: usize| {
-        i.checked_sub(1).filter(|&p| {
-            let before = &insns[p];
-            before.va.0 + u64::from(before.len) == insns[i].va.0 && !matches!(before.kind, InsnKind::Jump | InsnKind::Ret | InsnKind::Int | InsnKind::Invalid)
-        })
+    if found.is_empty() {
+        return std::collections::BTreeMap::new();
+    }
+    let read = |found: &[(usize, Dispatch)]| -> Vec<ResolvedSwitch> {
+        // Where each table ends is where another the function takes begins.
+        let own = bases.is_none().then(|| TableBases::for_graph(ctx, insns, found.iter().map(|(_, d)| &d.disp)));
+        let bases = own.as_deref().or(bases).expect("one of the two");
+        found.iter().map(|(_, d)| d.resolve(ctx, bases)).collect()
     };
-    let mut way: Vec<usize> = vec![jump];
-    let mut passed: std::collections::HashSet<usize> = std::iter::once(jump).collect();
-    let mut block = None;
-    let mut at = jump;
-    // The first instruction of the function is entered from outside it.
-    while at != 0 {
-        let jumps = from.get(&insns[at].va).map_or(&[][..], Vec::as_slice);
-        let previous = match (falls_into(at), jumps) {
-            (Some(p), []) => p,
-            (None, [one]) => *one,
-            _ => break,
-        };
-        if ends_block(insns[previous].kind) && block.is_none() {
-            block = Some(way.len());
-        }
-        if !passed.insert(previous) {
+    let mut switches = read(&found);
+    let mut supposed: Vec<(usize, Dispatch)> = Vec::new();
+    // Again for as long as there is more to suppose: a dispatch is often in a case of
+    // another, and until that one's table is read nothing is known to go to it.
+    loop {
+        let open: Vec<usize> = (0..found.len()).filter(|&n| found[n].1.disp.label.is_some() && !found[n].1.says_all()).collect();
+        if open.is_empty() {
             break;
         }
-        way.push(previous);
-        at = previous;
+        let ways = Ways::new(ctx, insns, found.iter().map(|f| f.0).zip(&switches));
+        let more: Vec<(usize, Dispatch)> = open.into_iter().filter_map(|n| Some((n, ways.dispatch(found[n].0, false)?))).collect();
+        if more.is_empty() {
+            break;
+        }
+        for (n, by_the_ways) in more {
+            supposed.push((n, std::mem::replace(&mut found[n].1, by_the_ways)));
+        }
+        switches = read(&found);
     }
-    way.reverse();
-    let block_start = block.map_or(0, |after| way.len() - after);
-    (way.into_iter().map(|i| insns[i].clone()).collect(), block_start)
+    while !supposed.is_empty() {
+        let ways = Ways::new(ctx, insns, found.iter().map(|f| f.0).zip(&switches));
+        let before = supposed.len();
+        let (holds, fails): (Vec<_>, Vec<_>) =
+            supposed.into_iter().partition(|(n, _)| switches[*n].resolved && ways.dispatch(found[*n].0, true).is_some_and(|d| d.agrees_with(&found[*n].1)));
+        supposed = holds;
+        for (n, as_it_lies) in fails {
+            found[n].1 = as_it_lies;
+        }
+        if supposed.len() == before {
+            break;
+        }
+        switches = read(&found);
+    }
+    found.into_iter().zip(switches).map(|((idx, d), s)| (insns[idx].va.0, (d, s))).collect()
+}
+
+/// The ways control takes through a function's code, back from where it arrives.
+struct Ways<'a> {
+    ctx: &'a Ctx<'a>,
+    /// The whole function, since a way in it does not hold is not seen.
+    insns: &'a [DecodedInsn],
+    /// By where they go: the jumps, and the dispatches whose tables are read.
+    from: std::collections::HashMap<Va, Vec<usize>>,
+    /// The dispatches whose tables are not.
+    unread: Vec<usize>,
+    /// The bytes of the tables that are: what is decoded there goes nowhere.
+    tables: Vec<(u64, u64)>,
+}
+
+impl<'a> Ways<'a> {
+    /// `switches` are the dispatches of the code, by where their jumps are in it.
+    fn new<'s>(ctx: &'a Ctx<'a>, insns: &'a [DecodedInsn], switches: impl Iterator<Item = (usize, &'s ResolvedSwitch)>) -> Self {
+        let mut ways = Ways { ctx, insns, from: std::collections::HashMap::new(), unread: Vec::new(), tables: Vec::new() };
+        let (mut read, mut unread) = (Vec::new(), Vec::new());
+        for (jump, switch) in switches {
+            ways.tables.extend(switch.table_bytes());
+            if switch.resolved { read.push((jump, switch)) } else { unread.push(jump) }
+        }
+        ways.unread = unread.into_iter().filter(|&j| !ways.in_a_table(j)).collect();
+        for (i, ins) in insns.iter().enumerate() {
+            if let (InsnKind::Jump | InsnKind::CondJump, Some(t)) = (ins.kind, ins.target)
+                && !ways.in_a_table(i)
+            {
+                ways.from.entry(t).or_default().push(i);
+            }
+        }
+        for (jump, switch) in read {
+            for case in &switch.cases {
+                let into = ways.from.entry(*case).or_default();
+                if into.last() != Some(&jump) {
+                    into.push(jump);
+                }
+            }
+        }
+        ways
+    }
+
+    fn in_a_table(&self, i: usize) -> bool {
+        let (from, to) = (self.insns[i].va.0, self.insns[i].va.0 + u64::from(self.insns[i].len));
+        self.tables.iter().any(|t| from < t.1 && to > t.0)
+    }
+
+    /// The instructions control comes to `insns[i]` from.
+    fn into(&self, i: usize) -> impl Iterator<Item = usize> {
+        let falls = i.checked_sub(1).filter(|&p| {
+            let before = &self.insns[p];
+            before.va.0 + u64::from(before.len) == self.insns[i].va.0 && !matches!(before.kind, InsnKind::Jump | InsnKind::Ret | InsnKind::Int | InsnKind::Invalid) && !self.in_a_table(p)
+        });
+        falls.into_iter().chain(self.from.get(&self.insns[i].va).into_iter().flatten().copied())
+    }
+
+    /// The dispatch of the jump `insns[jump]`, where every fact of it is known: by the
+    /// only way to it, and by what its registers hold where that way begins
+    /// ([`Self::holds`], which `every` is for).
+    fn dispatch(&self, jump: usize, every: bool) -> Option<Dispatch> {
+        let (way, block_start) = self.only_way_to(jump);
+        let head = *way.first()?;
+        let mut way: Vec<DecodedInsn> = way.into_iter().map(|i| self.insns[i].clone()).collect();
+        let found = Dispatch::read(self.ctx, &way, block_start)?;
+        if found.says_all() {
+            return Some(found);
+        }
+        let mut held = std::collections::BTreeSet::new();
+        for reg in found.disp.base_reg.iter().chain(found.disp.label.as_ref().filter(|l| l.at.is_none()).map(|l| &l.reg)) {
+            held.insert(self.holds(reg, head, every)?);
+        }
+        // As though the way began with the instructions that set them.
+        let set_before = held.len();
+        way.splice(0..0, held.into_iter().map(|i| self.insns[i].clone()));
+        Dispatch::read(self.ctx, &way, block_start + set_before).filter(Dispatch::says_all)
+    }
+
+    /// The instructions control passes to reach `insns[jump]`, back from it for as long
+    /// as there is one way in: a block nothing but one jump goes to, or nothing but the
+    /// code before it. Ends at the jump; the second is where its own block begins in it.
+    ///
+    /// It stops at the first block with two ways in, so whatever it holds is passed
+    /// every time, and the last to write a register on it is what the register holds.
+    fn only_way_to(&self, jump: usize) -> (Vec<usize>, usize) {
+        let mut way: Vec<usize> = vec![jump];
+        let mut passed: std::collections::HashSet<usize> = std::iter::once(jump).collect();
+        let mut block = None;
+        let mut at = jump;
+        // The first instruction of the function is entered from outside it.
+        while at != 0 {
+            let mut into = self.into(at);
+            let (Some(previous), None) = (into.next(), into.next()) else { break };
+            if ends_block(self.insns[previous].kind) && block.is_none() {
+                block = Some(way.len());
+            }
+            if !passed.insert(previous) {
+                break;
+            }
+            way.push(previous);
+            at = previous;
+        }
+        way.reverse();
+        let block_start = block.map_or(0, |after| way.len() - after);
+        (way, block_start)
+    }
+
+    /// The instruction that puts into `reg` the address it holds wherever control
+    /// comes to `insns[head]`: on each way back the first to write it puts that same
+    /// address there. `None` where one does not, or a way leads back to the function's
+    /// start with none.
+    ///
+    /// `every`: a block nothing is known to go to is come to from somewhere unknown, and
+    /// a dispatch whose table is not read may go to any block. Without it both are left
+    /// out, for a supposition that is tested after ([`dispatches_of`]).
+    fn holds(&self, reg: &str, head: usize, every: bool) -> Option<usize> {
+        let kept_by_a_call = self.ctx.arch.calling_convention(self.ctx.source.abi_name()).zip(self.ctx.arch.regs().by_name(reg)).is_some_and(|(c, r)| !c.volatile.contains(&r));
+        let mut back = vec![head];
+        if every {
+            back.extend(&self.unread);
+        }
+        // `head` itself is not passed yet, nor is an unread jump: only what is before.
+        let mut passed = vec![false; self.insns.len()];
+        let mut set: Option<(usize, Va)> = None;
+        while let Some(at) = back.pop() {
+            if at == 0 {
+                return None;
+            }
+            let mut into = self.into(at).peekable();
+            if every && into.peek().is_none() {
+                return None;
+            }
+            for i in into {
+                if std::mem::replace(&mut passed[i], true) {
+                    continue;
+                }
+                let insn = &self.insns[i];
+                match self.ctx.arch.leaves_in(insn, reg) {
+                    _ if insn.kind == InsnKind::Call && !kept_by_a_call => return None,
+                    Leaves::AsItWas => back.push(i),
+                    Leaves::Address(a) if set.is_none_or(|(_, was)| was == a) => set = set.or(Some((i, a))),
+                    Leaves::Address(_) | Leaves::Other => return None,
+                }
+            }
+        }
+        set.map(|(i, _)| i)
+    }
 }
 
 fn resolve(ctx: &Ctx, disp: &SwitchDispatch, index: Option<IndexBound>, bases: &TableBases) -> ResolvedSwitch {
@@ -399,14 +594,18 @@ fn resolve(ctx: &Ctx, disp: &SwitchDispatch, index: Option<IndexBound>, bases: &
         resolved: false,
         cases: Vec::new(),
         end: None,
+        why: None,
     };
     // A base in a register is a runtime value: nothing to read statically.
-    let Some(read) = Entries::of(disp).ok().zip(disp.table).and_then(|(entries, table)| read_table(ctx, entries, table, disp.at, index, bases).ok()) else {
-        return out;
-    };
-    out.cases = read.cases();
-    out.resolved = true;
-    out.end = Some(read.end);
+    let read = disp.table.ok_or(NO_TABLE).and_then(|table| read_table(ctx, Entries::of(disp)?, table, disp.at, index, bases));
+    match read {
+        Ok(read) => {
+            out.cases = read.cases();
+            out.resolved = true;
+            out.end = Some(read.end);
+        }
+        Err(why) => out.why = Some(why.to_string()),
+    }
     out
 }
 
@@ -430,6 +629,8 @@ pub enum Entries {
     },
 }
 
+/// Why a table is not read where its address is not known.
+pub const NO_TABLE: &str = "the dispatch reads its table through a register no instruction before it sets to an address";
 /// Why a label-relative dispatch has no entries to read: [`Entries::of`]'s refusal.
 pub const NO_LABEL: &str = "the entries are offsets from a label, and the register added to them is not set by a `lea` before the jump";
 
@@ -812,6 +1013,56 @@ pub(crate) mod planted_in_code {
         // 10f0: the table: 0x10df, 0x10e6
         0xdf, 0x0c, 0x00, 0x00, 0xe6, 0x0c, 0x00, 0x00,
     ];
+
+    /// A loop around two dispatches, 0x1026 and 0x1042, the second in a case of the
+    /// first, with the base taken once above them and an exit that gives its register
+    /// back in between. The guard compares `edi - 1`, which is worked out again past it.
+    pub const LOOP: [u8; 0x60] = [
+        0x53, // 1000: push rbx
+        0x48, 0x8d, 0x1d, 0xf8, 0xf3, 0xff, 0xff, // 1001: lea rbx,[0x400], rip-relative
+        0x85, 0xf6, // 1008: test esi,esi
+        0x75, 0x02, // 100a: jne 0x100e
+        0x5b, // 100c: pop rbx
+        0xc3, // 100d: ret
+        0x8d, 0x57, 0xff, // 100e: lea edx,[rdi-0x1] <- the head of the loop
+        0x83, 0xfa, 0x01, // 1011: cmp edx,0x1
+        0x77, 0x36, // 1014: ja 0x104c
+        0x8d, 0x57, 0xff, // 1016: lea edx,[rdi-0x1]
+        0x48, 0x63, 0xd2, // 1019: movsxd rdx,edx
+        0x8b, 0x84, 0x93, 0x50, 0x0c, 0x00, 0x00, // 101c: mov eax,DWORD PTR [rbx+rdx*4+0xc50]
+        0x48, 0x01, 0xd8, // 1023: add rax,rbx
+        0xff, 0xe0, // 1026: jmp rax
+        0xe8, 0xd3, 0xff, 0xff, 0xff, // 1028: call 0x1000 <- the first table's cases
+        0xff, 0xcf, // 102d: dec edi
+        0xeb, 0xdd, // 102f: jmp 0x100e
+        0x83, 0xfe, 0x01, // 1031: cmp esi,0x1
+        0x77, 0x16, // 1034: ja 0x104c
+        0x89, 0xf0, // 1036: mov eax,esi
+        0x8b, 0x84, 0x83, 0x58, 0x0c, 0x00, 0x00, // 1038: mov eax,DWORD PTR [rbx+rax*4+0xc58]
+        0x48, 0x01, 0xd8, // 103f: add rax,rbx
+        0xff, 0xe0, // 1042: jmp rax
+        0xff, 0xcf, // 1044: dec edi <- the second's
+        0xeb, 0xc6, // 1046: jmp 0x100e
+        0xff, 0xce, // 1048: dec esi
+        0xeb, 0xc2, // 104a: jmp 0x100e
+        0x5b, // 104c: pop rbx
+        0xc3, // 104d: ret
+        0x66, 0x90, // 104e: xchg ax,ax
+        // 1050: the first table: 0x1028, 0x1031
+        0x28, 0x0c, 0x00, 0x00, 0x31, 0x0c, 0x00, 0x00,
+        // 1058: the second: 0x1044, 0x1048
+        0x44, 0x0c, 0x00, 0x00, 0x48, 0x0c, 0x00, 0x00,
+    ];
+
+    /// [`LOOP`] at 0x1000, with `patches` made.
+    pub fn looped(patches: &[(u64, &[u8])]) -> Snapshot {
+        let mut code = LOOP.to_vec();
+        for (at, bytes) in patches {
+            let at = (at - 0x1000) as usize;
+            code[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+        Snapshot::builder().region(Va(0x1000), code).build()
+    }
 
     /// The three at 0x1000, 0x1040 and 0x10c0, `cc` between them, with `patches` made:
     /// `(address, bytes)`.
@@ -1294,12 +1545,9 @@ mod tests {
         let stated = planted_in_code::stated(functions);
         let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
         // Where nothing states the function, the code there is as a window has it.
-        let (code, at) = crate::xref::function_code(&ctx, Va(jump)).unwrap_or_else(|| {
-            let code = arch.decode_range(&snap.read(Va(0x1000), 0x100).expect("the region"), Va(0x1000), 0x100);
-            let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
-            (code.into(), at)
-        });
-        let dispatch = Dispatch::at(&ctx, &code[..=at], 0, || Some((code.clone(), at))).expect("a dispatch");
+        let code = crate::xref::function_code(&ctx, Va(jump)).unwrap_or_else(|| arch.decode_range(&snap.read(Va(0x1000), 0x100).expect("the region"), Va(0x1000), 0x100).into());
+        let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
+        let dispatch = Dispatch::at(&ctx, &code[..=at], 0, || Some(code.clone())).expect("a dispatch");
         let table = dispatch.disp.table.ok_or("no table")?;
         let read = read_table(&ctx, Entries::of(&dispatch.disp)?, table, Va(jump), dispatch.index, &TableBases::default())?;
         Ok((dispatch.resolve(&ctx, &TableBases::default()), read.cases()))
@@ -1380,5 +1628,69 @@ mod tests {
         assert_eq!(read_in_code(&[(0x10cf, &[0xeb, 0x00])], &function, 0x10dd).map(|r| r.1), no_guard);
         // `jbe` made `ja`: the way there says the index is above 1, which bounds nothing.
         assert_eq!(read_in_code(&[(0x10cb, &[0x77])], &function, 0x10dd).map(|r| r.1), Err("no table"));
+    }
+
+    /// What a graph and `xref` both make of the dispatches of [`planted_in_code::LOOP`],
+    /// 0x1026 and 0x1042: the cases of each, or none.
+    fn read_in_loop(patches: &[(u64, &[u8])]) -> [Vec<Va>; 2] {
+        let (snap, arch) = (planted_in_code::looped(patches), X64::new());
+        let stated = planted_in_code::stated(&[(0x1000, 0x1060)]);
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let graph = crate::Pass::run(&crate::ir::CfgPass, &ctx, crate::ir::CfgInput::new(Va(0x1000), 0x60)).expect("a graph");
+        [0x1026, 0x1042].map(|jump| {
+            let in_graph = graph.switches.iter().find(|s| s.at == Va(jump)).map_or(Vec::new(), |s| s.cases.clone());
+            let code = crate::xref::function_code(&ctx, Va(jump)).expect("the function");
+            let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
+            let alone = Dispatch::at(&ctx, &code[..=at], 0, || Some(code.clone())).expect("a dispatch");
+            assert_eq!(alone.resolve(&ctx, &TableBases::default()).cases, in_graph, "asked of the jump alone");
+            in_graph
+        })
+    }
+
+    /// The image's base taken once, above a loop, and read by the dispatches in it: the
+    /// register holds it on every way to them, the loop's own ways through their cases
+    /// and past a call included.
+    #[test]
+    fn a_base_taken_above_a_loop_is_read_by_every_way_to_the_dispatch() {
+        assert_eq!(read_in_loop(&[]), [vas(&[0x1028, 0x1031]), vas(&[0x1044, 0x1048])]);
+    }
+
+    /// One way back to the dispatch on which the register is something else, and the base
+    /// is not known: a case that writes it, one that calls with the base in a register a
+    /// call does not keep, and one that nothing known goes to, where an unwinder may come
+    /// in with anything in it.
+    #[test]
+    fn a_base_lost_on_one_way_to_the_dispatch_is_not_read() {
+        let none = [vec![], vec![]];
+        // The second table's last case, `dec esi`, made `pop rbx; nop`.
+        assert_eq!(read_in_loop(&[(0x1048, &[0x5b, 0x90])]), none);
+        // The base in `rcx` for `rbx`, everywhere: `call` is in the first table's first case.
+        let in_rcx: [(u64, &[u8]); 8] = [
+            (0x1000, &[0x51]),
+            (0x1003, &[0x0d]),
+            (0x100c, &[0x59]),
+            (0x101e, &[0x91]),
+            (0x1025, &[0xc8]),
+            (0x103a, &[0x81]),
+            (0x1041, &[0xc8]),
+            (0x104c, &[0x59]),
+        ];
+        assert_eq!(read_in_loop(&in_rcx), none);
+        // The same without the call, five `nop`s for it, is read.
+        let no_call: Vec<(u64, &[u8])> = in_rcx.into_iter().chain([(0x1028, &[0x90; 5][..])]).collect();
+        assert_eq!(read_in_loop(&no_call), [vas(&[0x1028, 0x1031]), vas(&[0x1044, 0x1048])]);
+        // The second table's first word names its last case: nothing goes to 0x1044.
+        assert_eq!(read_in_loop(&[(0x1058, &[0x48])]), none);
+    }
+
+    /// The guard of an index worked out twice, `lea edx, [rdi-1]` for the `cmp` and again
+    /// past it, is the index's: not where the second is another sum, and not where the
+    /// `cmp` is of another register.
+    #[test]
+    fn a_guard_of_the_same_sum_is_the_guard_of_the_index() {
+        let first = |patches: &[(u64, &[u8])]| read_in_loop(patches)[0].len();
+        assert_eq!(first(&[]), 2);
+        assert_eq!(first(&[(0x1018, &[0xfe])]), 0, "`lea edx, [rdi-2]`");
+        assert_eq!(first(&[(0x1012, &[0xf9])]), 0, "`cmp ecx, 1`");
     }
 }

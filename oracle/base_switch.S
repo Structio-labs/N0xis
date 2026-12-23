@@ -196,4 +196,52 @@ emu_base_mid_end:
     ret
     end emu_base_switch_mid
 
+/* The base taken once above a loop, in a register an early exit gives back before the
+ * loop begins, so that nothing next to the dispatch, nor the last instruction before it
+ * to write the register, says what it holds: every way to it does. Three rounds, each by
+ * the low three bits of a0, less 1, worked out twice, for the guard and for the table. */
+    begin emu_base_switch_loop
+    push    rbx
+    lea     rbx, [rip + .Lbase]
+    mov     r9d, 3
+    mov     eax, 0x5500
+    test    edi, edi
+    jne     .Ll_round
+    pop     rbx
+    ret
+.Ll_round:
+    mov     r8d, edi
+    and     r8d, 7
+    lea     edx, [r8 - 1]
+    cmp     edx, 2
+    ja      .Ll_next
+    lea     edx, [r8 - 1]
+    movsxd  rdx, edx
+    mov     ecx, dword ptr [rbx + rdx*4 + (emu_base_loop_table - .Lbase)]
+    add     rcx, rbx
+    jmp     rcx
+.Ll_case0:
+    lea     eax, [rax + rax*2 + 1]
+    jmp     .Ll_next
+.Ll_case1:
+    lea     eax, [rax + rsi*4]
+    jmp     .Ll_next
+.Ll_case2:
+    xor     eax, 0x550
+.Ll_next:
+    shr     edi, 2
+    dec     r9d
+    jne     .Ll_round
+    pop     rbx
+    ret
+    .p2align 2, 0x90
+    .globl emu_base_loop_table
+emu_base_loop_table:
+    .long .Ll_case0 - .Lbase
+    .long .Ll_case1 - .Lbase
+    .long .Ll_case2 - .Lbase
+    .globl emu_base_loop_end
+emu_base_loop_end:
+    end emu_base_switch_loop
+
     .section .note.GNU-stack,"",@progbits

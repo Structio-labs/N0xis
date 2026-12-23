@@ -298,6 +298,11 @@ impl Arch for Wasm {
         None
     }
 
+    /// Not read here: no table of this instruction set is followed through a function.
+    fn leaves_in(&self, _insn: &n0xis_arch::DecodedInsn, _reg: &str) -> n0xis_arch::Leaves {
+        n0xis_arch::Leaves::Other
+    }
+
     /// A module's control flow is structured: it has no jump table to find.
     fn recognizes_jump_tables(&self) -> bool {
         false

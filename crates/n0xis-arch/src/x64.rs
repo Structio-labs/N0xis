@@ -15,7 +15,7 @@ use n0xis_contracts::{Reg, Va};
 
 use crate::frame::FrameInfo;
 use crate::insn::{DecodeError, DecodedInsn, InsnKind};
-use crate::switch::{IndexBound, IndexTable, Label, SwitchDispatch, SwitchKind, Widened};
+use crate::switch::{IndexBound, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
 use crate::{Arch, CallConv, MemEffect, RegAccess, RegDesc, RegisterFile, UnliftedReads};
 
 /// Interned register ids for x86-64. Passes refer to registers *only* through
@@ -196,10 +196,7 @@ impl X64 {
         let mut factory = InstructionInfoFactory::new();
         prefix.iter().enumerate().rev().find_map(|(i, di)| {
             let ins = decode_raw(di, self.bitness)?;
-            let writes = factory.info(&ins).used_registers().iter().any(|u| {
-                matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite) && reg_name(u.register()) == reg
-            });
-            writes.then_some((i, ins))
+            writes(&mut factory, &ins, reg).then_some((i, ins))
         })
     }
 
@@ -355,6 +352,13 @@ impl Default for X64 {
     fn default() -> Self {
         X64::new()
     }
+}
+
+/// Whether `ins` writes any part of `reg` (a full-width name), by an operand or not.
+fn writes(factory: &mut InstructionInfoFactory, ins: &Instruction, reg: &str) -> bool {
+    factory.info(ins).used_registers().iter().any(|u| {
+        matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite) && reg_name(u.register()) == reg
+    })
 }
 
 /// Full-width, lowercased register name (`eax`/`al` → `rax`). Empty for
@@ -740,6 +744,10 @@ enum HeldIndex {
     /// A value the index was loaded from: `movzx eax, byte ptr [rdi]`. The guard of
     /// such an index compares that memory, `cmp byte ptr [rdi], 40`, and no register.
     Memory(Instruction),
+    /// A sum the index was worked out as: `lea eax, [rdx-0x20]`. The guard compares a
+    /// register the same sum was put in before: MSVC writes the `lea` twice, once for
+    /// the `cmp` and once past the `ja`.
+    Sum(Instruction),
 }
 
 /// What an instruction that writes the register holding the index does to it.
@@ -769,7 +777,18 @@ impl HeldIndex {
                     && cmp.segment_prefix() == load.segment_prefix()
                     && cmp.memory_size() == load.memory_size()
             }
+            HeldIndex::Sum(_) => false,
         }
+    }
+
+    /// Whether `ins` puts the sum the index was worked out as in a register.
+    fn is_worked_out_by(&self, ins: &Instruction) -> bool {
+        matches!(self, HeldIndex::Sum(sum) if ins.mnemonic() == Mnemonic::Lea
+            && ins.op0_register().size() == sum.op0_register().size()
+            && ins.memory_base() == sum.memory_base()
+            && ins.memory_index() == sum.memory_index()
+            && ins.memory_index_scale() == sum.memory_index_scale()
+            && ins.memory_displacement64() == sum.memory_displacement64())
     }
 
     /// What held the index before `ins`, which writes the register holding it.
@@ -784,6 +803,8 @@ impl HeldIndex {
             // `cdqe` widens `eax` into `rax`: the same index, as `movsxd` leaves it. MSVC
             // puts it between the guard and the table wherever the index is in `eax`.
             Mnemonic::Cdqe => WrittenBy::Copy(*self),
+            // Not one that reads the register it writes: what it read is gone.
+            Mnemonic::Lea if ![ins.memory_base(), ins.memory_index()].iter().any(|r| r.full_register() == ins.op0_register().full_register()) => WrittenBy::Copy(HeldIndex::Sum(*ins)),
             // A mask of a small constant bounds the index whatever it was. A larger
             // one is not how a table's index is guarded.
             Mnemonic::And => imm_op1(ins).filter(|&m| m < 0x10000).map_or(WrittenBy::Other, WrittenBy::Mask),
@@ -864,6 +885,13 @@ impl X64 {
                     let writes = |r: Register| info.used_registers().iter().any(|u| u.register().full_register() == r && matches!(u.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite));
                     // A write before a pending guard's compare: what it compared is not
                     // what the register held before.
+                    // Unless what it compared is the sum the index is worked out as, put
+                    // here where it was compared.
+                    if held.is_worked_out_by(&ins)
+                        && let Some((_, limit)) = pending.iter().find(|(cmp, _)| cmp.op0_register() == ins.op0_register())
+                    {
+                        return Some(*limit);
+                    }
                     pending.retain(|(cmp, _)| !writes(cmp.op0_register().full_register()));
                     match held {
                         HeldIndex::Register(r) if writes(r) => match held.before_write(&ins) {
@@ -884,6 +912,11 @@ impl X64 {
                             WrittenBy::Other => return None,
                         },
                         HeldIndex::Register(_) => {}
+                        HeldIndex::Sum(sum) => {
+                            if writes(sum.memory_base().full_register()) || writes(sum.memory_index().full_register()) {
+                                return None;
+                            }
+                        }
                         HeldIndex::Memory(load) => {
                             // Between the guard and the load nothing may move what
                             // the load reads, or be stored over it.
@@ -1461,6 +1494,17 @@ impl Arch for X64 {
         let mut width = None;
         let guard = self.guard_of_index(insns, dispatch, &mut width);
         guard.map(IndexBound::Guard).or(width.map(IndexBound::Width))
+    }
+
+    fn leaves_in(&self, insn: &DecodedInsn, reg: &str) -> Leaves {
+        let Some(ins) = decode_raw(insn, self.bitness) else { return Leaves::Other };
+        if !writes(&mut InstructionInfoFactory::new(), &ins, reg) {
+            Leaves::AsItWas
+        } else if ins.mnemonic() == Mnemonic::Lea && ins.is_ip_rel_memory_operand() && ins.op0_register().size() == 8 {
+            Leaves::Address(Va(ins.ip_rel_memory_address()))
+        } else {
+            Leaves::Other
+        }
     }
 
     fn detect_switch(&self, block: &[DecodedInsn]) -> Option<SwitchDispatch> {

@@ -874,7 +874,7 @@ fn switch_case_reach(ctx: &Ctx, instrs: &[DecodedInsn], start: u64, end_cap: u64
             })
             .map(|p| p + 1)
             .unwrap_or(0);
-        if let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some((std::borrow::Cow::Borrowed(instrs), idx))) {
+        if let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some(std::borrow::Cow::Borrowed(instrs))) {
             dispatches.push(d);
         }
     }
@@ -1028,10 +1028,11 @@ fn edge_confidence(kind: &str) -> f32 {
 }
 
 /// A function's instructions with its jump tables read ([`read_tables`]).
-struct Tabled<'a> {
+pub(crate) struct Tabled<'a> {
     /// Without the bytes of its tables.
     instrs: std::borrow::Cow<'a, [DecodedInsn]>,
-    /// By the address of the dispatching jump.
+    /// By the address of the dispatching jump, as is what was read of its table.
+    pub dispatches: BTreeMap<u64, Dispatch>,
     switches_at: BTreeMap<u64, ResolvedSwitch>,
     /// What was taken out, `[from, to)` each, in address order: a table's bytes, and
     /// those of an instruction read from before it into it.
@@ -1045,36 +1046,19 @@ struct Tabled<'a> {
 /// `4d 3e 2e 01` are a prefix and an `add`, others a branch into the middle of a
 /// case. Some of what follows a table was lost besides, since a decode ends at the
 /// first byte that is no instruction.
-fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn]) -> Tabled<'a> {
+///
+/// `bases` as [`crate::switch::dispatches_of`] takes them.
+pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Option<&TableBases>) -> Tabled<'a> {
     let mut instrs = std::borrow::Cow::Borrowed(decoded);
     let mut tables: Vec<(u64, u64)> = Vec::new();
     loop {
-        let mut dispatches = Vec::new();
-        let mut block_start = 0usize;
-        for (idx, ins) in instrs.iter().enumerate() {
-            if ins.kind == InsnKind::Jump
-                && ins.target.is_none()
-                && let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some((std::borrow::Cow::Borrowed(&instrs), idx)))
-            {
-                dispatches.push((ins.va.0, d));
-            }
-            // A terminator ends the block, so the next instruction starts one —
-            // the same rule `compute_leaders` follows.
-            if ends_block(ins.kind) {
-                block_start = idx + 1;
-            }
-        }
-        if dispatches.is_empty() {
-            return Tabled { instrs, switches_at: BTreeMap::new(), tables };
-        }
-        // Where each table ends is where another the function takes begins.
-        let bases = TableBases::for_graph(ctx, &instrs, dispatches.iter().map(|(_, d)| &d.disp));
-        let switches_at: BTreeMap<u64, ResolvedSwitch> = dispatches.iter().map(|(at, d)| (*at, d.resolve(ctx, &bases))).collect();
+        let (dispatches, switches_at): (BTreeMap<u64, Dispatch>, BTreeMap<u64, ResolvedSwitch>) =
+            crate::switch::dispatches_of(ctx, &instrs, bases).into_iter().map(|(at, (d, s))| ((at, d), (at, s))).unzip();
         let overlaps = |i: &DecodedInsn, from: u64, to: u64| i.va.0 < to && i.va.0 + u64::from(i.len) > from;
         let mut decoded_as_code: Vec<(u64, u64)> =
             switches_at.values().filter_map(ResolvedSwitch::table_bytes).filter(|&(from, to)| instrs.iter().any(|i| overlaps(i, from, to))).collect();
         if decoded_as_code.is_empty() {
-            return Tabled { instrs, switches_at, tables };
+            return Tabled { instrs, dispatches, switches_at, tables };
         }
         // In address order, as the code after one table is often the next.
         decoded_as_code.sort_unstable();
@@ -1122,7 +1106,7 @@ fn code_after_table(ctx: &Ctx, from: Va, to: Va, decoded: &[DecodedInsn]) -> Vec
 }
 
 fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Result<CfgArtifact, CoreError> {
-    let Tabled { instrs, mut switches_at, tables } = read_tables(ctx, instrs);
+    let Tabled { instrs, mut switches_at, tables, .. } = read_tables(ctx, instrs, None);
     let instrs = instrs.as_ref();
     let frame = ctx.arch.analyze_frame(instrs);
     // The function's nominal end is the end of the **primary** contiguous run

@@ -1780,6 +1780,11 @@ impl Arch for Arm32 {
         None
     }
 
+    /// Not read here: no table of this instruction set is followed through a function.
+    fn leaves_in(&self, _insn: &DecodedInsn, _reg: &str) -> crate::Leaves {
+        crate::Leaves::Other
+    }
+
     /// No [`Arch::detect_switch`] of its own.
     fn recognizes_jump_tables(&self) -> bool {
         false

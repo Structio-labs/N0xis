@@ -35,7 +35,7 @@ pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
     MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,
 };
-pub use switch::{IndexBound, IndexTable, Label, SwitchDispatch, SwitchKind, Widened};
+pub use switch::{IndexBound, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
 pub use x64::{X64, x64reg};
 
 use std::num::NonZeroUsize;
@@ -647,6 +647,15 @@ pub trait Arch {
     ///
     /// Required, with no default: an instruction set that cannot answer says so.
     fn index_guard(&self, insns: &[DecodedInsn], dispatch: &SwitchDispatch) -> Option<IndexBound>;
+
+    /// What `insn` leaves in the register `reg`, a full-width name: for a reader that
+    /// follows an address through a function's code. A call is asked about as the
+    /// instruction it is; what the function called does to the register is the
+    /// convention's to say ([`CallConv::volatile`]).
+    ///
+    /// Required, with no default: an instruction set that cannot answer says
+    /// [`Leaves::Other`] of every one.
+    fn leaves_in(&self, insn: &DecodedInsn, reg: &str) -> Leaves;
 
     /// Whether [`Arch::detect_switch`] recognizes anything on this instruction
     /// set: a `None` from it then means "no table here", where otherwise it

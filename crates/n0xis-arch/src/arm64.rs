@@ -995,6 +995,11 @@ impl Arch for Arm64 {
         None
     }
 
+    /// Not read here: no table of this instruction set is followed through a function.
+    fn leaves_in(&self, _insn: &DecodedInsn, _reg: &str) -> crate::Leaves {
+        crate::Leaves::Other
+    }
+
     fn detect_switch(&self, _block: &[DecodedInsn]) -> Option<SwitchDispatch> {
         None // ARM64 jump-table idioms differ from x64's; not implemented (documented in the module doc).
     }

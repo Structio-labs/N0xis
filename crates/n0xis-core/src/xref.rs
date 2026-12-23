@@ -465,10 +465,10 @@ fn instructions_up_to(ctx: &Ctx, at: Va) -> Option<(Vec<n0xis_arch::DecodedInsn>
     Some((insns, block_start))
 }
 
-/// All the code of the function the image states `at` is in, its parts apart included,
-/// and where in it `at` is; between two stated functions, the code there. `None` where
+/// All the code of the function the image states `at` is in, its parts apart included;
+/// between two stated functions, the code there. `None` where
 /// neither is stated, or no decode lands on `at`.
-pub(crate) fn function_code(ctx: &Ctx, at: Va) -> Option<(std::borrow::Cow<'static, [n0xis_arch::DecodedInsn]>, usize)> {
+pub(crate) fn function_code(ctx: &Ctx, at: Va) -> Option<std::borrow::Cow<'static, [n0xis_arch::DecodedInsn]>> {
     let stretches: Vec<(Va, Va)> = match stated_function(ctx, at) {
         Some(f) => std::iter::once((f.start, f.end)).chain(f.detached().iter().map(|p| (p.start, p.end))).collect(),
         None => vec![ctx.between_functions(at)?],
@@ -478,8 +478,7 @@ pub(crate) fn function_code(ctx: &Ctx, at: Va) -> Option<(std::borrow::Cow<'stat
         let bytes = ctx.source.read(start, end.0.saturating_sub(start.0).min(FUNCTION_LOOKBACK) as usize).ok()?;
         code.extend(ctx.arch.decode_range(&bytes, start, bytes.len()));
     }
-    let jump = code.iter().position(|i| i.va == at)?;
-    Some((code.into(), jump))
+    code.iter().any(|i| i.va == at).then(|| code.into())
 }
 
 /// What the index keeps of one indirect jump. Stated from code alone, as the
@@ -552,7 +551,7 @@ fn dispatch_of(ctx: &Ctx, at: Va) -> Result<IndexedDispatch, &'static str> {
 
 /// A dispatch's table, read from the image.
 fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases) -> Result<crate::switch::TableRead, &'static str> {
-    let table = d.table.ok_or("the dispatch reads its table through a register no instruction before it sets to an address")?;
+    let table = d.table.ok_or(crate::switch::NO_TABLE)?;
     let entries = d.entries.ok_or(crate::switch::NO_LABEL)?;
     crate::switch::read_table(ctx, entries, Va(table), at, d.bound, bases)
 }

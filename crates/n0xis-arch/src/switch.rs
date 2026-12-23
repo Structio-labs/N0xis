@@ -141,6 +141,17 @@ pub enum Widened {
     Unsigned,
 }
 
+/// What an instruction leaves in a register ([`Arch::leaves_in`](crate::Arch::leaves_in)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    /// What was there: it writes no part of it.
+    AsItWas,
+    /// The address it states: `lea r13, [rip+d]`.
+    Address(Va),
+    /// Something else, or something not known.
+    Other,
+}
+
 /// The largest index a dispatch's table can be read with, and what says so
 /// ([`Arch::index_guard`](crate::Arch::index_guard)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
