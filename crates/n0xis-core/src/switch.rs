@@ -297,6 +297,7 @@ pub fn resolve_switch(ctx: &Ctx, insns: &[DecodedInsn], disp: &SwitchDispatch, b
 
 /// A dispatch as the code states it: what the architecture recognizes, and what holds
 /// its index.
+#[derive(Clone)]
 pub(crate) struct Dispatch {
     pub disp: SwitchDispatch,
     pub index: Option<IndexBound>,
@@ -304,16 +305,15 @@ pub(crate) struct Dispatch {
 
 impl Dispatch {
     /// The dispatch of the indirect jump that `insns` end at. **The one recogniser**,
-    /// the graph's and `xref`'s. `whole` is all the code of the jump's function: asked
-    /// for only where the code before the jump, as it lies, does not say every fact of
-    /// a dispatch by a label ([`dispatches_of`]).
-    pub fn at<'a>(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize, whole: impl FnOnce() -> Option<std::borrow::Cow<'a, [DecodedInsn]>>) -> Option<Self> {
+    /// the graph's and `xref`'s. `by_the_ways` is the same jump's among those of all its
+    /// function's code ([`by_the_ways`]): asked for only where the code before the jump,
+    /// as it lies, does not say every fact of a dispatch by a label.
+    pub fn at(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize, by_the_ways: impl FnOnce() -> Option<Self>) -> Option<Self> {
         let as_it_lies = Self::read(ctx, insns, block_start)?;
         if as_it_lies.disp.label.is_none() || as_it_lies.says_all() {
             return Some(as_it_lies);
         }
-        let of_the_function = whole().and_then(|code| crate::ir::read_tables(ctx, &code, Some(&TableBases::default())).dispatches.remove(&as_it_lies.disp.at.0));
-        Some(of_the_function.unwrap_or(as_it_lies))
+        Some(by_the_ways().unwrap_or(as_it_lies))
     }
 
     fn read(ctx: &Ctx, insns: &[DecodedInsn], block_start: usize) -> Option<Self> {
@@ -337,6 +337,12 @@ impl Dispatch {
     pub fn resolve(&self, ctx: &Ctx, bases: &TableBases) -> ResolvedSwitch {
         resolve(ctx, &self.disp, self.index, bases)
     }
+}
+
+/// The dispatches of a function's code, all of it, by the address of the jump, with no
+/// other table's base known: what [`Dispatch::at`] asks for one of.
+pub(crate) fn by_the_ways(ctx: &Ctx, code: &[DecodedInsn]) -> std::collections::BTreeMap<u64, Dispatch> {
+    crate::ir::read_tables(ctx, code, Some(&TableBases::default())).dispatches
 }
 
 /// Every dispatch of a function's code, by the address of its jump, and its table read
@@ -822,7 +828,8 @@ fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option
             let raw = words(first.table, indexes, u64::from(first.entry_size))?;
             let picks: Vec<usize> = raw.chunks_exact(usize::from(first.entry_size)).map(|w| w.iter().rev().fold(0, |v, b| v << 8 | usize::from(*b))).collect();
             // The two tables are one object: the table ends where its indexes begin.
-            // It holds on every one of the 700 pairs of eight images, and a guard read
+            // It holds on every one of the 573 pairs of one image whose guard a script of
+            // its own read from another disassembler's text, and a guard read
             // wrong, which would take the bytes after the indexes for more of them,
             // breaks it.
             let entries = picks.iter().max().map_or(0, |m| m + 1) as u64;
@@ -1547,7 +1554,7 @@ mod tests {
         // Where nothing states the function, the code there is as a window has it.
         let code = crate::xref::function_code(&ctx, Va(jump)).unwrap_or_else(|| arch.decode_range(&snap.read(Va(0x1000), 0x100).expect("the region"), Va(0x1000), 0x100).into());
         let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
-        let dispatch = Dispatch::at(&ctx, &code[..=at], 0, || Some(code.clone())).expect("a dispatch");
+        let dispatch = Dispatch::at(&ctx, &code[..=at], 0, || by_the_ways(&ctx, &code).remove(&jump)).expect("a dispatch");
         let table = dispatch.disp.table.ok_or("no table")?;
         let read = read_table(&ctx, Entries::of(&dispatch.disp)?, table, Va(jump), dispatch.index, &TableBases::default())?;
         Ok((dispatch.resolve(&ctx, &TableBases::default()), read.cases()))
@@ -1641,7 +1648,7 @@ mod tests {
             let in_graph = graph.switches.iter().find(|s| s.at == Va(jump)).map_or(Vec::new(), |s| s.cases.clone());
             let code = crate::xref::function_code(&ctx, Va(jump)).expect("the function");
             let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
-            let alone = Dispatch::at(&ctx, &code[..=at], 0, || Some(code.clone())).expect("a dispatch");
+            let alone = Dispatch::at(&ctx, &code[..=at], 0, || by_the_ways(&ctx, &code).remove(&jump)).expect("a dispatch");
             assert_eq!(alone.resolve(&ctx, &TableBases::default()).cases, in_graph, "asked of the jump alone");
             in_graph
         })

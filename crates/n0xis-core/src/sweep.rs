@@ -70,24 +70,30 @@
 //! window begins with none, as `decode_range` already does after each
 //! resynchronization. No visitor reads it.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::ControlFlow;
 
 use n0xis_arch::{BareInsn, DecodedInsn};
 use n0xis_contracts::Va;
 
+use crate::switch::Dispatch;
+use crate::xref::IndexedDispatch;
 use crate::{CoreError, Ctx};
 
-/// The tables of the dispatches a sweep has passed, ahead of it or behind.
+/// The dispatches by a label a sweep has passed, and their tables, ahead of it or behind.
 #[derive(Default)]
-struct TablesSeen {
-    /// `from → to`.
-    tables: std::collections::BTreeMap<u64, u64>,
+pub(crate) struct Passed {
+    /// `from → to`: every jump table passed over.
+    pub tables: BTreeMap<u64, u64>,
+    /// By the address of the jump, as [`crate::xref::dispatch_by_a_label`] read them.
+    pub dispatches: BTreeMap<u64, IndexedDispatch>,
+    ways: BTreeMap<u64, Dispatch>,
     /// Where the last instructions handed out start, the newest last: enough of them to
     /// ask whether a jump has the shape of a table's dispatch.
-    near: std::collections::VecDeque<u64>,
+    near: VecDeque<u64>,
 }
 
-impl TablesSeen {
+impl Passed {
     /// Where the code goes on, if the instruction of `len` bytes at `va` is read out of
     /// a table's.
     fn end_over(&self, va: Va, len: u32) -> Option<u64> {
@@ -104,8 +110,9 @@ impl TablesSeen {
             // Fewer than those the shape is read from: the sweep has just begun, or gone
             // past a table, and the function's own code is asked.
             let near = (self.near.len() == crate::xref::DISPATCH_WITHIN).then(|| Va(self.near[0]));
-            if let Some((from, to)) = crate::xref::table_bytes_of(ctx, near, ins.va) {
-                self.tables.insert(from, to);
+            if let Some(passed) = crate::xref::dispatch_by_a_label(ctx, near, ins.va, &mut self.ways) {
+                self.dispatches.insert(ins.va.0, passed.dispatch);
+                self.tables.extend(passed.table_bytes);
             }
         }
     }
@@ -133,7 +140,7 @@ thread_local!(pub(crate) static WITH_TEXT: std::cell::Cell<usize> = const { std:
 /// `visit` answers [`ControlFlow::Break`] to stop the sweep early (a pass that
 /// has its `limit`). `Err` only when a read fails: the first one, for a range
 /// whose start is not mapped, or a later one on a source that changed under
-/// the sweep. `Ok` is every jump table passed over, `(from, to)` in address order.
+/// the sweep. `Ok` is the dispatches and the tables it passed.
 ///
 /// Each instruction comes with its text. A pass that reads none takes
 /// [`sweep_bare`], which makes none.
@@ -143,7 +150,7 @@ pub(crate) fn sweep_code(
     size: u64,
     chunk: u64,
     mut visit: impl FnMut(&DecodedInsn) -> ControlFlow<()>,
-) -> Result<Vec<(u64, u64)>, CoreError> {
+) -> Result<Passed, CoreError> {
     sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
         #[cfg(test)]
         WITH_TEXT.with(|n| n.set(n.get() + 1));
@@ -198,7 +205,7 @@ pub(crate) fn sweep_bare(
     size: u64,
     chunk: u64,
     mut visit: impl FnMut(&BareInsn) -> ControlFlow<()>,
-) -> Result<Vec<(u64, u64)>, CoreError> {
+) -> Result<Passed, CoreError> {
     sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
         let mut asked = ControlFlow::Continue(());
         // Where the window is decoded from: its start, then the end of each table.
@@ -243,7 +250,7 @@ struct Window<'t> {
     /// instruction handed out, or past the table read over since.
     next: Option<(u64, u64)>,
     /// `None` where the instruction set has no table to look for.
-    seen: Option<&'t mut TablesSeen>,
+    seen: Option<&'t mut Passed>,
 }
 
 impl Window<'_> {
@@ -277,8 +284,8 @@ fn sweep_windows(
     size: u64,
     chunk: u64,
     mut decode: impl FnMut(&[u8], Va, &mut Window) -> ControlFlow<()>,
-) -> Result<Vec<(u64, u64)>, CoreError> {
-    let mut seen = TablesSeen::default();
+) -> Result<Passed, CoreError> {
+    let mut seen = Passed::default();
     let recognizes = ctx.arch.recognizes_jump_tables();
     let chunk = chunk.max(1);
     let mut end = start.0.saturating_add(size);
@@ -301,7 +308,7 @@ fn sweep_windows(
         let stopped = decode(&bytes, Va(from), &mut window).is_break();
         let next = window.next;
         if stopped || keep_to >= end || next.is_some_and(|(at, _)| at >= end) {
-            return Ok(seen.tables.into_iter().collect());
+            return Ok(seen);
         }
         match next {
             Some((at, by_then)) => {
@@ -791,7 +798,7 @@ mod tests {
                 ControlFlow::Continue(())
             })
             .unwrap();
-            assert_eq!(seen, tables, "a {chunk}-byte window");
+            assert_eq!(seen.tables.into_iter().collect::<Vec<_>>(), tables, "a {chunk}-byte window");
             let read_as_code: Vec<u64> = starts.iter().copied().filter(|a| tables.iter().any(|(from, to)| (from..to).contains(&a))).collect();
             assert!(read_as_code.is_empty(), "a {chunk}-byte window read the tables as code: {read_as_code:x?}");
             let after: Vec<u64> = starts.iter().copied().filter(|a| (0x1026..0x103d).contains(a)).collect();

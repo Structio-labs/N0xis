@@ -341,7 +341,7 @@ fn sweep_declared_gaps(ctx: &Ctx, bytes: &[u8], start: Va, declared: &[(u64, u64
                     .iter()
                     .rposition(|i| matches!(i.kind, InsnKind::CondJump | InsnKind::Jump | InsnKind::Ret | InsnKind::Int | InsnKind::Call))
                     .map_or(0, |p| p + 1);
-                if let Some(dispatch) = crate::switch::Dispatch::at(ctx, &walked, block_start, || crate::xref::function_code(ctx, ins.va)) {
+                if let Some(dispatch) = crate::switch::Dispatch::at(ctx, &walked, block_start, || crate::xref::function_dispatches(ctx, ins.va).remove(&ins.va.0)) {
                     let bases = crate::switch::TableBases::for_graph(ctx, &walked, [&dispatch.disp]);
                     let switch = dispatch.resolve(ctx, &bases);
                     let whole = switch.bound().is_some_and(|b| switch.cases.len() as u64 == b + 1);
@@ -446,6 +446,16 @@ fn enters_mid_function(ctx: &Ctx, bytes: &[u8], lo: u64, hi: u64, va: u64) -> bo
     false
 }
 
+/// What one sweep of the code says to discovery ([`sweep_calls_and_fallthroughs`]).
+struct SweptCode {
+    /// Each target of a direct `call`, with the first call to it.
+    call_targets: BTreeMap<u64, Va>,
+    /// The candidates the code before runs on into.
+    fallen_into: BTreeSet<u64>,
+    /// The jump tables passed over, `(from, to)` in address order.
+    tables: Vec<(u64, u64)>,
+}
+
 /// Every address a direct `call` in `bytes` names, each with the first call
 /// that names it (in address order) — the instruction `n0x why` cites.
 ///
@@ -461,18 +471,18 @@ fn enters_mid_function(ctx: &Ctx, bytes: &[u8], lo: u64, hi: u64, va: u64) -> bo
 ///
 /// The same sweep answers, for each address in `candidates`, whether the
 /// instruction that ends there runs on into it ([`runs_on`]), which only a
-/// linear decode of what comes before can say; the second map holds those
+/// linear decode of what comes before can say; `fallen_into` holds those
 /// candidates. Fixed-width code answers exactly; on x86 it is the sweep's
 /// reading, and where the sweep has no instruction ending at a candidate it
 /// says nothing.
 ///
-/// The third is the jump tables it passed over, `(from, to)` in address order: MSVC
+/// And it says where the jump tables are that it passed over: MSVC
 /// puts one after its function's last instruction, and often after the end its unwind
 /// entry states, where the next function was looked for.
-fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: &BTreeSet<u64>) -> (BTreeMap<u64, Va>, BTreeSet<u64>, Vec<(u64, u64)>) {
+fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: &BTreeSet<u64>) -> SweptCode {
     let mut out = BTreeMap::new();
     let mut fallen_into = BTreeSet::new();
-    let tables = crate::sweep::sweep_code(ctx, start, bytes.len() as u64, crate::sweep::SWEEP_CHUNK, |ins| {
+    let passed = crate::sweep::sweep_code(ctx, start, bytes.len() as u64, crate::sweep::SWEEP_CHUNK, |ins| {
         if ins.kind == n0xis_arch::InsnKind::Call
             && let Some(t) = ins.target
             && !reads_its_own_address(ctx, bytes, start, ins, t)
@@ -486,7 +496,7 @@ fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: 
         std::ops::ControlFlow::Continue(())
     });
     // Only the first read of a sweep can fail, and `bytes` is what that one gives.
-    (out, fallen_into, tables.unwrap_or_default())
+    SweptCode { call_targets: out, fallen_into, tables: passed.unwrap_or_default().tables.into_iter().collect() }
 }
 
 /// Whether control certainly goes on to the next address after `ins`: an
@@ -779,13 +789,14 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         }
         let weak: BTreeSet<u64> =
             matches.iter().filter(|(va, marker)| !marker && va.is_multiple_of(align) && !inside_a_declared_function(*va)).map(|(va, _)| *va).collect();
-        let (call_targets, fallen_into, tables) = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
+        let SweptCode { call_targets, fallen_into, tables } = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
         // What brackets a gap: a declared function's range, a part of one, and a
         // jump table that lies in neither. The instruction after the end of any of
         // them begins whatever comes next. A table was read as code before: the
         // first of its words after the end its function's unwind entry states was
         // listed as the next function's start.
-        let in_a_gap = tables.iter().filter(|(from, _)| !inside_a_declared_function(*from));
+        // One outside the code (some lie among the constants) brackets nothing of it.
+        let in_a_gap = tables.iter().filter(|(from, _)| range.contains(from) && !inside_a_declared_function(*from));
         let mut brackets: Vec<(u64, u64)> = declared.iter().chain(&parts).chain(in_a_gap).copied().collect();
         brackets.sort_unstable();
         let in_a_table = |va: u64| {

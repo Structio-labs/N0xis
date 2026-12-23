@@ -856,6 +856,7 @@ pub(crate) fn ends_block(kind: InsnKind) -> bool {
 /// than a guess, and it is the same evidence the CFG uses for the edges.
 fn switch_case_reach(ctx: &Ctx, instrs: &[DecodedInsn], start: u64, end_cap: u64) -> u64 {
     let mut dispatches = Vec::new();
+    let by_the_ways = std::cell::LazyCell::new(|| crate::switch::by_the_ways(ctx, instrs));
     for (idx, ins) in instrs.iter().enumerate() {
         if ins.kind != InsnKind::Jump || ins.target.is_some() {
             continue;
@@ -874,7 +875,7 @@ fn switch_case_reach(ctx: &Ctx, instrs: &[DecodedInsn], start: u64, end_cap: u64
             })
             .map(|p| p + 1)
             .unwrap_or(0);
-        if let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some(std::borrow::Cow::Borrowed(instrs))) {
+        if let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || by_the_ways.get(&ins.va.0).cloned()) {
             dispatches.push(d);
         }
     }
