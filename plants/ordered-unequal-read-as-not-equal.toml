@@ -1,0 +1,6 @@
+why = "C's != holds for a NaN and the relation a jne tests after ucomis does not, so one printed as the other sends a NaN down the wrong branch."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
+message = "one"
+breaks = ["crates/n0xis-core/src/render.rs: render_float_relation"]

@@ -1,0 +1,6 @@
+why = "The opposite of a relation holds for a NaN where the relation does not; without that a branch taken unless a > b reads a <= b, which a NaN fails."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
+message = "not o"
+breaks = ["crates/n0xis-arch/src/flags.rs: FloatRelation::opposite"]

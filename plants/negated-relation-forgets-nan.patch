@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/flags.rs b/crates/n0xis-arch/src/flags.rs
+index 8c4c21c..7f5d20d 100644
+--- a/crates/n0xis-arch/src/flags.rs
++++ b/crates/n0xis-arch/src/flags.rs
+@@ -219,7 +219,7 @@ impl FloatRelation {
+ 
+     /// Holds exactly where this does not.
+     pub const fn opposite(self) -> Self {
+-        FloatRelation(!self.0 & 0b1111)
++        FloatRelation(!self.0 & 0b0111)
+     }
+ 
+     /// The comparison `e` is: its relation, its width suffix (`sd`, `ss`) and its operands.
