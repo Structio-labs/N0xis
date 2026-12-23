@@ -227,12 +227,28 @@ def subscript_fix(line):
 
 def call_fix(line):
     """A call on an integer. The engine prints `(*x)(...)` for a call to the value x holds, whether x is a register or a
-    local: it reads no memory. `(**x)(...)` reads a slot, and so does `(*(*(T*)(x + 8)))(...)`, what a field becomes here."""
+    local: it reads no memory. `(**x)(...)` reads a slot, and so does `(*(*(T*)(x + 8)))(...)`, what a field becomes here.
+    `(*((uint64_t*)x)[i])(...)` calls the value the table's element holds, `(*(c ? a : b))(...)` the value in the parentheses."""
     line = re.sub(r"\(\s*\*\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(", r"((bh_fn)*(uint64_t*)\1)(", line)
     line = re.sub(r"\(\s*\*\s*\(\s*\*\s*\(bh_star_t\*\)\s*(\([^()]*\))\s*\)\s*\)\s*\(", r"((bh_fn)*(uint64_t*)\1)(", line)
     line = re.sub(r"\(\s*\*\s*\(?(?:uint64_t|bh_star_t)\*\)\s*([A-Za-z_]\w*)\s*\)\s*\(", r"((bh_fn)*(uint64_t*)\1)(", line)
+    line = re.sub(r"\(\s*\*\s*(\(\((?:uint64_t|bh_star_t)\*\)\s*[A-Za-z_]\w*\)\[[^][]*\])\s*\)\s*\(", r"((bh_fn)\1)(", line)
     line = re.sub(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(", r"((bh_fn)\1)(", line)
+    for m in reversed(list(re.finditer(r"\(\s*\*\s*(?=\()", line))):
+        end = closing(line, m.end())
+        if end and re.match(r"\s*\)\s*\(", line[end:]):
+            line = line[:m.start()] + "((bh_fn)" + line[m.end():]
     return re.sub(r"(?<![\w)])([a-z][a-z0-9]*_\d+)\s*\(", r"((bh_fn)\1)(", line)
+
+
+def closing(text, at):
+    """The place after the parenthesis that closes the one at `at`, or None."""
+    d = 0
+    for i in range(at, len(text)):
+        d += (text[i] == "(") - (text[i] == ")")
+        if d == 0:
+            return i + 1
+    return None
 
 
 def declare(name):
