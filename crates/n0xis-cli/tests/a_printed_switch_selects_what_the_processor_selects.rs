@@ -58,9 +58,11 @@ fn as_c(name: &str, lines: &[String]) -> String {
     for line in &lines[1..] {
         let line = line.split("//").next().expect("a first part");
         if let Some((of, name)) = line.trim().strip_suffix(';').and_then(|l| l.split_once(" local_"))
-            && let Ok(offset) = u32::from_str_radix(name, 16)
+            && !of.contains(['=', ' '])
+            && let (sign, digits) = name.strip_prefix("neg_").map_or(('+', name), |below| ('-', below))
+            && let Ok(offset) = u32::from_str_radix(digits, 16)
         {
-            out.push_str(&format!("#undef local_{name}\n#define local_{name} (*({of}*)(frame + {offset}))\n"));
+            out.push_str(&format!("#undef local_{name}\n#define local_{name} (*({of}*)(frame + 128 {sign} {offset}))\n"));
             continue;
         }
         let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -78,7 +80,7 @@ fn as_c(name: &str, lines: &[String]) -> String {
     // A call through a value, which C takes only of a pointer to a function.
     let out = out.replace("return (*", "return (*(uint64_t (*)())");
     let declared: String = words.iter().map(|w| format!("    uint64_t {w} = 0;\n")).collect();
-    format!("static uint64_t printed_{name}(uint64_t rdi, uint64_t rsi) {{\n    _Alignas(16) unsigned char frame[256] = {{0}};\n{declared}{out}\n")
+    format!("static uint64_t printed_{name}(uint64_t rdi, uint64_t rsi) {{\n    _Alignas(16) unsigned char frame[384] = {{0}};\n{declared}{out}\n")
 }
 
 /// Build `built`, print the body of each of `functions` and hand it to `page`, then run the
@@ -134,7 +136,6 @@ fn run_the_page(built: &Built, functions: &[&str], run: &[&str], page: impl Fn(&
     std::fs::write(&file, &c).expect("written");
     ran(Command::new("gcc").args(["-std=gnu17", "-w", "-fpermissive", "-O0", "-fwrapv", "-o"]).arg(&exe).arg(&file).arg("-ldl"), &format!("the bodies printed of {source} by {compiler} are compiled"));
     let said = ran(&mut Command::new(&exe), "the bodies are run");
-    let _ = std::fs::remove_dir_all(&tmp);
 
     let (mut wrong, mut returned) = (Vec::new(), BTreeSet::new());
     for line in said.lines() {
@@ -147,7 +148,8 @@ fn run_the_page(built: &Built, functions: &[&str], run: &[&str], page: impl Fn(&
     assert_eq!(said.lines().count(), 48 * run.len(), "every value is run");
     // Every case of the source, and every callee, returns a number of its own.
     assert!(returned.len() >= 4 * run.len(), "the values reach the cases: {}", returned.len());
-    assert!(wrong.is_empty(), "{source} by {compiler}: function, value, what the original returns, what its printed body does:\n{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{source} by {compiler}: function, value, what the original returns, what its printed body does (the page is in {}):\n{}", tmp.display(), wrong.join("\n"));
+    let _ = std::fs::remove_dir_all(&tmp);
     Some(said)
 }
 
