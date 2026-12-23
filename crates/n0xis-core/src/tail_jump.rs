@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn a_call_through_a_pointer_to_a_member_is_a_tail_call() {
         let member = [0x48, 0x89, 0xf0, 0xa8, 0x01, 0x74, 0x08, 0x48, 0x8b, 0x17, 0x48, 0x8b, 0x44, 0x02, 0xff, 0xff, 0xe0];
-        assert_eq!(tails_among_functions(&member, &[]), 1);
+        assert_eq!(tails_among_functions(&member, &[]), 1, "an odd offset added to the table as it is");
         let scaled = [0x48, 0x89, 0xf0, 0xa8, 0x01, 0x74, 0x07, 0x48, 0x8b, 0x17, 0x48, 0x8b, 0x04, 0xc2, 0xff, 0xe0];
         assert_eq!(tails_among_functions(&scaled, &[]), 0);
     }
@@ -469,7 +469,7 @@ mod tests {
         let ctx = Ctx::new(&snap, &arch).with_eh(&eh);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 14)).expect("cfg builds");
         assert_eq!(cfg.blocks[0].successors.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["eh"]);
-        assert_eq!(cfg.tail_calls_through_pointers(&ctx).len(), 1, "{:?}", cfg.blocks);
+        assert_eq!(cfg.tail_calls_through_pointers(&ctx).len(), 1, "a block with a pad among its successors: {:?}", cfg.blocks);
     }
 
     /// `lea rdx,[address]; jmp rdx`: a call of what is there, in another function as at the
@@ -482,7 +482,7 @@ mod tests {
             c.extend_from_slice(&[0xff, 0xe2, 0x90, 0xc3]);
             c
         };
-        assert_eq!([0x1100, 0x1104, 0x1000].map(|to| tails_among_functions(&code(to), &[])), [1, 1, 1]);
+        assert_eq!([0x1100, 0x1104, 0x1000].map(|to| tails_among_functions(&code(to), &[])), [1, 1, 1], "one address in a function");
         assert_eq!([0x100a, 0x3000].map(|to| tails_among_functions(&code(to), &[])), [0, 0], "in this function, and where nothing is stated");
     }
 }
