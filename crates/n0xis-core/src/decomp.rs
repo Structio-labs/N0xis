@@ -781,7 +781,8 @@ enum PhiGivesValue {
 /// left as a comment, and a name read that no printed line gives a value.
 ///
 /// A name's entry version is the value it came in with, and the stack pointer's
-/// versions are bookkeeping the text does not show. A statement the renderer drops
+/// versions are bookkeeping the text does not show, but where one is at no known depth
+/// and prints as the value it is. A statement the renderer drops
 /// (a flags write, a call's clobbering of a register) gives its name no line, which
 /// is how a body comes to read `rcx.1`: nothing on the page says what it holds.
 ///
@@ -821,7 +822,7 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
         crate::ssa::collect_expr_vars(e, &mut read);
         for v in read {
             let entry = v.ends_with(".0");
-            let bookkeeping = names.is_stack_variable(&v);
+            let bookkeeping = names.is_stack_variable(&v) && names.is_named_address(&v);
             let shown = match v.split_once('.') {
                 Some((register, _)) if !defined.contains(v.as_str()) => names.var_display(register),
                 _ => names.var_display(&v),

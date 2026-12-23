@@ -1,0 +1,6 @@
+why = "A stack pointer no line gives a value, in a block no branch the engine read leads to, prints as `rsp.3` and is not counted among what the body leaves unsaid, so its quality says the text is whole."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_stack_pointer_nothing_gives_is_said_to_be_that"
+message = "the text does not count a value nothing gives"
+breaks = ["crates/n0xis-core/src/decomp.rs: unsaid_in_body"]

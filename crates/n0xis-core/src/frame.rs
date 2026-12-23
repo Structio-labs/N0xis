@@ -850,6 +850,10 @@ mod tests {
     }
 
     fn printed(code: Vec<u8>, style: DecompStyle) -> String {
+        decompiled(code, style).pseudo.join("\n")
+    }
+
+    fn decompiled(code: Vec<u8>, style: DecompStyle) -> crate::PseudoFunction {
         names_are_distances(&code);
         let size = code.len();
         let snap = Snapshot::builder().region(Va(0x1000), code).build();
@@ -857,7 +861,7 @@ mod tests {
         let ctx = Ctx::new(&snap, &arch);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), size)).unwrap();
         let input = DecompInput { cfg, style, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
-        DecompPass.run(&ctx, input).unwrap().pseudo.join("\n")
+        DecompPass.run(&ctx, input).unwrap()
     }
 
     /// Any two slots a function names are as far apart as their addresses. The
@@ -1190,6 +1194,31 @@ mod tests {
         let given: Vec<&&str> = lines.iter().filter(|l| l.starts_with(&format!("{stored} = "))).collect();
         assert!(!stored.contains("local") && given.len() == 2 && given[0].ends_with("= &local_0;"), "the stack pointer is not a variable given on both ways in: {text}");
         assert!(!text.contains("local_ff8"), "a slot at no known depth is named: {text}");
+    }
+
+    /// A block no branch the engine read leads to is entered with the stack pointer at no
+    /// known depth. What it reads there was `local_10`, another slot's name in the same
+    /// text; it is an offset from a value nothing on the page gives, and is counted so.
+    #[test]
+    fn a_stack_pointer_nothing_gives_is_said_to_be_that() {
+        let code = vec![
+            0x48, 0x83, 0xec, 0x28, // sub rsp,0x28
+            0x48, 0x89, 0x74, 0x24, 0x10, // mov [rsp+0x10],rsi
+            0x83, 0xff, 0x0a, // cmp edi,0xa
+            0x77, 0x0c, // ja 0x101a
+            0xff, 0xe0, // jmp rax
+            0x48, 0x8b, 0x44, 0x24, 0x10, // mov rax,[rsp+0x10]
+            0x48, 0x83, 0xc4, 0x28, // add rsp,0x28
+            0xc3, // ret
+            0x48, 0x83, 0xc4, 0x28, // add rsp,0x28
+            0xc3, // ret
+        ];
+        let f = decompiled(code, DecompStyle::Ssa);
+        let text = f.pseudo.join("\n");
+        assert!(text.contains("(rsp.") && !text.contains("= local_10"), "a slot at no known depth is named: {text}");
+        assert!(text.contains("local_10 = rsi.0;"), "a store what is jumped to may read is gone: {text}");
+        // Ten instructions: the jump is one mark, and this value another.
+        assert!(f.quality < 0.85, "the text does not count a value nothing gives: {}: {text}", f.quality);
     }
 
     /// `and rsp,-32`: the frame is no known distance from entry, and its slots have one

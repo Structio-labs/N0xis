@@ -352,6 +352,11 @@ impl RenderNames {
         self
     }
 
+    /// Is this version of the stack pointer an address the text has a name for?
+    pub(crate) fn is_named_address(&self, sp_version: &str) -> bool {
+        self.slots.offset(sp_version, 0).is_some()
+    }
+
     /// A version of the stack pointer, or a constant away from one, as the address it
     /// is: the text shows no move of the stack pointer by a constant, so `f(rsp.3)`
     /// handed `f` a name nothing on the page says anything of, where `f(&local_20)` is
