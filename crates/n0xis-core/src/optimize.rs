@@ -18,6 +18,7 @@
 //! prove otherwise. Sound before pretty (CONCEPT §3 rule 6).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp, UnliftedReads};
 use n0xis_contracts::Va;
@@ -132,7 +133,11 @@ impl Pass for OptimizePass {
         // the source answers it.
         let win64 = n0xis_sources::MemorySource::abi_name(ctx.source) != "sysv";
         let target = FrameTarget::of(ctx);
-        let roles = SlotRoles::of(&blocks, &FrameView::of(&blocks, &target), &target);
+        // Where a name points is its value's, and no round changes a value: what one may
+        // do is find that a load gives back an address of the frame. So the view is read
+        // again after a round that forwarded something, and only then.
+        let mut view = Rc::new(FrameView::of(&blocks, &target));
+        let roles = Rc::new(SlotRoles::of(&blocks, &view, &target));
         // Heap-allocation result vars (Rung 2c) — the Call `ret`s are SSA defs,
         // stable across the optimizer rounds, so this is computed once.
         let alloc_bases = allocation_bases(&blocks, &ssa.callsites);
@@ -149,9 +154,16 @@ impl Pass for OptimizePass {
                 changed |= division_round(&mut blocks, &mut delta);
             }
             changed |= copy_prop_round(&mut blocks, &mut delta);
-            let forwarded = mem_forward_round(&mut blocks, &mut delta, &alloc_bases, &target, &roles, win64);
-            changed |= forwarded.is_none();
-            changed |= dead_store_round(&mut blocks, &mut delta, &target, &roles, win64, forwarded);
+            let esc = escape_info(&blocks, &view, &roles, win64);
+            let esc = match mem_forward_round(&mut blocks, &mut delta, &alloc_bases, esc) {
+                Some(esc) => esc,
+                None => {
+                    changed = true;
+                    view = Rc::new(FrameView::of(&blocks, &target));
+                    escape_info(&blocks, &view, &roles, win64)
+                }
+            };
+            changed |= dead_store_round(&mut blocks, &mut delta, &target, &esc);
             changed |= expr_prop_round(&mut blocks, &mut delta, &roles.arguments, ctx.arch.stack_pointer());
             changed |= dce_round(&mut blocks, &mut delta, ctx.arch.stack_pointer());
             if !changed {
@@ -862,8 +874,8 @@ struct Escape {
     /// source rather than assumed, because assuming Win64 on an ELF discards
     /// every local in the low 32 bytes of the frame at every call.
     win64: bool,
-    view: FrameView,
-    roles: SlotRoles,
+    view: Rc<FrameView>,
+    roles: Rc<SlotRoles>,
     /// An address of the frame was handed to somebody: every slot of it is reachable,
     /// above the address and below it.
     frame: bool,
@@ -1039,8 +1051,8 @@ fn visit_frame_escape(e: &MicroExpr, leaves: bool, esc: &mut Escape) {
     }
 }
 
-fn escape_info(blocks: &[SsaBlock], target: &FrameTarget, roles: &SlotRoles, win64: bool) -> Escape {
-    let mut esc = Escape { win64, view: FrameView::of(blocks, target), roles: roles.clone(), ..Escape::default() };
+fn escape_info(blocks: &[SsaBlock], view: &Rc<FrameView>, roles: &Rc<SlotRoles>, win64: bool) -> Escape {
+    let mut esc = Escape { win64, view: Rc::clone(view), roles: Rc::clone(roles), ..Escape::default() };
     // An instruction nothing is known of may take the stack pointer anywhere.
     let mut anything_read = false;
     let mut leaving = |e: &MicroExpr, leaves: bool| {
@@ -1082,35 +1094,83 @@ fn escape_info(blocks: &[SsaBlock], target: &FrameTarget, roles: &SlotRoles, win
     esc
 }
 
+/// What a statement does to what is known of memory. Read once: the dataflow goes over
+/// a block as often as its entry facts change, and where an address points does not.
+struct Effect<'s> {
+    /// A real call, the statement itself or one folded into what it reads.
+    calls: bool,
+    /// Where it stores and how much.
+    store: Option<(Place, &'s MicroExpr, n0xis_arch::Bits)>,
+    /// It may write anywhere at all.
+    writes_anywhere: bool,
+    /// Where it leaves the stack pointer, if it moves it.
+    sp: Option<Option<(Base, i128)>>,
+}
+
+impl<'s> Effect<'s> {
+    /// `None` for a statement that does nothing to memory or to the stack pointer.
+    fn of(stmt: &'s MicroStmt, view: &FrameView) -> Option<Effect<'s>> {
+        let effect = Effect {
+            calls: matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt),
+            store: match stmt {
+                MicroStmt::Store { addr, value, bits } => Some((view.place(addr), value, *bits)),
+                _ => None,
+            },
+            // An unlifted instruction that may write memory is a store to an
+            // address nothing here knows, and it may alias every slot: escape
+            // analysis cannot exempt even a call-safe one, because the instruction's
+            // address need not be built from the slot's own SSA base — it can be
+            // any other version of the stack pointer, at any offset. Without this
+            // `str r3,[r1]; strb r2,[r1]; ldr r0,[r1]` returned `r3`.
+            writes_anywhere: matches!(stmt, MicroStmt::Unlifted { mem, .. } if mem.may_write()),
+            sp: view.moves_stack_pointer(stmt),
+        };
+        (effect.calls || effect.store.is_some() || effect.writes_anywhere || effect.sp.is_some()).then_some(effect)
+    }
+
+    /// Kill the facts it invalidates, honouring escape analysis: a call,
+    /// a foreign-base store, or an unknown-address store cannot touch a *call-safe*
+    /// slot, so those facts survive; only a store overlapping the same slot (or any
+    /// non-call-safe slot the barrier could reach) is killed.
+    fn apply(&self, avail: &mut Vec<Avail>, sp: &mut Option<(Base, i128)>, esc: &Escape) {
+        if self.calls {
+            clobber_for_call(avail, sp.as_ref(), esc);
+        }
+        if let Some((to, _, bits)) = &self.store {
+            avail.retain(|a| esc.survives(a, to, bytes_of(*bits)));
+        }
+        if self.writes_anywhere {
+            avail.clear();
+        }
+        if let Some(moved) = &self.sp {
+            *sp = moved.clone();
+        }
+    }
+
+    /// The fact a store leaves, where its place is known and its value is one to keep.
+    fn leaves(&self, keep: impl Fn(&MicroExpr) -> bool) -> Option<Avail> {
+        match &self.store {
+            Some((Place::At(base, off), value, bits)) if keep(value) => {
+                Some(Avail { base: base.clone(), off: *off, bits: *bits, value: (*value).clone(), from_seed: false })
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Apply a block's stores/calls to the entry facts, keeping only cross-block-
 /// stable facts — the transfer function of the available-memory dataflow. It
 /// forwards nothing; it only computes what memory a block *exports* to its
 /// successors.
-fn transfer_cross(entry: &[Avail], b: usize, block: &SsaBlock, esc: &Escape) -> Vec<Avail> {
+fn transfer_cross(entry: &[Avail], b: usize, effects: &[Effect], esc: &Escape) -> Vec<Avail> {
     let mut avail: Vec<Avail> = entry.to_vec();
     let mut sp = esc.view.stack_pointer_in(b);
-    for s in &block.stmts {
-        step(&mut avail, &mut sp, &s.stmt, esc);
+    for e in effects {
+        e.apply(&mut avail, &mut sp, esc);
         // Gen: a cross-block-stable store makes its slot available downstream.
-        if let MicroStmt::Store { addr, value, bits } = &s.stmt
-            && let Place::At(base, off) = esc.view.place(addr)
-            && is_cross_block_stable(value)
-        {
-            avail.push(Avail { base, off, bits: *bits, value: value.clone(), from_seed: false });
-        }
+        avail.extend(e.leaves(is_cross_block_stable));
     }
     avail
-}
-
-/// What one statement leaves of the facts, and where it leaves the stack pointer.
-fn step(avail: &mut Vec<Avail>, sp: &mut Option<(Base, i128)>, stmt: &MicroStmt, esc: &Escape) {
-    if matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt) {
-        clobber_by_position(avail, sp.as_ref(), esc);
-    }
-    clobber_for_stmt(avail, stmt, esc);
-    if let Some(moved) = esc.view.moves_stack_pointer(stmt) {
-        *sp = moved;
-    }
 }
 
 /// Is a real call folded into what this statement reads? Its result was used once, by
@@ -1123,30 +1183,11 @@ fn calls_inside(stmt: &MicroStmt) -> bool {
     stmt_read_exprs(stmt).into_iter().any(calls)
 }
 
-/// Kill the facts a statement invalidates, honouring escape analysis: a call,
-/// a foreign-base store, or an unknown-address store cannot touch a *call-safe*
-/// slot, so those facts survive; only a store overlapping the same slot (or any
-/// non-call-safe slot the barrier could reach) is killed.
-fn clobber_for_stmt(avail: &mut Vec<Avail>, stmt: &MicroStmt, esc: &Escape) {
-    // A callee can only write slots whose address escaped to it. What it writes over
-    // by position besides is [`clobber_by_position`]'s.
-    if matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt) {
-        avail.retain(|a| esc.call_safe(&a.base, a.off));
-    }
-    match stmt {
-        MicroStmt::Store { addr, bits, .. } => {
-            let to = esc.view.place(addr);
-            avail.retain(|a| esc.survives(a, &to, bytes_of(*bits)));
-        }
-        // An unlifted instruction that may write memory is a store to an
-        // address nothing here knows, and it may alias every slot: escape
-        // analysis cannot exempt even a call-safe one, because the instruction's
-        // address need not be built from the slot's own SSA base — it can be
-        // any other version of the stack pointer, at any offset. Without this
-        // `str r3,[r1]; strb r2,[r1]; ldr r0,[r1]` returned `r3`.
-        MicroStmt::Unlifted { mem, .. } if mem.may_write() => avail.clear(),
-        MicroStmt::Call { .. } | MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
-    }
+/// What a call leaves: a callee writes the slots whose address escaped to it, and what
+/// it writes over by position besides ([`clobber_by_position`]).
+fn clobber_for_call(avail: &mut Vec<Avail>, sp: Option<&(Base, i128)>, esc: &Escape) {
+    clobber_by_position(avail, sp, esc);
+    avail.retain(|a| esc.call_safe(&a.base, a.off));
 }
 
 /// Any slot at or below the outgoing stack pointer is a call's to write over
@@ -1219,9 +1260,7 @@ fn mem_forward_round(
     blocks: &mut [SsaBlock],
     delta: &mut Vec<OptDeltaEntry>,
     alloc_bases: &std::collections::HashSet<String>,
-    target: &FrameTarget,
-    roles: &SlotRoles,
-    win64: bool,
+    mut esc: Escape,
 ) -> Option<Escape> {
     let n = blocks.len();
 
@@ -1238,10 +1277,8 @@ fn mem_forward_round(
     }
 
     // Escape analysis: which slots a call / foreign / unknown store cannot
-    // touch. Stable across optimizer rounds (forwarding only removes loads),
-    // recomputed here so it tracks the current SSA names. The heap-allocation
-    // bases (Rung 2c) ride along on it for the clobber check.
-    let mut esc = escape_info(blocks, target, roles, win64);
+    // touch. The heap-allocation bases (Rung 2c) ride along on it for the clobber
+    // check.
     esc.alloc_bases = alloc_bases.clone();
 
     // Forward dataflow to a fixpoint: `cross_in[b]` is the memory available on
@@ -1251,7 +1288,8 @@ fn mem_forward_round(
     // waiting for the next one moved a fact one block per pass, n passes over n
     // blocks on a run of `if`s, in each of the optimizer's rounds.
     let mut cross_in: Vec<Vec<Avail>> = vec![Vec::new(); n];
-    let mut cross_out: Vec<Vec<Avail>> = (0..n).map(|b| transfer_cross(&cross_in[b], b, &blocks[b], &esc)).collect();
+    let effects: Vec<Vec<Effect>> = blocks.iter().map(|b| b.stmts.iter().filter_map(|s| Effect::of(&s.stmt, &esc.view)).collect()).collect();
+    let mut cross_out: Vec<Vec<Avail>> = (0..n).map(|b| transfer_cross(&cross_in[b], b, &effects[b], &esc)).collect();
     for _ in 0..(n + 2) {
         let mut changed = false;
         for b in 0..n {
@@ -1263,7 +1301,7 @@ fn mem_forward_round(
             };
             if !facts_eq(&new_in, &cross_in[b]) {
                 cross_in[b] = new_in;
-                cross_out[b] = transfer_cross(&cross_in[b], b, &blocks[b], &esc);
+                cross_out[b] = transfer_cross(&cross_in[b], b, &effects[b], &esc);
                 changed = true;
             }
         }
@@ -1287,8 +1325,7 @@ fn mem_forward_round(
             // in beside them, which of the two came first is no longer written down:
             // what the call may change is not forwarded.
             if calls_inside(&s.stmt) {
-                clobber_by_position(&mut avail, sp.as_ref(), &esc);
-                avail.retain(|a| esc.call_safe(&a.base, a.off));
+                clobber_for_call(&mut avail, sp.as_ref(), &esc);
             }
             let mut hit: Option<(Base, i128, bool)> = None;
             let read_depth = stmt_read_depth(&s.stmt);
@@ -1318,12 +1355,9 @@ fn mem_forward_round(
             // keep a call-safe slot); same-block gen may add a mid-function
             // value, valid locally, while the cross-block dataflow above only
             // exports entry-stable facts.
-            step(&mut avail, &mut sp, &s.stmt, &esc);
-            if let MicroStmt::Store { addr, value, bits } = &s.stmt
-                && let Place::At(base, off) = esc.view.place(addr)
-                && expr_is_pure(value)
-            {
-                avail.push(Avail { base, off, bits: *bits, value: value.clone(), from_seed: false });
+            if let Some(effect) = Effect::of(&s.stmt, &esc.view) {
+                effect.apply(&mut avail, &mut sp, &esc);
+                avail.extend(effect.leaves(expr_is_pure));
             }
         }
     }
@@ -1343,9 +1377,7 @@ fn dead_store_round(
     blocks: &mut [SsaBlock],
     delta: &mut Vec<OptDeltaEntry>,
     target: &FrameTarget,
-    roles: &SlotRoles,
-    win64: bool,
-    known: Option<Escape>,
+    esc: &Escape,
 ) -> bool {
     // Only where a slot prints as a local, so that a store left out is one the reader
     // can see is not there: on the ARM targets a frame prints as plain memory.
@@ -1363,8 +1395,6 @@ fn dead_store_round(
     if unlifted_reader {
         return false;
     }
-    let esc = known.unwrap_or_else(|| escape_info(blocks, target, roles, win64));
-
     // Every load in the function that may read the frame: a slot whose address
     // nobody else has can only be read by one of these.
     let mut loaded: Vec<(Place, i128)> = Vec::new();
@@ -1658,6 +1688,10 @@ mod tests {
 
     /// `add eax,1` a thousand times, then `ret`: each value is used once, by
     /// the next one, so propagation would nest them all.
+    fn clobber_for_stmt(avail: &mut Vec<Avail>, stmt: &MicroStmt, esc: &Escape) {
+        Effect::of(stmt, &esc.view).expect("it stores").apply(avail, &mut None, esc);
+    }
+
     #[test]
     fn a_long_chain_through_a_register_stops_nesting_at_the_bound() {
         let mut code = [0x83, 0xc0, 0x01].repeat(1000);

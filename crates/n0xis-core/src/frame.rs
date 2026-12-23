@@ -20,7 +20,7 @@
 //! * where the stack pointer stands when a block is entered, which is what says
 //!   which slots a call writes over by position.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
@@ -129,9 +129,9 @@ pub(crate) fn overlap(a_off: i128, a_bytes: i128, b_off: i128, b_bytes: i128) ->
 pub(crate) struct FrameView {
     sp: Option<&'static str>,
     entry: Frame,
-    /// The versions of the stack pointer whose place from entry is unknown and is no
-    /// constant away from another's, and what is placed from each.
-    regions: Vec<(String, Frame)>,
+    /// What has no place from entry and is a constant away from a version of the stack
+    /// pointer that lost its own: which one, and how far.
+    lost: HashMap<String, (Base, i128)>,
     /// Every name whose value is formed from the stack pointer, placed or not.
     derived: HashSet<String>,
     /// Where the stack pointer stands at each block's entry.
@@ -144,7 +144,7 @@ impl FrameView {
         let moves = Moves::of(blocks, target.word_bytes);
         let entry = moves.offsets_from(&format!("{sp}.0"));
         let derived = derived_names(blocks, sp);
-        let mut view = FrameView { sp: Some(sp), entry, regions: Vec::new(), derived, sp_in: Vec::new() };
+        let mut view = FrameView { sp: Some(sp), entry, lost: HashMap::new(), derived, sp_in: Vec::new() };
         let unplaced = blocks.iter().flat_map(|b| {
             b.phis.iter().map(|p| p.dst.as_str()).chain(b.stmts.iter().filter_map(|s| match &s.stmt {
                 MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
@@ -154,7 +154,10 @@ impl FrameView {
         for name in unplaced.filter(|n| root(n) == sp) {
             if view.place_name(name).is_none() {
                 let from = moves.root(name);
-                view.regions.push((from.to_string(), moves.offsets_from(from)));
+                let base = Base::Var(from.to_string());
+                for (led, off) in moves.offsets_from(from).iter() {
+                    view.lost.entry(led.clone()).or_insert_with(|| (base.clone(), *off));
+                }
             }
         }
         view.sp_in = view.stack_pointer_at_entries(blocks, sp);
@@ -162,15 +165,12 @@ impl FrameView {
     }
 
     fn place_name(&self, name: &str) -> Option<(Base, i128)> {
-        self.entry.get(name).map(|off| (Base::Frame, off)).or_else(|| {
-            self.regions.iter().find_map(|(from, frame)| Some((Base::Var(from.clone()), frame.get(name)?)))
-        })
+        self.entry.get(name).map(|off| (Base::Frame, off)).or_else(|| self.lost.get(name).cloned())
     }
 
     fn place_in_frame(&self, e: &MicroExpr) -> Option<(Base, i128)> {
-        self.entry.offset_of(e).map(|off| (Base::Frame, off)).or_else(|| {
-            self.regions.iter().find_map(|(from, frame)| Some((Base::Var(from.clone()), frame.offset_of(e)?)))
-        })
+        let (name, c) = self.entry.split(e)?;
+        self.place_name(name).map(|(base, off)| (base, self.entry.wrap(off + c)))
     }
 
     /// The one answer to where an address points, for every memory rule.
@@ -494,17 +494,31 @@ pub(crate) struct SlotNames {
     at: Frame,
     /// By offset from the stack pointer at entry.
     named: BTreeMap<i128, i64>,
+    /// Every offset a slot is named by, and those of slots reached from a stack pointer
+    /// at no known place, which are named as they are spelled.
+    taken: HashSet<i64>,
+    /// The versions of the stack pointer the text gives as a variable: one at no known
+    /// place that is not the stack pointer moved by a constant, `rsp.2 = (rsp.1 -
+    /// rax.2)`, and what a merge joins with one.
+    shown: HashSet<String>,
 }
 
 impl SlotNames {
     /// Read off the blocks before propagation, so that every form of the function
     /// that is printed calls a slot the same.
-    pub(crate) fn of(blocks: &[SsaBlock], at: Frame) -> SlotNames {
+    pub(crate) fn of(blocks: &[SsaBlock], at: Frame, sp: Option<&str>) -> SlotNames {
         // The offsets each slot is formed with, the frame pointer's first.
         let mut spelled: BTreeMap<i128, Vec<i64>> = BTreeMap::new();
+        let mut taken: HashSet<i64> = HashSet::new();
         let mut note = |addr: &MicroExpr| {
             let Some((Base::Var(base), off)) = simple_address(addr) else { return };
-            let (Some(from), Ok(off)) = (at.get(&base), i64::try_from(off)) else { return };
+            let Ok(off) = i64::try_from(off) else { return };
+            let Some(from) = at.get(&base) else {
+                if sp == Some(root(&base)) {
+                    taken.insert(off);
+                }
+                return;
+            };
             let offsets = spelled.entry(from + i128::from(off)).or_default();
             match root(&base) {
                 _ if offsets.contains(&off) => {}
@@ -525,23 +539,88 @@ impl SlotNames {
             }
         }
         let mut named: BTreeMap<i128, i64> = BTreeMap::new();
-        let mut taken: HashSet<i64> = HashSet::new();
-        for (slot, offsets) in spelled.iter().filter(|(_, o)| o.len() == 1) {
+        // The frame pointer's own place is its offset 0, where no other slot is called
+        // that: what is read beside it is written `rbp.1->field_neg_0x30`, and after
+        // `rbp.1 = &local_neg_8` that read as a slot 8 bytes below the one it is.
+        let own: BTreeSet<i128> = blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, .. } if root(dst) == "rbp" => at.get(dst),
+                _ => None,
+            })
+            .collect();
+        for (slot, offsets) in spelled.iter().filter(|(slot, o)| o.len() == 1 && !own.contains(slot)) {
             named.insert(*slot, offsets[0]);
             taken.insert(offsets[0]);
         }
-        for (slot, offsets) in spelled.iter().filter(|(_, o)| o.len() > 1) {
-            let offset = offsets.iter().find(|o| !taken.contains(o)).unwrap_or(&offsets[0]);
+        for slot in own {
+            if taken.insert(0) {
+                named.insert(slot, 0);
+            }
+        }
+        for (slot, offsets) in &spelled {
+            // One only some other register reaches is not spelled by its place at all.
+            let (false, Some(first)) = (named.contains_key(slot), offsets.first()) else { continue };
+            let offset = offsets.iter().find(|o| !taken.contains(o)).unwrap_or(first);
             named.insert(*slot, *offset);
             taken.insert(*offset);
         }
-        SlotNames { at, named }
+        let mut shown: HashSet<String> = blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value } => sp.filter(|sp| root(dst) == *sp && at.get(dst).is_none() && !is_bookkeeping(value, sp)).map(|_| dst.clone()),
+                _ => None,
+            })
+            .collect();
+        loop {
+            let before = shown.len();
+            for p in blocks.iter().flat_map(|b| &b.phis).filter(|p| sp == Some(p.var.as_str())) {
+                if shown.contains(&p.dst) || p.inputs.iter().any(|i| shown.contains(&i.value)) {
+                    shown.insert(p.dst.clone());
+                    shown.extend(p.inputs.iter().map(|i| i.value.clone()));
+                }
+            }
+            if shown.len() == before {
+                break;
+            }
+        }
+        SlotNames { at, named, taken, shown }
     }
 
     /// The offset the slot at `base + off` is named by: `off` itself where the slot
-    /// is reached one way, or where `base` is at no known place in the frame.
+    /// is reached one way, or where `base` is at no known place in the frame. A slot no
+    /// instruction spells, the sum of two that do, does not take another slot's name.
     pub(crate) fn offset(&self, base: &str, off: i64) -> i64 {
-        self.at.get(base).and_then(|from| self.named.get(&(from + i128::from(off)))).copied().unwrap_or(off)
+        let Some(slot) = self.at.get(base).map(|from| from + i128::from(off)) else { return off };
+        let free = |o: &i64| !self.taken.contains(o);
+        self.named.get(&slot).copied().unwrap_or_else(|| [off, slot as i64].into_iter().find(free).unwrap_or(off))
+    }
+
+    /// `e` as a name and a constant away from it, as [`Frame`] reads one.
+    pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
+        self.at.split(e)
+    }
+
+    /// Does the text give this version of the stack pointer as a variable? Its moves by
+    /// a constant are not shown, so a version they lead to is an address and no name.
+    pub(crate) fn is_shown(&self, sp_version: &str) -> bool {
+        self.shown.contains(sp_version)
+    }
+}
+
+/// Is `e` built only from the stack pointer and constants, at any depth? A one-level
+/// check missed `rsp.2 = ((rsp.0 & -0x20) + -0x80)` — align, then allocate — which is
+/// how a function needing 32-byte alignment opens, and which survived on a Qt build the
+/// first version was not measured against.
+pub(crate) fn is_bookkeeping(e: &MicroExpr, sp: &str) -> bool {
+    match e {
+        MicroExpr::Var(n) => root(n) == sp,
+        MicroExpr::Const { .. } => true,
+        MicroExpr::Binary(_, l, r) => is_bookkeeping(l, sp) && is_bookkeeping(r, sp),
+        MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => is_bookkeeping(v, sp),
+        _ => false,
     }
 }
 
@@ -870,6 +949,90 @@ mod tests {
             let writes = text.lines().filter(|l| l.contains("local_18 = ")).count();
             assert!(writes == 2 && !text.contains("local_58"), "one slot has two names: {text}");
         }
+    }
+
+    /// `mov [rcx],rsp` hands over the object at the bottom of the frame. No move of the
+    /// stack pointer prints, so `rsp.2` there was a name nothing says anything of; and
+    /// what is written to `[rsp]` before the frame grew is not the object.
+    #[test]
+    fn the_stack_pointer_handed_over_is_the_address_of_its_slot() {
+        let code = vec![
+            0x48, 0x83, 0xec, 0x48, // sub rsp,0x48
+            0x48, 0x89, 0x14, 0x24, // mov [rsp],rdx
+            0x48, 0x83, 0xec, 0x20, // sub rsp,0x20
+            0x48, 0x89, 0x21, // mov [rcx],rsp
+            0x48, 0x83, 0xc4, 0x68, // add rsp,0x68
+            0xc3, // ret
+        ];
+        for style in [DecompStyle::Ssa, DecompStyle::Goto] {
+            let text = printed(code.clone(), style);
+            assert!(text.contains(" = &local_neg_68;") && !text.contains("rsp."), "the object handed over is not named: {text}");
+        }
+    }
+
+    /// `push rbp; mov rbp,rsp`: the slot the frame pointer points at is the one its
+    /// other slots are counted from, not the eighth byte below the entry.
+    #[test]
+    fn the_frame_pointers_own_place_is_its_offset_zero() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0x48, 0x89, 0x29, // mov [rcx],rbp
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains(" = &local_0;"), "the frame pointer is not where it is said to be: {text}");
+    }
+
+    /// `sub rsp,rcx` in a loop: the stack pointer is a variable of the function there, so
+    /// what it is before the loop is said as well.
+    #[test]
+    fn a_stack_pointer_a_loop_moves_is_assigned_before_it() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0x48, 0x83, 0xec, 0x20, // sub rsp,0x20
+            0x48, 0x29, 0xcc, // sub rsp,rcx
+            0x48, 0x89, 0x22, // mov [rdx],rsp
+            0x49, 0xff, 0xc8, // dec r8
+            0x75, 0xf5, // jne 0x8
+            0xc9, // leave
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        let name = text.lines().find_map(|l| l.trim().strip_suffix(" - rcx);")?.split_once(" = (").map(|(to, _)| to)).unwrap_or_else(|| panic!("no allocation: {text}"));
+        assert!(text.contains(&format!("{name} = &local_neg_20;")), "{name} is read before anything assigns it: {text}");
+    }
+
+    /// `mov rax,rsp; mov [rax+8],rcx`: a slot neither the stack pointer nor the frame
+    /// pointer spells has no name of its own to give, and is still decompiled.
+    #[test]
+    fn a_slot_only_another_register_reaches_is_no_trouble() {
+        let code = vec![
+            0x48, 0x89, 0xe0, // mov rax,rsp
+            0x48, 0x89, 0x48, 0x08, // mov [rax+8],rcx
+            0x48, 0x8b, 0x40, 0x08, // mov rax,[rax+8]
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains("return rcx;"), "the value stored there is lost: {text}");
+    }
+
+    /// `sub rsp,rcx` is shown, and what is handed over is what it made.
+    #[test]
+    fn a_stack_pointer_the_text_defines_keeps_its_name() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0x48, 0x29, 0xcc, // sub rsp,rcx
+            0x48, 0x89, 0xe1, // mov rcx,rsp
+            0xe8, 0x00, 0x00, 0x00, 0x00, // call 0xf
+            0xc9, // leave
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Goto);
+        assert!(text.contains("rsp.2 = ") && text.contains("rcx.1 = rsp.2;"), "the allocation lost its name: {text}");
     }
 
     /// `push 5; call f; pop rcx`: the stack argument is read by the callee alone, and

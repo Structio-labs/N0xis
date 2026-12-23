@@ -344,6 +344,16 @@ impl RenderNames {
         self
     }
 
+    /// A version of the stack pointer, or a constant away from one, as the address it
+    /// is: the text shows no move of the stack pointer by a constant, so `f(rsp.3)`
+    /// handed `f` a name nothing on the page says anything of, where `f(&local_20)` is
+    /// the object the next lines read.
+    fn unsaid_frame_address(&self, e: &MicroExpr) -> Option<String> {
+        let (base, offset) = self.slots.split(e)?;
+        let unsaid = self.is_stack_variable(base) && self.is_stack_address_base(base) && !self.slots.is_shown(base);
+        unsaid.then(|| format!("&{}", Place::local(base, offset, self).bare()))
+    }
+
     /// Does this address name a slot of this function's frame?
     pub(crate) fn is_frame_address(&self, addr: &MicroExpr) -> bool {
         as_base_offset(addr).is_some_and(|(base, _)| self.is_stack_address_base(base))
@@ -657,26 +667,10 @@ impl RenderNames {
         fn base_of(n: &str) -> &str {
             n.split('.').next().unwrap_or(n)
         }
-        if base_of(dst) != sp {
+        if base_of(dst) != sp || self.slots.is_shown(dst) {
             return false;
         }
-        // Built only from the stack pointer and constants, at any depth. A
-        // one-level check missed `rsp.2 = ((rsp.0 & -0x20) + -0x80)` — align,
-        // then allocate — which is how a function needing 32-byte alignment
-        // opens, and which survived on a Qt build the first version was not
-        // measured against.
-        fn only_sp_and_constants(e: &MicroExpr, sp: &str) -> bool {
-            match e {
-                MicroExpr::Var(n) => base_of(n) == sp,
-                MicroExpr::Const { .. } => true,
-                MicroExpr::Binary(_, l, r) => only_sp_and_constants(l, sp) && only_sp_and_constants(r, sp),
-                MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => {
-                    only_sp_and_constants(v, sp)
-                }
-                _ => false,
-            }
-        }
-        only_sp_and_constants(value, sp)
+        crate::frame::is_bookkeeping(value, sp)
     }
 }
 
@@ -723,9 +717,7 @@ impl Place {
     fn of(addr: &MicroExpr, names: &RenderNames) -> Option<Place> {
         let (base, offset) = as_base_offset(addr)?;
         if names.is_stack_address_base(base) {
-            let offset = i128::from(names.slots.offset(base, offset as i64));
-            let name = names.locals.get(&(offset as i64)).cloned().unwrap_or_else(|| stack_local_name(offset as i64));
-            return Some(Place::Local { offset, name: names.shown(name, true) });
+            return Some(Place::local(base, offset, names));
         }
         let fieldmap = names.structs.get(base)?;
         let based = names.display_var(base);
@@ -738,6 +730,13 @@ impl Place {
             o if o < 0 => Place::Field(format!("{based}->field_neg_0x{:x}", o.unsigned_abs())),
             o => Place::Field(format!("{based}->field_0x{o:x}")),
         })
+    }
+
+    /// The slot `offset` bytes from a register that points into the frame.
+    fn local(base: &str, offset: i128, names: &RenderNames) -> Place {
+        let offset = i128::from(names.slots.offset(base, offset as i64));
+        let name = names.locals.get(&(offset as i64)).cloned().unwrap_or_else(|| stack_local_name(offset as i64));
+        Place::Local { offset, name: names.shown(name, true) }
     }
 
     /// The place by itself, as `&` takes it and as a call goes through it: neither
@@ -1038,6 +1037,9 @@ pub fn render_expr(e: &MicroExpr, names: &RenderNames) -> String {
 /// print as they are.
 fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) -> String {
     let word = if under_narrow_cast { None } else { names.word_bits };
+    if let Some(slot) = names.unsaid_frame_address(e) {
+        return slot;
+    }
     match e {
         MicroExpr::Const { value, bits } => names.number_name(*value).unwrap_or_else(|| render_const(*value, *bits)),
         MicroExpr::Var(name) => names.display_var(name),

@@ -1,0 +1,6 @@
+why = "The stack pointer handed to a call or merged into a frame pointer prints as `rsp.2`, a name no line of the text assigns, since its moves are not shown: the reader cannot tell which object that is."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::the_stack_pointer_handed_over_is_the_address_of_its_slot"
+message = "the object handed over is not named"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::unsaid_frame_address"]

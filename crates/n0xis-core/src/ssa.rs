@@ -928,7 +928,7 @@ pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&str>, word_by
     let (saved, stored_at) = saved_entries(blocks, stack_pointer, word_bytes);
     let at = stack_pointer.map(|sp| frame_offsets(blocks, sp, word_bytes)).unwrap_or_default();
     let frame = FrameAccess { loaded: crate::stack_args::loaded_offsets(blocks, &at), stored: crate::stack_args::stored_offsets(blocks, &at) };
-    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame, slots: SlotNames::of(blocks, at) }
+    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame, slots: SlotNames::of(blocks, at, stack_pointer) }
 }
 
 /// See [`ReturnEvidence`]. `ret_reg` is the convention's integer return register: its
@@ -1177,7 +1177,7 @@ impl Frame {
     /// `e` as a variable and a constant away from it, if it is one: through a
     /// constant added or taken away, on either side, any number of times, and
     /// through what [`Frame::bare`] takes off.
-    fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
+    pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
         let constant = |e: &MicroExpr| match self.bare(e) {
             MicroExpr::Const { value, .. } => Some(*value),
             _ => None,
@@ -1200,7 +1200,7 @@ impl Frame {
     /// An offset as the target's address arithmetic has it: on i386 `ecx.1 + 0xfffffffc`
     /// is four bytes below `ecx.1`, not four GiB above, and read as the second, gcc's
     /// `main` asked for a billion arguments.
-    fn wrap(&self, off: i128) -> i128 {
+    pub(crate) fn wrap(&self, off: i128) -> i128 {
         match self.word_bits {
             Some(w) if w > 0 && w < 128 => {
                 let shift = 128 - w;

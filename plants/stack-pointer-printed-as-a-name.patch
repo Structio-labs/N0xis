@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -955,7 +955,7 @@
+ /// print as they are.
+ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) -> String {
+     let word = if under_narrow_cast { None } else { names.word_bits };
+-    if let Some(slot) = names.unsaid_frame_address(e) {
++    if let Some(slot) = names.unsaid_frame_address(e).filter(|_| false) {
+         return slot;
+     }
+     match e {
