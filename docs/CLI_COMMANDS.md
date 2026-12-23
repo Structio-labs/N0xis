@@ -518,8 +518,30 @@ image imports is `imports`.
 ### `disasm --addr <hex> [--count <n>] [--bytes <hex>]`
 Linear disassembly.
 - `--addr` (required) — start address.
-- `--count` — number of instructions to decode (default 20).
+- `--count` — how many rows at most (default 20): instructions, and the rows of data among them.
 - Sources: `--pid` | `--file` | `--bytes`.
+- `data.insns` are rows in address order with nothing between them. A row whose `kind` is `data` is no
+  instruction but bytes of a jump table that lies in the code, as MSVC writes them; every other row is an
+  instruction. A data row has an instruction's fields: `mnemonic` `dd` (`dq` where the entries are
+  8-byte pointers), `text` `dd 0x018303a5`, `va`, `len`, `bytes`. `target` is where the entry leads, and
+  `table` is `{jump, first_value}`: the jump that reads it (of several, the one whose guard lets the most
+  values through) and the least value of that jump's index the row is for. An entry no value picks has
+  neither `target` nor `first_value`. A table of small indexes, which a sparse `switch` reads first, is
+  `db` (or `dw`) rows of up to 16 bytes, each with the value its first index is for. A listing that begins
+  inside an entry has the rest of it as a `db` row with `jump` alone. Bytes before a table that begin an
+  instruction the table would end are a `db` row with no `table`.
+- `data.count` is of instructions only, `data.bytes_consumed` of every row. Where some rows are data,
+  `meta.note` says how many.
+- A table is printed as data where a guard of the index says how many entries it has. The bytes of one the
+  engine refused are listed as instructions, as before, and `note` on the row where it begins says which
+  jump's it is and why it was not read; so is a read that stopped before the guard's count.
+- Where tables are looked for. An image file: in all of it, where its `xref` index is built (by `xref to`,
+  or by the first graph with a table; kept under `.n0x/xref-index/`). `disasm` never builds it: without it
+  the function at the address, or the nearest before it, is read for its tables, and `meta.note` says from
+  which address on nothing was looked for. `serve` is the same, and keeps the index in memory once some
+  command has it. A process (`--pid`): in the function at the address, always, as its code can change under
+  an index. `--bytes`, a snapshot and a remote agent: nowhere, with no word of it in the answer, and the
+  bytes of a table are listed as instructions. Tables are recognized in x86 and x86-64 code only.
 - An invalid instruction is listed (`kind: invalid`), as long as the instruction set says (one byte on
   x86, as `objdump` steps), and the listing goes on past it. A listing shorter than `--count` says why
   in `meta.note`: the bytes ended, or ended inside an instruction (not listed), or a WebAssembly body

@@ -143,6 +143,15 @@ status = "verified"
 measured = "2026-11-15: the fixture: 12 of 20 asked, ending at 0x140001020 with a note (before, 0891678: 12 `add` past it). Old (93cc490) against new on 38 PEs (two compatibility-layer runtime DLLs, five system DLLs, fd and rg and n0xis in two builds, the audit's 25): function discover's starts unchanged on all 38 (205 675), strings unchanged on all 38 (256 060, addresses and lengths), scanned_bytes lower on 37 by exactly the executable sections' bytes past VirtualSize (43 625 in all, per llvm-readobj), profile changes image_end only. Nothing unexplained."
 
 [[claim]]
+id = "disasm.table-bytes"
+layer = "instruction decoding"
+says = "disasm prints the bytes of a jump table in the code as rows of data, one an entry, each byte in one row, where a guard of the index says how many there are; the instructions around the table are those it lists from the table's end; a refused table keeps its bytes as instructions and says why where it begins."
+oracle = "nm (where each table's bytes are) and objdump (the instructions on both sides, started at the table's end) on oracle/base_switch.S"
+test = ["a_table_in_the_code_is_listed_as_data", "a_listing_says_where_it_did_not_look"]
+status = "verified"
+measured = "2026-12-23, against e9a4656, all the code of seven PE an MSVC build made (private, 38 MB of code, 29.8 of them one image), by the index: 1 109 tables of 82 698 bytes that the graphs read, every byte in one row of data, no target that is not the graph's case; 10 044 804 instruction rows outside the tables the same as before from the same address, 0 differ. Another 15 269 bytes are of tables in functions the graphs were not asked for; on five of the images their 25 jumps are all in a scan made from another disassembler's text, with the same table. The table of a jump in a process was listed on one ELF."
+
+[[claim]]
 id = "audit.profile-export-count"
 layer = "image inventory"
 says = "profile's export_count omits an export that has an ordinal and no name."
