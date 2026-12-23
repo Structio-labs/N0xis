@@ -401,7 +401,7 @@ impl Pass for DecompPass {
         names = names.as_ctor_or_dtor(
             own_name
                 .as_deref()
-                .map(|n| n.split('(').next().unwrap_or(n).trim())
+                .map(crate::demangle::without_parameters)
                 .and_then(crate::classlayout::ctor_class_of)
                 .is_some(),
         );
@@ -570,9 +570,10 @@ fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, n
     // unsigned int)`. It is authoritative: prepending our
     // recovered `ret` and appending our register-name `(params)` produced the
     // garbled `uint32_t <full-prototype>(uint64_t rcx, …)` seen on real MSVC
-    // exports. When the name carries its own arg list, use it verbatim.
+    // exports. When the name carries its own arg list, use it verbatim — and
+    // only then: a `(` elsewhere in it is a part of the name.
     if let Some(n) = name
-        && n.contains('(')
+        && crate::demangle::parameter_list(n).is_some()
     {
         return n.to_string();
     }
@@ -2372,6 +2373,29 @@ mod tests {
         let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
         let name = "unsigned short __cdecl SomeLib::ReadValue(struct SomeLib::SomeFile *, unsigned int, unsigned int)";
         assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1940)), &sig, Some(name), None), name);
+    }
+
+    #[test]
+    fn a_paren_inside_a_name_is_not_its_parameter_list() {
+        let sig = RecoveredSignature { params: Vec::new(), ret: ReturnType::Void, ret_registers: Vec::new(), params_known: true };
+        let printed = |name: &str| format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &sig, Some(name), None);
+        for name in [
+            "<app::Handler as app::IntoConfigs<T, ()>>::run_if",
+            "app::call_all<fn(u8, u16)>",
+            "Pool<void (*)(int)>::take",
+            "(anonymous namespace)::reset",
+            "Visitor::operator()",
+        ] {
+            assert_eq!(printed(name), format!("void {name}(void)"));
+        }
+        for name in [
+            "Visitor::operator()(int) const",
+            "(anonymous namespace)::reset(int, void (*)(char))",
+            "Pool<void (*)(int)>::take(int) const &",
+            "work(int) [clone .cold]",
+        ] {
+            assert_eq!(printed(name), name);
+        }
     }
 
     #[test]

@@ -58,10 +58,56 @@ pub fn elf_unversioned(name: &str) -> &str {
     name.split('@').next().unwrap_or(name)
 }
 
+/// A demangled name cut in two at its own parameter list: `ns::f(int) const` is
+/// `("ns::f", "int")`. `None` for a name that carries none.
+///
+/// The list is what the name **ends** in, apart from what C++ writes after one
+/// (a cv- or ref-qualifier, a compiler's `[clone ...]`). A `(` anywhere else is
+/// a part of the name: the unit type in `<T as Into<U, ()>>::into`, a function
+/// pointer among template arguments, `(anonymous namespace)::f`, `operator()`.
+/// Asked by the first `(`, a method with one of those in its name was a whole
+/// prototype, and printed with neither its parameters nor its return type.
+pub fn parameter_list(demangled: &str) -> Option<(&str, &str)> {
+    let mut rest = demangled.trim_end();
+    loop {
+        let shorter = if rest.ends_with(']') {
+            rest.rfind(" [clone ").map_or(rest, |at| &rest[..at])
+        } else {
+            ["const", "volatile", "&"].iter().find_map(|q| rest.strip_suffix(q)).unwrap_or(rest)
+        };
+        let shorter = shorter.trim_end();
+        if shorter.len() == rest.len() {
+            break;
+        }
+        rest = shorter;
+    }
+    let inner = rest.strip_suffix(')')?;
+    // Back to the `(` this one closes: a parameter may be a function pointer.
+    let mut depth = 1usize;
+    let open = inner.bytes().enumerate().rev().find_map(|(i, c)| {
+        match c {
+            b')' => depth += 1,
+            b'(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    let (name, params) = (inner[..open].trim_end(), &inner[open + 1..]);
+    // `operator()` with no list after it, and a scope that is only a comment.
+    let names_a_function = !name.is_empty() && !name.ends_with("::") && !(params.is_empty() && ends_in_operator(name));
+    names_a_function.then_some((name, params))
+}
+
+/// Whether `name` ends in the keyword `operator`, and not in an identifier that
+/// ends in those letters.
+fn ends_in_operator(name: &str) -> bool {
+    name.strip_suffix("operator").is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+}
+
 /// A demangled name cut back to the part before its parameter list:
 /// `QPixmap::QPixmap(int, int)` is `QPixmap::QPixmap`.
 pub fn without_parameters(demangled: &str) -> &str {
-    demangled.split('(').next().unwrap_or(demangled).trim()
+    parameter_list(demangled).map_or(demangled, |(name, _)| name).trim()
 }
 
 /// The qualified name a mangled symbol stands for, with no return type and no
@@ -124,7 +170,7 @@ pub fn itanium_cv_member_class(name: &str) -> Option<String> {
         return None;
     }
     let full = demangle_itanium(name)?;
-    let qualified = full.split('(').next()?.trim();
+    let qualified = without_parameters(&full);
     let (class, _) = last_scope(qualified)?;
     (!class.is_empty()).then(|| class.to_string())
 }
@@ -370,6 +416,21 @@ mod tests {
         assert_eq!(last_scope("Foo::bar<ns::Baz>"), Some(("Foo", "bar<ns::Baz>")));
         assert_eq!(last_scope("QTextStream::operator<<"), Some(("QTextStream", "operator<<")));
         assert_eq!(last_scope("free_function"), None);
+    }
+
+    #[test]
+    fn a_name_is_cut_at_the_list_it_ends_in() {
+        assert_eq!(parameter_list("QPixmap::QPixmap(int, int)"), Some(("QPixmap::QPixmap", "int, int")));
+        assert_eq!(parameter_list("ns::f(int) const"), Some(("ns::f", "int")));
+        assert_eq!(parameter_list("X::operator()()"), Some(("X::operator()", "")));
+        assert_eq!(parameter_list("my_operator()"), Some(("my_operator", "")));
+        assert_eq!(parameter_list("X::operator()"), None);
+        assert_eq!(parameter_list("ns::(anonymous namespace)"), None);
+        assert_eq!(parameter_list("<A as Into<B, ()>>::into"), None);
+        assert_eq!(without_parameters("outer(int)::{lambda(char)#1}::operator()(char) const"), "outer(int)::{lambda(char)#1}::operator()");
+        // Both demanglers' own output, not a spelling of ours.
+        assert_eq!(qualified_name_only("_ZN12_GLOBAL__N_15resetEi").as_deref(), Some("(anonymous namespace)::reset"));
+        assert_eq!(parameter_list(&demangle("_Z4workPFviE.cold")).map(|(_, p)| p), Some("void (*)(int)"));
     }
 
     #[test]

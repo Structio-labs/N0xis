@@ -1124,18 +1124,18 @@ fn declared_ceiling(callee: &str) -> Option<usize> {
 /// `(qualified name, parameter count)` from a demangled `Name(a, b)` form.
 /// Variadic names are refused outright: `...` states no count at all.
 fn declared_params(callee: &str) -> Option<(&str, usize)> {
-    let open = callee.find('(')?;
-    let (qualified, rest) = callee.split_at(open);
-    // A trailing cv-qualifier is part of the signature, not of the parameters.
-    let rest = rest.trim_end();
-    let rest = rest.strip_suffix("const").map(str::trim_end).unwrap_or(rest);
-    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    let (qualified, inner) = crate::demangle::parameter_list(callee)?;
+    // `void (*f(int))(char)`: the list at the end is that of the function `f`
+    // returns a pointer to, and says nothing of what `f` takes.
+    if qualified.ends_with(')') && !qualified.ends_with("operator()") {
+        return None;
+    }
     if inner.contains("...") {
         return None;
     }
     let list = inner.trim();
     if list.is_empty() || list == "void" {
-        return Some((qualified.trim(), 0));
+        return Some((qualified, 0));
     }
     // Top-level commas only — a template argument list or a nested function
     // pointer type carries its own.
@@ -1148,7 +1148,7 @@ fn declared_params(callee: &str) -> Option<(&str, usize)> {
             _ => {}
         }
     }
-    Some((qualified.trim(), params))
+    Some((qualified, params))
 }
 
 /// The C operator an `__fcmp_*` intrinsic is exactly equivalent to.
