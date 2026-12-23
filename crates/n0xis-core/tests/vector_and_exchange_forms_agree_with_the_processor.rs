@@ -1,0 +1,424 @@
+// Copyright (c) 2026 Tymofii Kosovskyi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+//! Every vector instruction the lift names, and `xadd`, `xchg` and `cmpxchg`, against
+//! the processor running the same bytes.
+//!
+//! The vector forms are met by walking the encoding space, so a row added to the lift's
+//! table is run here without being named here: what is lifted and answered by the
+//! emulator is compared, and what the emulator does not answer is a list that has to be
+//! kept true. Each runs over values that tell the forms apart: lanes that saturate at
+//! either end, that differ in sign, whose product fills the upper half.
+//!
+//! The bytes go into an executable page between a prologue that loads the registers and
+//! an epilogue that keeps them, and through CFG, SSA and the optimizer once for every
+//! place an answer can be in.
+
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use n0xis_arch::{Arch, CallTarget, MicroExpr, MicroStmt, X64};
+use n0xis_contracts::Va;
+use n0xis_core::{CfgInput, CfgPass, Ctx, EmuConfig, Emulator, OptimizePass, Pass, SsaBlock, SsaPass};
+use n0xis_sources::Snapshot;
+
+/// What an instruction starts from and what it leaves. `rsi` points at `memory`.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct State {
+    xmm0: u128,
+    xmm1: u128,
+    rax: u64,
+    rcx: u64,
+    rdx: u64,
+    flags: u64,
+    memory: [u64; 4],
+}
+
+const PROLOGUE: &[u8] = &[
+    0x48, 0x8d, 0x77, 0x40, // lea rsi, [rdi+0x40]
+    0x66, 0x0f, 0x6f, 0x07, // movdqa xmm0, [rdi]
+    0x66, 0x0f, 0x6f, 0x4f, 0x10, // movdqa xmm1, [rdi+0x10]
+    0x48, 0x8b, 0x47, 0x20, // mov rax, [rdi+0x20]
+    0x48, 0x8b, 0x4f, 0x28, // mov rcx, [rdi+0x28]
+    0x48, 0x8b, 0x57, 0x30, // mov rdx, [rdi+0x30]
+];
+const EPILOGUE: &[u8] = &[
+    0x66, 0x0f, 0x7f, 0x07, // movdqa [rdi], xmm0
+    0x66, 0x0f, 0x7f, 0x4f, 0x10, // movdqa [rdi+0x10], xmm1
+    0x48, 0x89, 0x47, 0x20, // mov [rdi+0x20], rax
+    0x48, 0x89, 0x4f, 0x28, // mov [rdi+0x28], rcx
+    0x48, 0x89, 0x57, 0x30, // mov [rdi+0x30], rdx
+    0x9c, // pushfq
+    0x8f, 0x47, 0x38, // pop [rdi+0x38]
+    0xc3,
+];
+
+unsafe extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
+}
+
+/// A page the processor runs instructions from.
+struct Processor {
+    page: *mut u8,
+}
+
+impl Processor {
+    const LEN: usize = 4096;
+
+    fn new() -> Self {
+        // SAFETY: a fresh anonymous mapping, read, written and executed.
+        let page = unsafe { mmap(std::ptr::null_mut(), Self::LEN, 7, 0x22, -1, 0) };
+        assert!(page as isize != -1, "mmap failed");
+        Processor { page }
+    }
+
+    /// `insn` between the prologue and the epilogue, ready to run. It must touch no
+    /// register `State` does not hold, and no memory but `State::memory`.
+    fn load(&mut self, insn: &[u8]) -> impl Fn(State) -> State {
+        let code = [PROLOGUE, insn, EPILOGUE].concat();
+        // SAFETY: the page is ours and longer than any instruction with its frame.
+        let run: extern "sysv64" fn(*mut State) = unsafe {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), self.page, code.len());
+            std::mem::transmute(self.page)
+        };
+        move |mut state| {
+            run(&mut state);
+            state
+        }
+    }
+}
+
+impl Drop for Processor {
+    fn drop(&mut self) {
+        // SAFETY: the mapping `new` made.
+        unsafe { munmap(self.page, Self::LEN) };
+    }
+}
+
+const MEMORY: u64 = 0x2000;
+
+/// An instruction and what puts one part of its answer into `rax`, through the pipeline
+/// as far as SSA and as far as the optimizer.
+struct Lifted {
+    forms: [Vec<SsaBlock>; 2],
+}
+
+impl Lifted {
+    fn new(insn: &[u8], tail: &[u8]) -> Self {
+        let code = [insn, tail].concat();
+        let snap = Snapshot::builder().region(Va(0x1000), code.clone()).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), code.len())).expect("cfg");
+        let ssa = SsaPass.run(&ctx, cfg).expect("ssa");
+        let optimized = OptimizePass.run(&ctx, ssa.clone()).expect("optimize");
+        Lifted { forms: [ssa.blocks, optimized.blocks] }
+    }
+
+    /// `rax` at the return, in each form, or what the emulator could not answer.
+    fn run(&self, from: &State) -> Result<u64, String> {
+        let [ssa, optimized] = self.forms.each_ref().map(|blocks| {
+            let mut emu = Emulator::with_config(blocks, None, EmuConfig::default());
+            emu.set_var_wide("xmm0", from.xmm0).set_var_wide("xmm1", from.xmm1);
+            emu.set_var("rax", from.rax).set_var("rcx", from.rcx).set_var("rdx", from.rdx).set_var("rsi", MEMORY);
+            for (i, word) in from.memory.iter().enumerate() {
+                emu.write_mem(MEMORY + 8 * i as u64, *word, 64);
+            }
+            emu.run().map_err(|e| e.to_string()).and_then(|r| r.ret.ok_or("returned nothing".to_string()))
+        });
+        match (ssa, optimized) {
+            (Ok(a), Ok(b)) if a != b => panic!("the optimizer changed the answer on {from:x?}: {a:#x}, then {b:#x}"),
+            (Ok(a), _) => Ok(a),
+            (Err(e), _) => Err(e),
+        }
+    }
+}
+
+/// A name, the instructions that bring the answer to `rax`, and where the
+/// processor left it.
+type Place = (&'static str, &'static [u8], fn(&State) -> u64);
+
+/// Where an answer can be, and what brings it to `rax`.
+const PLACES: [Place; 7] = [
+    ("xmm0 low", &[0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3], |s| s.xmm0 as u64),
+    ("xmm0 high", &[0x66, 0x0f, 0x73, 0xd8, 0x08, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3], |s| (s.xmm0 >> 64) as u64),
+    ("rax", &[0xc3], |s| s.rax),
+    ("rcx", &[0x48, 0x89, 0xc8, 0xc3], |s| s.rcx),
+    ("rdx", &[0x48, 0x89, 0xd0, 0xc3], |s| s.rdx),
+    ("[rsi]", &[0x48, 0x8b, 0x06, 0xc3], |s| s.memory[0]),
+    ("[rsi+8]", &[0x48, 0x8b, 0x46, 0x08, 0xc3], |s| s.memory[1]),
+];
+
+/// The vector instructions the lift names over `xmm0`, `xmm1`, `eax`, `ecx` and `[rsi]`,
+/// with their mnemonics and the places they write: every legacy and VEX encoding of the three opcode maps, an
+/// immediate's meanings by a handful of values.
+fn vector_instructions(arch: &X64) -> BTreeMap<Vec<u8>, (String, BTreeSet<&'static str>)> {
+    let mut starts: Vec<(u8, Vec<u8>)> = Vec::new();
+    for (map, bytes) in [(1, &[0x0f][..]), (2, &[0x0f, 0x38]), (3, &[0x0f, 0x3a])] {
+        for prefix in [&[][..], &[0x66], &[0xf2], &[0xf3]] {
+            for wide in [&[][..], &[0x48]] {
+                starts.push((map, [prefix, wide, bytes].concat()));
+            }
+        }
+        for pp in 0..4u8 {
+            for w in [0, 0x80] {
+                // The first source is `xmm0`, and an unused one is spelled the same.
+                starts.push((map, vec![0xc4, 0xe0 | map, w | 0x78 | pp]));
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    // The prefix for a 64-bit operand changes nothing in most of these.
+    let mut texts = BTreeSet::new();
+    for (map, start) in starts {
+        for opcode in 0..=0xffu8 {
+            // The groups that shift a register by an immediate are told by `/n`.
+            let grouped = map == 1 && (0x71..=0x73).contains(&opcode);
+            let modrm: Vec<u8> = if grouped { (0..8).map(|n| 0xc0 | n << 3).collect() } else { vec![0xc1, 0x06] };
+            let immediates: &[u8] = if map == 3 || grouped || (0xc2..=0xc6).contains(&opcode) || opcode == 0x70 { &[0x01, 0x04, 0x0b, 0x1b, 0x72, 0xff] } else { &[0] };
+            for m in &modrm {
+                for immediate in immediates {
+                    let code = [&start[..], &[opcode, *m, *immediate]].concat();
+                    let Ok(insn) = arch.decode(&code, Va(0x1000)) else { continue };
+                    // A blend names its mask in the immediate: any register of the sixteen.
+                    let others = (2..16).any(|n| insn.text.contains(&format!("xmm{n}")));
+                    let stmts = arch.lift(&insn, "sysv");
+                    if insn.text.contains("xmm") && !insn.text.contains("ymm") && !others && names_an_operation(&stmts) && texts.insert(insn.text.clone()) {
+                        found.insert(insn.bytes, (insn.mnemonic, stmts.iter().flat_map(places_written).copied().collect()));
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The places of [`PLACES`] a statement writes.
+fn places_written(stmt: &MicroStmt) -> &'static [&'static str] {
+    match stmt {
+        MicroStmt::Store { .. } => &["[rsi]", "[rsi+8]"],
+        MicroStmt::Assign { dst, .. } => match dst.as_str() {
+            "xmm0" => &["xmm0 low", "xmm0 high"],
+            "rax" => &["rax"],
+            "rcx" => &["rcx"],
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
+/// Whether the statements write a value through an intrinsic, and leave nothing as text.
+fn names_an_operation(stmts: &[MicroStmt]) -> bool {
+    !stmts.iter().any(|s| matches!(s, MicroStmt::Unlifted { .. }))
+        && stmts.iter().any(|s| match s {
+            MicroStmt::Assign { value, .. } | MicroStmt::Store { value, .. } => names_one(value),
+            _ => false,
+        })
+}
+
+fn names_one(e: &MicroExpr) -> bool {
+    match e {
+        MicroExpr::Call { target: CallTarget::Intrinsic(_), .. } => true,
+        MicroExpr::Cast { expr, .. } => names_one(expr),
+        MicroExpr::Binary(_, l, r) => names_one(l) || names_one(r),
+        _ => false,
+    }
+}
+
+/// The bits of a place that are the instruction's to write. A scalar one writes the lowest
+/// lane of a vector register and leaves the rest of it, which this model has one name for:
+/// of `addss` the lowest 32 bits are compared, of `addsd` the lowest 64.
+fn compared_bits(mnemonic: &str, place: &str) -> u64 {
+    let packed = mnemonic.starts_with('p') || mnemonic.starts_with("vp");
+    match place {
+        "xmm0 high" if !packed && ["ss", "sd"].iter().any(|s| mnemonic.contains(s)) => 0,
+        "xmm0 low" if !packed && mnemonic.ends_with("ss") => 0xffff_ffff,
+        _ => u64::MAX,
+    }
+}
+
+/// What the lift names and the emulator has no answer for, so that nothing here checks
+/// it: by the legacy spelling, and the fused multiply-adds as one. Anything else that
+/// stops being answered fails, and so does one that starts.
+const NOT_ANSWERED: &[&str] = &[
+    "broadcastss", "cvtdq2pd", "cvtdq2ps", "cvtpd2dq", "cvtpd2ps", "cvtph2ps", "cvtps2dq", "cvtps2pd", "cvtps2ph", "cvttpd2dq", "cvttps2dq", "fma", "insertps", "movhlps",
+    "movhpd", "movhps", "movlhps", "movlpd", "movlps", "movsd", "movss", "pblendd", "pbroadcastb", "pbroadcastd", "pbroadcastq", "pbroadcastw", "permilpd", "permilps",
+    // A reciprocal: the manual gives a bound for its error and each processor its digits.
+    "rcpps", "rcpss", "roundpd", "roundps", "roundsd", "roundss", "rsqrtps", "rsqrtss",
+];
+
+#[test]
+fn a_vector_instruction_computes_what_the_processor_computes() {
+    if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")) {
+        eprintln!("skip: this processor has no AVX2 — nothing was checked");
+        return;
+    }
+    let arch = X64::new();
+    let mut processor = Processor::new();
+    // Lanes at the ends of their ranges, of both signs, equal and unequal; bytes that
+    // index; doubles and floats, a NaN and an infinity among them.
+    let doubles = |a: f64, b: f64| u128::from(a.to_bits()) | u128::from(b.to_bits()) << 64;
+    let floats = |l: [f32; 4]| l.iter().rev().fold(0u128, |acc, f| acc << 32 | u128::from(f.to_bits()));
+    let pairs = [
+        (0x7fff_8000_ffff_0001_7f80_ff01_8000_7fff, 0x7fff_8000_0001_ffff_0180_7fff_8000_8000),
+        (0x8000_0000_7fff_ffff_ffff_ffff_0000_0001, 0x8000_0000_7fff_ffff_0000_0002_ffff_fffe),
+        (0x0123_4567_89ab_cdef_fedc_ba98_7654_3210, 0x0f0e_8d0c_0b0a_0908_8706_0504_0302_8100),
+        (0x8000_0000_0000_0000_7fff_ffff_ffff_ffff, 0x7fff_ffff_ffff_ffff_7fff_ffff_ffff_ffff),
+        (0xdead_beef_cafe_babe_0bad_f00d_1337_c0de, 0xffff_ffff_0000_0000_dead_beef_0000_0005),
+        (doubles(1.5, -2.25), doubles(-3.0, 1024.0)),
+        (doubles(f64::NAN, 9.0), doubles(1.0, f64::INFINITY)),
+        (floats([1.5, -2.0, 4.0, 0.0]), floats([-3.5, 9.0, f32::NAN, -0.0])),
+    ];
+    let mut wrong = Vec::new();
+    let mut unanswered = BTreeSet::new();
+    let mut checked: BTreeMap<String, usize> = BTreeMap::new();
+    let starts = pairs.map(|(a, b)| {
+        let memory = [b as u64, (b >> 64) as u64, 0, 0];
+        State { xmm0: a, xmm1: b, rax: 0x1111_2222_3333_4444, rcx: 0x5555_6666_f777_8889, rdx: 3, flags: 0, memory }
+    });
+    for (code, (mnemonic, written)) in vector_instructions(&arch) {
+        let run = processor.load(&code);
+        let ends = starts.map(&run);
+        for (place, tail, of) in PLACES {
+            if !written.contains(place) {
+                if starts.iter().zip(&ends).any(|(from, to)| of(from) != of(to)) {
+                    wrong.push(format!("{mnemonic} {code:02x?}: the processor writes {place}, the IR does not"));
+                }
+                continue;
+            }
+            let bits = compared_bits(&mnemonic, place);
+            if bits == 0 {
+                continue;
+            }
+            let lifted = Lifted::new(&code, tail);
+            for (from, to) in starts.iter().zip(&ends) {
+                let answer = match lifted.run(from) {
+                    Ok(answer) => answer,
+                    Err(e) => {
+                        assert!(e.contains(&mnemonic.replacen('v', "", 1)) || e.contains(&mnemonic), "{mnemonic}: {e}");
+                        let name = mnemonic.strip_prefix('v').unwrap_or(&mnemonic);
+                        let fused = ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|p| name.starts_with(p));
+                        unanswered.insert(if fused { "fma".to_string() } else { name.to_string() });
+                        continue;
+                    }
+                };
+                *checked.entry(mnemonic.clone()).or_default() += 1;
+                let left = of(to);
+                if answer & bits != left & bits {
+                    wrong.push(format!("{mnemonic} {code:02x?} {place}: the processor {left:#x}, the IR {answer:#x}, from {:#x} {:#x}", from.xmm0, from.xmm1));
+                }
+            }
+        }
+    }
+    eprintln!("{} instructions compared, {} answers: {:?}", checked.len(), checked.values().sum::<usize>(), checked.keys().collect::<Vec<_>>());
+    eprintln!("not answered: {unanswered:?}");
+    assert!(wrong.is_empty(), "{} wrong; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
+    assert_eq!(unanswered.iter().map(String::as_str).collect::<Vec<_>>(), NOT_ANSWERED, "what is lifted and checked by nothing");
+    assert!(checked.len() > 250, "compared only {}", checked.len());
+}
+
+const CF: u64 = 1;
+const ZF: u64 = 1 << 6;
+const SF: u64 = 1 << 7;
+const OF: u64 = 1 << 11;
+
+/// The opcode of a `jcc rel8`, and its test of the flags.
+type Condition = (u8, fn(u64) -> bool);
+
+/// `jcc rel8`, and what the Intel manual says it tests.
+const CONDITIONS: [Condition; 12] = [
+    (0x70, |f| f & OF != 0),
+    (0x71, |f| f & OF == 0),
+    (0x72, |f| f & CF != 0),
+    (0x73, |f| f & CF == 0),
+    (0x74, |f| f & ZF != 0),
+    (0x75, |f| f & ZF == 0),
+    (0x76, |f| f & (CF | ZF) != 0),
+    (0x78, |f| f & SF != 0),
+    (0x7c, |f| (f & SF != 0) != (f & OF != 0)),
+    (0x7d, |f| (f & SF != 0) == (f & OF != 0)),
+    (0x7e, |f| f & ZF != 0 || (f & SF != 0) != (f & OF != 0)),
+    (0x7f, |f| f & ZF == 0 && (f & SF != 0) == (f & OF != 0)),
+];
+
+/// `xadd`, `xchg` and `cmpxchg` in every width, with memory and between registers, under
+/// `lock` and without: the registers in all their bits, memory and every condition.
+///
+/// The upper half of `rax` after a 32-bit `cmpxchg` is the reason to ask: found equal it
+/// is left as it was, found different it is cleared.
+#[test]
+fn an_exchange_leaves_what_the_processor_leaves() {
+    // 0F C0 /r, 0F B0 /r and 86 /r at 8 bits, and one more at the wider ones.
+    let operations: [(&str, &[u8]); 3] = [("xadd", &[0x0f, 0xc0]), ("cmpxchg", &[0x0f, 0xb0]), ("xchg", &[0x86])];
+    let mut forms: Vec<(String, Vec<u8>)> = Vec::new();
+    for (name, opcode) in operations {
+        for width in [8, 16, 32, 64] {
+            let prefix: &[u8] = match width {
+                16 => &[0x66],
+                64 => &[0x48],
+                _ => &[],
+            };
+            let mut op = opcode.to_vec();
+            *op.last_mut().expect("an opcode") |= u8::from(width != 8);
+            // [rsi],edx; [rsi],eax; ecx,edx; ecx,ecx; ecx,eax; and at 8 bits ch,dl and cl,ch.
+            let mut operands = vec![0x16, 0x06, 0xd1, 0xc9, 0xc1];
+            if width == 8 {
+                operands.extend([0xd5, 0xe9]);
+            }
+            // eax,edx: `cmpxchg` with its own accumulator stays as text.
+            if name != "cmpxchg" {
+                operands.push(0xd0);
+            }
+            for modrm in operands {
+                for lock in [&[][..], &[0xf0]] {
+                    if !lock.is_empty() && modrm >= 0xc0 {
+                        continue;
+                    }
+                    forms.push((format!("{name} {width} {modrm:02x}{}", if lock.is_empty() { "" } else { " locked" }), [lock, prefix, &op, &[modrm]].concat()));
+                }
+            }
+        }
+    }
+    let held = [0x7fu64, 0xffff_ffff_ffff_ffff, 0x7fff_ffff_ffff_ffff, 0xdead_beef_8000_ff80];
+    let brought = [1u64, 0xffff_ffff_8000_8080];
+    let mut processor = Processor::new();
+    let (mut compared, mut wrong) = (0usize, Vec::new());
+    for (name, code) in &forms {
+        let run = processor.load(code);
+        let mut cases = Vec::new();
+        for m in held {
+            for r in brought {
+                // What is expected: found in all its bits, found under another upper half, not found.
+                for a in [m, m ^ 0xaaaa_aaaa_0000_0000, m ^ 1, r] {
+                    let from = State { xmm0: 0, xmm1: 0, rax: a, rcx: m, rdx: r, flags: 0, memory: [m, 0, 0, 0] };
+                    cases.push((from, run(from)));
+                }
+            }
+        }
+        let mut compare = |place: &str, tail: &[u8], of: &dyn Fn(&State) -> u64| {
+            let lifted = Lifted::new(code, tail);
+            for (from, left) in &cases {
+                compared += 1;
+                let answer = lifted.run(from);
+                if answer != Ok(of(left)) {
+                    wrong.push(format!("{name} {place}: the processor {:#x}, the IR {answer:x?}, from {from:x?}", of(left)));
+                }
+            }
+        };
+        for (place, tail, of) in PLACES.iter().filter(|(place, ..)| place.starts_with('r') || *place == "[rsi]") {
+            compare(place, tail, &|s| of(s));
+        }
+        if name.starts_with("xchg") {
+            continue; // It leaves the flags as they were.
+        }
+        for (jcc, holds) in CONDITIONS {
+            // jcc +6; mov eax, 0; ret; mov eax, 1; ret
+            compare(&format!("j{jcc:02x}"), &[jcc, 6, 0xb8, 0, 0, 0, 0, 0xc3, 0xb8, 1, 0, 0, 0, 0xc3], &|s| u64::from(holds(s.flags)));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {compared} wrong; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+    assert!(compared > 35_000, "compared only {compared}");
+}

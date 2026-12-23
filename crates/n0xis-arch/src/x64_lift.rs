@@ -382,14 +382,6 @@ fn vec_intr_unary_signed(instr: &Instruction, name: &str, out: &mut Vec<MicroStm
     smart_write(instr, 0, MicroExpr::intrinsic(name, vec![src]), out);
 }
 
-/// `dst = __name(dst, src)` — a read-modify intrinsic (`op0` read *and* written,
-/// `op1` read), the shape of the packed-compare and scalar-FP-arithmetic ops.
-fn intr_binary(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
-    let dst = smart_read(instr, 0);
-    let src = smart_read(instr, 1);
-    smart_write(instr, 0, MicroExpr::intrinsic(name, vec![dst, src]), out);
-}
-
 /// Sign-extend the accumulator's low `from` bits into the accumulator sub-
 /// register `dst` — the `cbw`/`cwde`/`cdqe` family. The inner cast reinterprets
 /// the low `from` bits, the outer sign-extends to `dst`'s width, so it renders
@@ -512,6 +504,140 @@ fn vec_intr_unary(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
 fn vec_intr_accum(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
     let args: Vec<MicroExpr> = (0..instr.op_count()).map(|i| smart_read(instr, i)).collect();
     smart_write(instr, 0, MicroExpr::intrinsic(name, args), out);
+}
+
+/// What a vector instruction does with its operands: how [`lift`] reads one.
+#[derive(Clone, Copy)]
+enum VectorForm {
+    /// A copy of all of it, from or to memory or a register.
+    Move,
+    /// An operation on bits, which no lane divides: exact, and no intrinsic.
+    Xor,
+    Or,
+    And,
+    /// `(~a) & b`.
+    AndNot,
+    /// A named operation over every source, an immediate too: [`vec_sources`].
+    Sources,
+    /// A named operation over the last operand. In the VEX spelling the middle one is
+    /// where the lanes not written come from, which this model has no name for.
+    Source,
+}
+
+/// The vector instructions, a row each: the legacy spelling, the VEX one, and the EVEX
+/// names of the same. A row is one meaning, so what is known of `vpmuludq` is known of
+/// `pmuludq`: listed apart, fifty of these were lifted in the VEX spelling alone, and a
+/// compiler that was not told of AVX writes the other. The spellings differ in where
+/// the first source is ([`vec_sources`]), and in the bits above 127, which the legacy
+/// one keeps and this model has no name for.
+macro_rules! vector_forms {
+    ($($form:ident { $($legacy:ident $($vex:ident)+,)+ })+) => {
+        fn vector_form(mn: Mnemonic) -> Option<VectorForm> {
+            Some(match mn {
+                $($(Mnemonic::$legacy $(| Mnemonic::$vex)+)|+ => VectorForm::$form,)+
+                _ => return None,
+            })
+        }
+    };
+}
+
+vector_forms! {
+    Move {
+        Movups Vmovups, Movupd Vmovupd, Movaps Vmovaps, Movapd Vmovapd,
+        Movdqu Vmovdqu Vmovdqu8 Vmovdqu16 Vmovdqu32 Vmovdqu64, Movdqa Vmovdqa Vmovdqa32 Vmovdqa64,
+        Lddqu Vlddqu, Movntdq Vmovntdq, Movntdqa Vmovntdqa, Movntps Vmovntps, Movntpd Vmovntpd,
+    }
+    Xor {
+        Pxor Vpxor Vpxord Vpxorq, Xorps Vxorps, Xorpd Vxorpd,
+    }
+    Or {
+        Por Vpor Vpord Vporq, Orps Vorps, Orpd Vorpd,
+    }
+    And {
+        Pand Vpand Vpandd Vpandq, Andps Vandps, Andpd Vandpd,
+    }
+    AndNot {
+        Pandn Vpandn Vpandnd Vpandnq, Andnps Vandnps, Andnpd Vandnpd,
+    }
+    Sources {
+        // Scalar and packed floating arithmetic.
+        Addsd Vaddsd, Addss Vaddss, Addpd Vaddpd, Addps Vaddps, Subsd Vsubsd, Subss Vsubss, Subpd Vsubpd,
+        Subps Vsubps, Mulsd Vmulsd, Mulss Vmulss, Mulpd Vmulpd, Mulps Vmulps, Divsd Vdivsd, Divss Vdivss,
+        Divpd Vdivpd, Divps Vdivps, Minsd Vminsd, Minss Vminss, Minpd Vminpd, Minps Vminps, Maxsd Vmaxsd,
+        Maxss Vmaxss, Maxpd Vmaxpd, Maxps Vmaxps,
+        // Packed integer arithmetic: wrapping, saturating, products, averages, extremes.
+        Paddb Vpaddb, Paddw Vpaddw, Paddd Vpaddd, Paddq Vpaddq, Psubb Vpsubb, Psubw Vpsubw, Psubd Vpsubd,
+        Psubq Vpsubq, Paddsb Vpaddsb, Paddsw Vpaddsw, Paddusb Vpaddusb, Paddusw Vpaddusw, Psubsb Vpsubsb,
+        Psubsw Vpsubsw, Psubusb Vpsubusb, Psubusw Vpsubusw, Pmullw Vpmullw, Pmulld Vpmulld, Pmulhw Vpmulhw,
+        Pmulhuw Vpmulhuw, Pmuldq Vpmuldq, Pmuludq Vpmuludq, Pmaddwd Vpmaddwd, Psadbw Vpsadbw, Pavgb Vpavgb,
+        Pavgw Vpavgw, Pminsb Vpminsb, Pminsw Vpminsw, Pminsd Vpminsd, Pminub Vpminub, Pminuw Vpminuw,
+        Pminud Vpminud, Pmaxsb Vpmaxsb, Pmaxsw Vpmaxsw, Pmaxsd Vpmaxsd, Pmaxub Vpmaxub, Pmaxuw Vpmaxuw,
+        Pmaxud Vpmaxud,
+        // Compares: each lane all ones or all zeroes.
+        Pcmpeqb Vpcmpeqb, Pcmpeqw Vpcmpeqw, Pcmpeqd Vpcmpeqd, Pcmpeqq Vpcmpeqq, Pcmpgtb Vpcmpgtb,
+        Pcmpgtw Vpcmpgtw, Pcmpgtd Vpcmpgtd, Pcmpgtq Vpcmpgtq,
+        // Lanes taken from two sources. A selector is an operand like any other: without it
+        // `shufps` named four lanes out of eight and did not say which.
+        Punpcklbw Vpunpcklbw, Punpcklwd Vpunpcklwd, Punpckldq Vpunpckldq, Punpcklqdq Vpunpcklqdq,
+        Punpckhbw Vpunpckhbw, Punpckhwd Vpunpckhwd, Punpckhdq Vpunpckhdq, Punpckhqdq Vpunpckhqdq,
+        Unpcklps Vunpcklps, Unpcklpd Vunpcklpd, Unpckhps Vunpckhps, Unpckhpd Vunpckhpd, Packsswb Vpacksswb,
+        Packssdw Vpackssdw, Packuswb Vpackuswb, Packusdw Vpackusdw, Shufps Vshufps, Shufpd Vshufpd,
+        Palignr Vpalignr, Pblendw Vpblendw, Blendps Vblendps, Blendpd Vblendpd,
+        // Lanes of one source, by a selector.
+        Pshufb Vpshufb, Pshufd Vpshufd, Pshufhw Vpshufhw, Pshuflw Vpshuflw,
+        // One lane in or out, and half a register: the destination is a source of the first.
+        Pinsrb Vpinsrb, Pinsrw Vpinsrw, Pinsrd Vpinsrd, Pinsrq Vpinsrq, Pextrb Vpextrb, Pextrw Vpextrw,
+        Pextrd Vpextrd, Pextrq Vpextrq, Insertps Vinsertps, Movlps Vmovlps, Movhps Vmovhps, Movlpd Vmovlpd,
+        Movhpd Vmovhpd, Movlhps Vmovlhps, Movhlps Vmovhlps,
+        // Shifts of every lane, and of the whole register by bytes.
+        Psllw Vpsllw, Pslld Vpslld, Psllq Vpsllq, Psrlw Vpsrlw, Psrld Vpsrld, Psrlq Vpsrlq, Psraw Vpsraw,
+        Psrad Vpsrad, Pslldq Vpslldq, Psrldq Vpsrldq,
+        // Rounding, whose mode is an operand.
+        Roundsd Vroundsd, Roundss Vroundss, Roundpd Vroundpd, Roundps Vroundps,
+    }
+    Source {
+        // Lanes widened or repeated.
+        Pmovzxbw Vpmovzxbw, Pmovzxbd Vpmovzxbd, Pmovzxbq Vpmovzxbq, Pmovzxwd Vpmovzxwd, Pmovzxwq Vpmovzxwq,
+        Pmovzxdq Vpmovzxdq, Pmovsxbw Vpmovsxbw, Pmovsxbd Vpmovsxbd, Pmovsxbq Vpmovsxbq, Pmovsxwd Vpmovsxwd,
+        Pmovsxwq Vpmovsxwq, Pmovsxdq Vpmovsxdq, Movddup Vmovddup, Movshdup Vmovshdup, Movsldup Vmovsldup,
+        // The sign of every lane, gathered into a general register.
+        Pmovmskb Vpmovmskb, Movmskps Vmovmskps, Movmskpd Vmovmskpd,
+        // A square root, and the processor's own approximation of a reciprocal.
+        Sqrtsd Vsqrtsd, Sqrtss Vsqrtss, Sqrtpd Vsqrtpd, Sqrtps Vsqrtps, Rsqrtss Vrsqrtss, Rsqrtps Vrsqrtps,
+        Rcpss Vrcpss, Rcpps Vrcpps,
+        // Between widths, and between a float and an integer.
+        Cvtsd2ss Vcvtsd2ss, Cvtss2sd Vcvtss2sd, Cvtps2pd Vcvtps2pd, Cvtpd2ps Vcvtpd2ps, Cvtdq2ps Vcvtdq2ps,
+        Cvtps2dq Vcvtps2dq, Cvttps2dq Vcvttps2dq, Cvtdq2pd Vcvtdq2pd, Cvtpd2dq Vcvtpd2dq,
+        Cvttpd2dq Vcvttpd2dq,
+        // The absolute value of every lane.
+        Pabsb Vpabsb, Pabsw Vpabsw, Pabsd Vpabsd,
+    }
+}
+
+/// Lift a vector instruction of [`vector_forms`]. `false` for every other one.
+///
+/// A **masked** EVEX form is none of them: with a `{k}` operand the operation is
+/// conditional per lane, and an unconditional lift would state which lanes changed when
+/// the mask decides that at run time.
+fn lift_vector_form(instr: &Instruction, out: &mut Vec<MicroStmt>) -> bool {
+    let mn = instr.mnemonic();
+    let Some(form) = vector_form(mn).filter(|_| instr.op_mask() == Register::None) else { return false };
+    if is_vector_reg(instr.op0_register())
+        && let Some(value) = whatever_it_held(instr)
+    {
+        smart_write(instr, 0, MicroExpr::constant(value, op_bits(instr, 0)), out);
+        return true;
+    }
+    match form {
+        VectorForm::Move => lift_vector_move(instr, out),
+        VectorForm::Xor => vec_binop(instr, BinOp::Xor, out),
+        VectorForm::Or => vec_binop(instr, BinOp::Or, out),
+        VectorForm::And => vec_binop(instr, BinOp::And, out),
+        VectorForm::AndNot => vec_andn(instr, out),
+        VectorForm::Sources => vec_intr(instr, &mnemonic_intrinsic(mn), out),
+        VectorForm::Source => vec_intr_unary(instr, &mnemonic_intrinsic(mn), out),
+    }
+    true
 }
 
 /// A fused multiply-add of any of its 48 spellings (`vfmadd132ps`,
@@ -1131,6 +1257,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         return out;
     }
 
+    if lift_vector_form(&instr, &mut out) {
+        return out;
+    }
+
     match mn {
         Mnemonic::Mov => {
             let v = read_operand(&instr, 1);
@@ -1140,40 +1270,6 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             Some(stmts) => out.extend(stmts),
             None => lift_opaque(arch, insn, mn, &mut out),
         },
-        // The same packed data move in its VEX/EVEX spelling, plus the
-        // non-temporal variants — all of them still pure movement, and together
-        // the largest single block of `// asm:` fallout left on an AVX build
-        // (`vmovdqa`/`vmovdqu` alone were 3 687 of 14 268 nodes over 1 460 Qt
-        // methods). A **masked** EVEX form is deliberately excluded below: with
-        // a `{k}` operand the move is conditional per element, and modelling it
-        // as an unconditional one would be a confident lie about which bytes
-        // changed.
-        Mnemonic::Vmovups
-        | Mnemonic::Vmovupd
-        | Mnemonic::Vmovaps
-        | Mnemonic::Vmovapd
-        | Mnemonic::Vmovdqu
-        | Mnemonic::Vmovdqa
-        | Mnemonic::Vmovdqa32
-        | Mnemonic::Vmovdqa64
-        | Mnemonic::Vmovdqu8
-        | Mnemonic::Vmovdqu16
-        | Mnemonic::Vmovdqu32
-        | Mnemonic::Vmovdqu64
-        | Mnemonic::Vmovntdq
-        | Mnemonic::Vmovntdqa
-        | Mnemonic::Vmovntps
-        | Mnemonic::Vmovntpd
-        | Mnemonic::Movntdq
-        | Mnemonic::Movntdqa
-        | Mnemonic::Movntps
-            if instr.op_mask() == Register::None =>
-        {
-            lift_vector_move(&instr, &mut out);
-        }
-        Mnemonic::Movups | Mnemonic::Movupd | Mnemonic::Movaps | Mnemonic::Movapd | Mnemonic::Movdqu | Mnemonic::Movdqa => {
-            lift_vector_move(&instr, &mut out);
-        }
         Mnemonic::Movzx => {
             // The zero-extension is the *source* operand's width, which the
             // read now carries. Casting to the destination width instead —
@@ -1515,89 +1611,47 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let src = smart_read(&instr, 0);
             smart_write(&instr, 0, MicroExpr::intrinsic("__bswap", vec![src]), &mut out);
         }
-        _ if is_vector_reg(instr.op0_register()) && whatever_it_held(&instr).is_some() => {
-            let value = whatever_it_held(&instr).unwrap_or_default();
-            smart_write(&instr, 0, MicroExpr::constant(value, op_bits(&instr, 0)), &mut out);
-        }
-        // Vector *bitwise* ops are exact bit-operations (no intrinsic), in both
-        // the legacy and the VEX/EVEX spelling. A **masked** EVEX form is
-        // excluded throughout this group: with a `{k}` operand the operation is
-        // conditional per element, and an unconditional lift would state which
-        // lanes changed when the mask decides that at run time.
-        Mnemonic::Pxor
-        | Mnemonic::Xorps
-        | Mnemonic::Xorpd
-        | Mnemonic::Vpxor
-        | Mnemonic::Vpxord
-        | Mnemonic::Vpxorq
-        | Mnemonic::Vxorps
-        | Mnemonic::Vxorpd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_binop(&instr, BinOp::Xor, &mut out)
-        }
-        Mnemonic::Por
-        | Mnemonic::Orps
-        | Mnemonic::Orpd
-        | Mnemonic::Vpor
-        | Mnemonic::Vpord
-        | Mnemonic::Vporq
-        | Mnemonic::Vorps
-        | Mnemonic::Vorpd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_binop(&instr, BinOp::Or, &mut out)
-        }
-        Mnemonic::Pand
-        | Mnemonic::Andps
-        | Mnemonic::Andpd
-        | Mnemonic::Vpand
-        | Mnemonic::Vpandd
-        | Mnemonic::Vpandq
-        | Mnemonic::Vandps
-        | Mnemonic::Vandpd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_binop(&instr, BinOp::And, &mut out)
-        }
-        // `pandn dst, src` = (~dst) & src (same for the float-typed forms —
-        // bitwise is bitwise regardless of the lane type).
-        Mnemonic::Pandn
-        | Mnemonic::Andnps
-        | Mnemonic::Andnpd
-        | Mnemonic::Vpandn
-        | Mnemonic::Vpandnd
-        | Mnemonic::Vpandnq
-        | Mnemonic::Vandnps
-        | Mnemonic::Vandnpd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_andn(&instr, &mut out)
-        }
-        // Packed compare (produces a mask) and the mask extracts — the core of
-        // the SSE2/AVX2 string-scan idioms — as named intrinsics.
-        Mnemonic::Pmovmskb => intr_unary(&instr, "__pmovmskb", &mut out),
-        Mnemonic::Vpmovmskb | Mnemonic::Vmovmskps | Mnemonic::Vmovmskpd | Mnemonic::Movmskps | Mnemonic::Movmskpd => {
-            vec_intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
-        Mnemonic::Pcmpeqb
-        | Mnemonic::Pcmpgtb
-        | Mnemonic::Pcmpeqw
-        | Mnemonic::Pcmpgtw
-        | Mnemonic::Pcmpeqd
-        | Mnemonic::Pcmpgtd
-        | Mnemonic::Vpcmpeqb
-        | Mnemonic::Vpcmpgtb
-        | Mnemonic::Vpcmpeqw
-        | Mnemonic::Vpcmpgtw
-        | Mnemonic::Vpcmpeqd
-        | Mnemonic::Vpcmpgtd
-        | Mnemonic::Vpcmpeqq
-        | Mnemonic::Vpcmpgtq
+        // What only VEX and EVEX have: permutes, inserts and extracts of half a
+        // register, blends of 32-bit lanes.
+        Mnemonic::Vperm2i128
+        | Mnemonic::Vperm2f128
+        | Mnemonic::Vpermq
+        | Mnemonic::Vpermd
+        | Mnemonic::Vpermpd
+        | Mnemonic::Vpermps
+        | Mnemonic::Vextracti128
+        | Mnemonic::Vextractf128
+        | Mnemonic::Vinserti128
+        | Mnemonic::Vinsertf128
+        | Mnemonic::Vpblendd
+        | Mnemonic::Vpermilpd
+        | Mnemonic::Vpermilps
+        // To half precision, by the rounding mode its immediate names.
+        | Mnemonic::Vcvtps2ph
             if instr.op_mask() == Register::None =>
         {
             vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out)
         }
+        Mnemonic::Vpbroadcastb
+        | Mnemonic::Vpbroadcastw
+        | Mnemonic::Vpbroadcastd
+        | Mnemonic::Vpbroadcastq
+        | Mnemonic::Vbroadcastss
+        | Mnemonic::Vbroadcastsd
+        | Mnemonic::Vcvtph2ps
+        | Mnemonic::Vpabsq
+            if instr.op_mask() == Register::None =>
+        {
+            vec_intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out)
+        }
+        // A blend by the sign of each lane of a mask. The legacy spelling takes the mask
+        // from `xmm0` and names no such operand.
+        Mnemonic::Blendvps | Mnemonic::Blendvpd | Mnemonic::Pblendvb => {
+            let mut args = vec_sources(&instr);
+            args.push(MicroExpr::var(vector_reg_name(Register::XMM0)));
+            smart_write(&instr, 0, MicroExpr::intrinsic(mnemonic_intrinsic(mn), args), &mut out);
+        }
+        Mnemonic::Vblendvps | Mnemonic::Vblendvpd | Mnemonic::Vpblendvb => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),
         // Scalar FP compares write only flags, and the relation itself is a
         // float comparison this integer IR cannot state — so the flags value
         // stays an opaque intrinsic rather than a `Compare` anything downstream
@@ -1621,264 +1675,6 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
                 value: MicroExpr::intrinsic(mnemonic_intrinsic(mn), args),
             });
         }
-        // Scalar/packed FP arithmetic — the IR has no float type, so these read
-        // as named intrinsics over their operands (`__addsd(x, y)`), which is
-        // honest and keeps the dataflow intact.
-        Mnemonic::Addsd
-        | Mnemonic::Subsd
-        | Mnemonic::Mulsd
-        | Mnemonic::Divsd
-        | Mnemonic::Minsd
-        | Mnemonic::Maxsd
-        | Mnemonic::Addss
-        | Mnemonic::Subss
-        | Mnemonic::Mulss
-        | Mnemonic::Divss
-        | Mnemonic::Minss
-        | Mnemonic::Maxss
-        // packed forms — same shape, one intrinsic per instruction.
-        | Mnemonic::Addpd
-        | Mnemonic::Subpd
-        | Mnemonic::Mulpd
-        | Mnemonic::Divpd
-        | Mnemonic::Minpd
-        | Mnemonic::Maxpd
-        | Mnemonic::Addps
-        | Mnemonic::Subps
-        | Mnemonic::Mulps
-        | Mnemonic::Divps
-        | Mnemonic::Minps
-        | Mnemonic::Maxps
-        // pack/unpack/shuffle permutes — a value out of the two register
-        // operands; the shuffle-control immediate (when present) is a permute
-        // detail the dataflow doesn't need.
-        | Mnemonic::Punpcklqdq
-        | Mnemonic::Punpckhqdq
-        | Mnemonic::Punpckldq
-        | Mnemonic::Punpckhdq
-        | Mnemonic::Punpcklbw
-        | Mnemonic::Punpcklwd
-        | Mnemonic::Unpcklpd
-        | Mnemonic::Unpckhpd
-        | Mnemonic::Unpcklps
-        | Mnemonic::Unpckhps
-        | Mnemonic::Shufps
-        | Mnemonic::Shufpd => intr_binary(&instr, &mnemonic_intrinsic(mn), &mut out),
-        // The same arithmetic, shuffles, packed integer adds and lane
-        // insert/extract in the VEX/EVEX spelling — three-operand and
-        // non-destructive, which `vec_sources` is what accounts for.
-        Mnemonic::Vaddsd
-        | Mnemonic::Vsubsd
-        | Mnemonic::Vmulsd
-        | Mnemonic::Vdivsd
-        | Mnemonic::Vminsd
-        | Mnemonic::Vmaxsd
-        | Mnemonic::Vaddss
-        | Mnemonic::Vsubss
-        | Mnemonic::Vmulss
-        | Mnemonic::Vdivss
-        | Mnemonic::Vminss
-        | Mnemonic::Vmaxss
-        | Mnemonic::Vaddpd
-        | Mnemonic::Vsubpd
-        | Mnemonic::Vmulpd
-        | Mnemonic::Vdivpd
-        | Mnemonic::Vminpd
-        | Mnemonic::Vmaxpd
-        | Mnemonic::Vaddps
-        | Mnemonic::Vsubps
-        | Mnemonic::Vmulps
-        | Mnemonic::Vdivps
-        | Mnemonic::Vminps
-        | Mnemonic::Vmaxps
-        | Mnemonic::Paddb
-        | Mnemonic::Paddw
-        | Mnemonic::Paddd
-        | Mnemonic::Paddq
-        | Mnemonic::Psubb
-        | Mnemonic::Psubw
-        | Mnemonic::Psubd
-        | Mnemonic::Psubq
-        | Mnemonic::Vpaddb
-        | Mnemonic::Vpaddw
-        | Mnemonic::Vpaddd
-        | Mnemonic::Vpaddq
-        | Mnemonic::Vpsubb
-        | Mnemonic::Vpsubw
-        | Mnemonic::Vpsubd
-        | Mnemonic::Vpsubq
-        | Mnemonic::Vpunpcklqdq
-        | Mnemonic::Vpunpckhqdq
-        | Mnemonic::Vpunpckldq
-        | Mnemonic::Vpunpckhdq
-        | Mnemonic::Vpunpcklbw
-        | Mnemonic::Vpunpcklwd
-        | Mnemonic::Vunpcklpd
-        | Mnemonic::Vunpckhpd
-        | Mnemonic::Vunpcklps
-        | Mnemonic::Vunpckhps
-        | Mnemonic::Vshufps
-        | Mnemonic::Vshufpd
-        | Mnemonic::Vpshufd
-        | Mnemonic::Vpshufb
-        | Mnemonic::Pshufd
-        | Mnemonic::Pshufb
-        | Mnemonic::Vpextrb
-        | Mnemonic::Vpextrw
-        | Mnemonic::Vpextrd
-        | Mnemonic::Vpextrq
-        | Mnemonic::Vpinsrb
-        | Mnemonic::Vpinsrw
-        | Mnemonic::Vpinsrd
-        | Mnemonic::Vpinsrq
-        | Mnemonic::Pextrb
-        | Mnemonic::Pextrw
-        | Mnemonic::Pextrd
-        | Mnemonic::Pextrq
-        // Lane insert/partial move. These write only *part* of the destination,
-        // so the destination is genuinely one of the inputs and the intrinsic
-        // keeps every source it reads — which is what `vec_intr` does in either
-        // encoding.
-        | Mnemonic::Insertps
-        | Mnemonic::Vinsertps
-        | Mnemonic::Movlps
-        | Mnemonic::Movhps
-        | Mnemonic::Movlpd
-        | Mnemonic::Movhpd
-        | Mnemonic::Vmovlps
-        | Mnemonic::Vmovhps
-        | Mnemonic::Vmovlpd
-        | Mnemonic::Vmovhpd
-        | Mnemonic::Movlhps
-        | Mnemonic::Movhlps
-        | Mnemonic::Vmovlhps
-        | Mnemonic::Vmovhlps
-            if instr.op_mask() == Register::None =>
-        {
-            vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
-        // Permutes, blends, packs, shifts and lane-widening — everything whose
-        // result is a rearrangement of its sources rather than a value this IR
-        // can state. One intrinsic per instruction keeps the dataflow exact
-        // while claiming nothing about the lane arithmetic.
-        Mnemonic::Vperm2i128
-        | Mnemonic::Vperm2f128
-        | Mnemonic::Vpermq
-        | Mnemonic::Vpermd
-        | Mnemonic::Vpermpd
-        | Mnemonic::Vpermps
-        | Mnemonic::Vextracti128
-        | Mnemonic::Vextractf128
-        | Mnemonic::Vinserti128
-        | Mnemonic::Vinsertf128
-        | Mnemonic::Vpblendw
-        | Mnemonic::Vpblendd
-        | Mnemonic::Vpermilpd
-        | Mnemonic::Vpermilps
-        | Mnemonic::Vpsubusb
-        | Mnemonic::Vpsubusw
-        | Mnemonic::Vpaddusb
-        | Mnemonic::Vpaddusw
-        | Mnemonic::Vpsubsb
-        | Mnemonic::Vpsubsw
-        | Mnemonic::Vpaddsb
-        | Mnemonic::Vpaddsw
-        | Mnemonic::Vpmuldq
-        | Mnemonic::Vpmuludq
-        | Mnemonic::Vpmulhw
-        | Mnemonic::Vpmulhuw
-        | Mnemonic::Vpavgb
-        | Mnemonic::Vpavgw
-        | Mnemonic::Vblendvps
-        | Mnemonic::Vblendvpd
-        | Mnemonic::Vpblendvb
-        | Mnemonic::Blendvps
-        | Mnemonic::Blendvpd
-        | Mnemonic::Pblendvb
-        | Mnemonic::Vroundsd
-        | Mnemonic::Vroundss
-        | Mnemonic::Vroundpd
-        | Mnemonic::Vroundps
-        | Mnemonic::Roundsd
-        | Mnemonic::Roundss
-        | Mnemonic::Roundpd
-        | Mnemonic::Roundps
-        | Mnemonic::Vblendps
-        | Mnemonic::Vblendpd
-        | Mnemonic::Vpblendvb
-        | Mnemonic::Vpalignr
-        | Mnemonic::Vpackuswb
-        | Mnemonic::Vpackusdw
-        | Mnemonic::Vpacksswb
-        | Mnemonic::Vpackssdw
-        | Mnemonic::Vpshufhw
-        | Mnemonic::Vpshuflw
-        | Mnemonic::Vpsrld
-        | Mnemonic::Vpsrlq
-        | Mnemonic::Vpsrlw
-        | Mnemonic::Vpslld
-        | Mnemonic::Vpsllq
-        | Mnemonic::Vpsllw
-        | Mnemonic::Vpsrad
-        | Mnemonic::Vpsraw
-        | Mnemonic::Vpsrldq
-        | Mnemonic::Vpslldq
-        | Mnemonic::Psrld
-        | Mnemonic::Psrlq
-        | Mnemonic::Psrlw
-        | Mnemonic::Pslld
-        | Mnemonic::Psllq
-        | Mnemonic::Psllw
-        | Mnemonic::Psrad
-        | Mnemonic::Psraw
-        | Mnemonic::Psrldq
-        | Mnemonic::Pslldq
-        | Mnemonic::Vpmulld
-        | Mnemonic::Vpmullw
-        | Mnemonic::Vpmuludq
-        | Mnemonic::Vpmaddwd
-        | Mnemonic::Vpavgb
-        | Mnemonic::Vpavgw
-        | Mnemonic::Vpsadbw
-        | Mnemonic::Vpminub
-        | Mnemonic::Vpmaxub
-        | Mnemonic::Vpminsb
-        | Mnemonic::Vpmaxsb
-        | Mnemonic::Vpminuw
-        | Mnemonic::Vpmaxuw
-        | Mnemonic::Vpminsw
-        | Mnemonic::Vpmaxsw
-        | Mnemonic::Vpminud
-        | Mnemonic::Vpmaxud
-        | Mnemonic::Vpminsd
-        | Mnemonic::Vpmaxsd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
-        // Lane-widening and duplicating reads: one source.
-        Mnemonic::Vpmovzxbw
-        | Mnemonic::Vpmovzxwd
-        | Mnemonic::Vpmovzxdq
-        | Mnemonic::Vpmovzxbd
-        | Mnemonic::Vpmovsxbw
-        | Mnemonic::Vpmovsxwd
-        | Mnemonic::Vpmovsxdq
-        | Mnemonic::Vpmovsxbd
-        | Mnemonic::Vmovddup
-        | Mnemonic::Vmovshdup
-        | Mnemonic::Vmovsldup
-        | Mnemonic::Pmovzxbw
-        | Mnemonic::Pmovzxwd
-        | Mnemonic::Pmovzxdq
-        | Mnemonic::Pmovsxbw
-        | Mnemonic::Pmovsxwd
-        | Mnemonic::Pmovsxdq
-        | Mnemonic::Movddup
-            if instr.op_mask() == Register::None =>
-        {
-            vec_intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
         // `ptest`/`vptest` write only flags.
         Mnemonic::Ptest | Mnemonic::Vptest => out.push(opaque_flags(mn)),
         // `leave` = `mov rsp, rbp; pop rbp` — exact, not an intrinsic. The order
@@ -1893,22 +1689,6 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
                 value: MicroExpr::binary(BinOp::Add, MicroExpr::var("rsp"), MicroExpr::constant(8, 64)),
             });
         }
-        // A broadcast and a square root read one source and splat/compute it.
-        Mnemonic::Vpbroadcastb
-        | Mnemonic::Vpbroadcastw
-        | Mnemonic::Vpbroadcastd
-        | Mnemonic::Vpbroadcastq
-        | Mnemonic::Vbroadcastss
-        | Mnemonic::Vbroadcastsd
-        | Mnemonic::Vsqrtsd
-        | Mnemonic::Vsqrtss
-        | Mnemonic::Vsqrtpd
-        | Mnemonic::Vsqrtps
-            if instr.op_mask() == Register::None =>
-        {
-            vec_intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
-        Mnemonic::Sqrtsd | Mnemonic::Sqrtss => intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out),
         // Int↔FP conversions (scalar and packed): `dst = __cvt*(src)`.
         // The integer source of `cvtsi2*` is signed; everything else in this
         // family converts between forms that carry their own sign.
@@ -1935,47 +1715,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let name = if op_bits(&instr, 0) == 32 { format!("{name}32") } else { name };
             intr_unary(&instr, &name, &mut out)
         }
-        Mnemonic::Cvtsd2ss
-        | Mnemonic::Cvtss2sd
-        | Mnemonic::Cvtps2pd
-        | Mnemonic::Cvtpd2ps
-        | Mnemonic::Cvtdq2ps
-        | Mnemonic::Cvtps2dq
-        | Mnemonic::Cvttps2dq
-        | Mnemonic::Cvtdq2pd
-        | Mnemonic::Cvtpd2dq
-        | Mnemonic::Cvttpd2dq
-        | Mnemonic::Pabsb
-        | Mnemonic::Pabsw
-        | Mnemonic::Pabsd => intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out),
         // …and their VEX/EVEX spellings, where the extra operand is only the
         // merge source for the lanes the conversion does not write.
         Mnemonic::Vcvtsi2sd | Mnemonic::Vcvtsi2ss => {
             vec_intr_unary_signed(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
-        Mnemonic::Vcvtsd2ss
-        | Mnemonic::Vcvtss2sd
-        | Mnemonic::Vcvtdq2ps
-        | Mnemonic::Vcvtps2dq
-        | Mnemonic::Vcvttps2dq
-        | Mnemonic::Vcvtdq2pd
-        | Mnemonic::Vcvtpd2dq
-        | Mnemonic::Vcvttpd2dq
-        // Half-precision conversions. `vcvtps2ph` also takes a rounding-control
-        // immediate, which `vec_intr_unary` drops on purpose — the *value* is
-        // the vector, and the rounding mode is not modelled anywhere in this IR.
-        | Mnemonic::Vcvtph2ps
-        | Mnemonic::Vcvtps2ph
-        // Packed absolute value, both encodings' VEX spelling.
-        | Mnemonic::Vpabsb
-        | Mnemonic::Vpabsw
-        | Mnemonic::Vpabsd
-        | Mnemonic::Vpabsq
-        | Mnemonic::Vcvtpd2ps
-        | Mnemonic::Vcvtps2pd
-            if instr.op_mask() == Register::None =>
-        {
-            vec_intr_unary(&instr, &mnemonic_intrinsic(mn), &mut out)
         }
         // Scalar / cross-domain moves (`movss`/`movsd`/`movd`/`movq`). Only lift
         // when a vector register is actually involved — that disambiguates the
@@ -2435,6 +2178,71 @@ mod tests {
     use crate::flags::branch_condition;
     use crate::{Arch, X64};
     use n0xis_contracts::Va;
+
+    /// Every legacy and VEX encoding of the three opcode maps that names a vector
+    /// register: each prefix, REX.W, opcode and `/n`, between registers and from memory,
+    /// with an immediate where the form takes one. What the encoding space holds, and not
+    /// what this file thought to name.
+    fn every_encoding() -> Vec<Vec<u8>> {
+        let mut starts: Vec<Vec<u8>> = Vec::new();
+        for prefix in [&[][..], &[0x66], &[0xf2], &[0xf3]] {
+            for wide in [&[][..], &[0x48]] {
+                for map in [&[0x0f][..], &[0x0f, 0x38], &[0x0f, 0x3a]] {
+                    starts.push([prefix, wide, map].concat());
+                }
+            }
+        }
+        for map in 1..=3u8 {
+            for last in 0..16u8 {
+                // W, the second source `xmm0`, L and the prefix the encoding stands for.
+                starts.push(vec![0xc4, 0xe0 | map, (last & 8) << 4 | 0x78 | last & 7]);
+            }
+        }
+        let mut found = Vec::new();
+        for start in starts {
+            for opcode in 0..=0xffu8 {
+                for modrm in (0..8u8).flat_map(|n| [0xc1 | n << 3, 0x06 | n << 3]) {
+                    let mut code = start.clone();
+                    code.extend([opcode, modrm, 0x01, 0, 0, 0, 0]);
+                    let instr = decode_at(&code);
+                    if !instr.is_invalid() && (0..instr.op_count()).any(|i| instr.op_kind(i) == OpKind::Register && is_vector_reg(instr.op_register(i))) {
+                        code.truncate(instr.len());
+                        found.push(code);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn decode_at(code: &[u8]) -> Instruction {
+        Decoder::with_ip(64, code, 0x1000, DecoderOptions::NONE).decode()
+    }
+
+    /// What is lifted in one spelling is lifted in the other, over every encoding there
+    /// is and not over the table: `pmuludq` was left as text for a year beside a lifted
+    /// `vpmuludq`, and a list compared with itself would not have said so.
+    #[test]
+    fn a_vector_instruction_is_lifted_in_both_spellings_or_in_neither() {
+        // Every mnemonic met, with an encoding that is lifted and one that is not.
+        let mut met: std::collections::BTreeMap<String, [Option<Vec<u8>>; 2]> = Default::default();
+        for code in every_encoding() {
+            let unlifted = lift_one(&code).iter().any(|s| matches!(s, MicroStmt::Unlifted { .. }));
+            let name = format!("{:?}", decode_at(&code).mnemonic()).to_lowercase();
+            met.entry(name).or_default()[usize::from(unlifted)].get_or_insert(code);
+        }
+        let mut pairs = 0;
+        let mut apart = Vec::new();
+        for (name, [lifted, unlifted]) in &met {
+            let Some([vex_lifted, vex_unlifted]) = met.get(&format!("v{name}")) else { continue };
+            pairs += 1;
+            if (lifted.is_some() || vex_lifted.is_some()) && (unlifted.is_some() || vex_unlifted.is_some()) {
+                apart.push(format!("{name}: left as text {unlifted:02x?}, v{name}: {vex_unlifted:02x?}"));
+            }
+        }
+        assert!(apart.is_empty(), "lifted in part: {apart:#?}");
+        assert!(pairs > 200, "only {pairs} pairs met: the walk reads less than it did");
+    }
 
     fn lift_one(bytes: &[u8]) -> Vec<MicroStmt> {
         let arch = X64::new();
