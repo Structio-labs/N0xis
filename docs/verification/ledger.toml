@@ -339,7 +339,7 @@ says = "Beside a printed `switch` on a table's index the default and the structu
 oracle = "a script that compares the bodies of the build before with the build after line by line: each line that differs is an assignment taken out, with its name nowhere in the text left"
 test = ["a_switch_leaves_no_word_of_the_address_it_replaced", "what_a_case_reads_of_the_dispatch_is_printed", "a_call_under_the_name_of_the_address_jumped_to_is_printed"]
 status = "verified"
-measured = "2026-12-23, against 786b0ad, 48 stripped programs of the public decompiler test set (gcc and clang, -O0, -O2, -O3), 3 101 functions: of 15 bodies with a table's `switch`, 28 lines taken out in the default style and 51 in the structured one, all of them assignments, no name of theirs left in the text; no other line of any body changed, and none in the `goto` style. @PE@"
+measured = "2026-12-23, against 786b0ad, 48 stripped programs of the public decompiler test set (gcc and clang, -O0, -O2, -O3), 3 101 functions: of 15 bodies with a table's `switch`, 28 lines taken out in the default style and 51 in the structured one, all of them assignments, no name of theirs left in the text; no other line of any body changed, and none in the `goto` style. Eight PE an MSVC build made (private), 290 functions with a table's jump, 343 `switch`es: 371 lines in 211 bodies and 791 in 238, assignments alone, and nothing else changed; the name of five of them is in the text for another value, whose reads all come after a write of their own or before the line. In the structured style 17 values no line reads stay beside a `switch` (1 before); the one looked at is carried on by a phi, which that style does not print."
 
 [[claim]]
 id = "decomp.no-phantom-copies"
