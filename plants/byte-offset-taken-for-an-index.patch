@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index e53909e..bd03625 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -848,7 +848,7 @@ impl X64 {
+         const WINDOW: usize = 64;
+         let index_name = dispatch.index_reg.as_deref()?;
+         // A register that holds an offset in bytes: a guard of it counts no entries.
+-        if dispatch.scale != dispatch.kind.entry_size((self.bitness / 8) as u8) {
++        if false && dispatch.scale != dispatch.kind.entry_size((self.bitness / 8) as u8) {
+             return None;
+         }
+         let (jump, before) = insns.split_last()?;

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index e53909e..6a59060 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -910,7 +910,7 @@ impl X64 {
+                         && cmp.op0_kind() == OpKind::Register
+                         && let Some(Some(limit)) = upper_bound_of(&ins, &cmp, taken)
+                     {
+-                        subtracted = Some((i - 1, limit));
++                        subtracted = Some((usize::MAX, limit));
+                     }
+                 }
+                 InsnKind::Jump if taken => {}

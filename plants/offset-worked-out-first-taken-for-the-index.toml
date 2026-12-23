@@ -1,0 +1,6 @@
+why = "gcc at -O0 works out the offset into a jump table before the read, and either register of the read may hold the table: taken as it stands the index was the table's address, no guard was found, and the body switched on the address jumped to"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_table_read_at_an_offset_worked_out_first_is_read_by_its_index"
+message = "x"
+breaks = ["crates/n0xis-arch/src/x64.rs: X64::detect_switch"]

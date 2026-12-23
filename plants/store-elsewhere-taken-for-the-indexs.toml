@@ -1,0 +1,6 @@
+why = "a guard of a register stored in another place of the frame is no guard of the index loaded from this one"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_guard_that_subtracts_is_of_the_index_kept_in_the_frame"
+message = "stored elsewhere"
+breaks = ["crates/n0xis-arch/src/x64.rs: X64::guard_of_index"]

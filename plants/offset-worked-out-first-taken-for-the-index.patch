@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index e53909e..253282f 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -1659,6 +1659,7 @@ impl Arch for X64 {
+             // was found, and the body switched on the address the jump goes to.
+             let mut scaled_at = None;
+             if let (1, Some(at), Some(one), Some(two)) = (scale, table, &index_reg, &base_reg)
++                && false
+                 && let Some((offset, by)) = self.offset_before(&block[..read_at], at, one, two)
+             {
+                 (index_reg, scale, scaled_at) = (Some(offset), SwitchKind::RegRel32.entry_size(8), Some(by));

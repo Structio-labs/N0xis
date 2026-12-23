@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 536f202..29e4052 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -421,7 +421,7 @@ impl Pass for DecompPass {
+                 // edge copies (Rung 3d) so no phi destination renders undefined.
+                 // Both run against the exact blocks this style renders — the
+                 // raw/structured styles show the un-coalesced SSA on purpose.
+-                let var_names = crate::coalesce::coalesce_vars(&crate::structure::with_switches_read(&cfg, &opt.blocks), &types.signature);
++                let var_names = crate::coalesce::coalesce_vars(&opt.blocks, &types.signature);
+                 let (float_ret, float_ret_second) = crate::ir::float_return_registers(ctx);
+                 let results_in: Vec<&str> = float_ret.into_iter().chain(float_ret_second).collect();
+                 let arrivals = crate::coalesce::Arrivals { unlisted_entry: &|v| unlisted_entry(v, &names, &could_be_param), results_in: &results_in };

@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index e53909e..33b5e1c 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -968,7 +968,6 @@ impl X64 {
+                             if ins.mnemonic() == Mnemonic::Mov
+                                 && ins.op0_kind() == OpKind::Memory
+                                 && ins.op1_kind() == OpKind::Register
+-                                && same_memory(&ins, &load)
+                             {
+                                 let earlier = HeldIndex::Register(ins.op1_register().full_register());
+                                 if let Some((_, limit)) = pending.iter().find(|(cmp, _)| earlier.is_compared_by(cmp)) {
