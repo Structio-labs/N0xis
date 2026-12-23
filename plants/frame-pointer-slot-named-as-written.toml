@@ -1,0 +1,6 @@
+why = "A slot addressed from the frame pointer is named by the offset its instruction writes, whatever the other slots of the function are counted from, so one name is two slots."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::an_aligned_frames_slots_are_named_from_where_it_is"
+message = "are not as far apart as their names say"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::offset"]

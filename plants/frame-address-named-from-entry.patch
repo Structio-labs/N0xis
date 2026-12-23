@@ -1,0 +1,11 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -598,6 +598,7 @@
+     pub(crate) fn offset(&self, base: &str, off: i64) -> Option<i64> {
+         let Some((part, origin)) = &self.origin else { return Some(off) };
+         let (_, place) = self.places.of_name(base).filter(|(base, _)| base == part)?;
++        let origin = if off == 0 { &0 } else { origin };
+         i64::try_from(self.places.entry.wrap(place + i128::from(off) - origin)).ok()
+     }
+ 

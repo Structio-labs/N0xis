@@ -1,0 +1,6 @@
+why = "The address the stack pointer itself has is named by its distance from entry and the slots beside it by the offset the instruction writes: `lea rdx,[rsp+4]; mov rcx,rsp` are `&local_4` and `&local_neg_8`, twelve apart where the program has four."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::two_slots_are_as_far_apart_as_their_names"
+message = "two names tell another distance than their slots have"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::offset"]

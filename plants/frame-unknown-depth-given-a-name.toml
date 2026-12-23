@@ -1,0 +1,6 @@
+why = "A stack pointer two depths meet in, as in the loop that probes a variable-length array page by page, is printed as the slot at the offset written beside it: the loop compares one address for ever, and the write is to a slot the function does not have."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_stack_pointer_of_no_known_depth_leads_to_no_slot"
+message = "the stack pointer is not a variable given on both ways in"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::offset"]
