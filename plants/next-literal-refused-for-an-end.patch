@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index a68853b..04a27e9 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1099,7 +1099,7 @@ impl LiteralReader<'_> {
+         let walked = |refs: &crate::LiteralRefs| refs.starts_ending_at(va).any(|start| addresses.found.contains(&start));
+         // rustc passes a fixed formatting message of n characters as 2n+1.
+         let length = found.text.len() as u64;
+-        let measured = || addresses.numbers.contains(&length) || addresses.numbers.contains(&(2 * length + 1));
++        let measured = || length == 0;
+         if self.ctx.string_ends.lengths().is_some_and(walked) && !measured() {
+             return None;
+         }

@@ -1,0 +1,6 @@
+why = "Two printable bytes and a zero are as often a number as a text, and only taking the address tells them apart."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_short_literal_prints_where_its_address_is_taken_in_constant_bytes"
+message = "a number read where it lies"
+breaks = ["crates/n0xis-core/src/decomp.rs: LiteralReader<'_>::read"]

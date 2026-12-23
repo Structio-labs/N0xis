@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index a68853b..cc40af3 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -370,7 +370,7 @@ impl Pass for DecompPass {
+         // bytes and validated to be a real string before it is trusted — sound
+         // over pretty, the same rule the vtable naming follows. Scans both the raw
+         // and optimized IR so a string used only in dead code still resolves.
+-        let numbers_are_numbers = ctx.image.is_some_and(|i| !i.runs_where_stated());
++        let numbers_are_numbers = false;
+         names = names.with_addresses_only_where_formed(numbers_are_numbers);
+         let addresses = code_addresses(&[&ssa.blocks, &opt.blocks], !numbers_are_numbers);
+         let mut strings = recover_strings(&addresses, &LiteralReader { ctx });

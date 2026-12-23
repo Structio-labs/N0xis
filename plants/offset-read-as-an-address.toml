@@ -1,0 +1,6 @@
+why = "An image that loads anywhere is based at 0, so the offset of a field is the address of something in it, and the body prints that thing's text for the offset."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::an_offset_is_no_address_in_an_image_that_loads_anywhere"
+message = "a displacement printed as text"
+breaks = ["crates/n0xis-core/src/decomp.rs: DecompPass::run"]

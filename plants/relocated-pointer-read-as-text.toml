@@ -1,0 +1,6 @@
+why = "The file's bytes of a word the loader fills are no text whatever they read as; printed as text, a table of pointers is a string."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_word_the_loader_writes_is_no_text"
+message = "a pointer printed as text"
+breaks = ["crates/n0xis-core/src/decomp.rs: LiteralReader<'_>::read"]

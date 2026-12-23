@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index a68853b..c4b6d59 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1091,7 +1091,7 @@ impl LiteralReader<'_> {
+     /// The literal at `va`, one of the `addresses` the body takes.
+     fn read(&self, va: u64, addresses: &AddressesOf) -> Option<String> {
+         let Some(found) = literal_at(self.ctx.source, va, self.ctx.string_ends) else {
+-            return if addresses.taken.contains(&va) { self.short_literal(va) } else { None };
++            return if addresses.found.contains(&va) { self.short_literal(va) } else { None };
+         };
+         if self.ctx.image.is_some_and(|i| i.loader_writes(Va(va), found.size as u64) == Some(true)) {
+             return None;

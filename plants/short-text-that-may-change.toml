@@ -1,0 +1,6 @@
+why = "A buffer that starts with two printable bytes in the file holds another text when the code runs."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_short_literal_prints_where_its_address_is_taken_in_constant_bytes"
+message = "bytes the program may write"
+breaks = ["crates/n0xis-core/src/decomp.rs: LiteralReader<'_>::short_literal"]

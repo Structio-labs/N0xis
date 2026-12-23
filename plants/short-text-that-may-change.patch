@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index a68853b..eaa5a60 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1121,7 +1121,7 @@ impl LiteralReader<'_> {
+         }
+         let image = self.ctx.image?;
+         (SHORTEST..MIN_STRING_LEN).find_map(|len| {
+-            let bytes = image.constant_bytes(Va(va), len + 1)?;
++            let bytes = image.constant_bytes(Va(va), len + 1).or_else(|| self.ctx.source.read(Va(va), len + 1).ok())?;
+             let (&0, text) = bytes.split_last()? else { return None };
+             printable(text.iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
+         })

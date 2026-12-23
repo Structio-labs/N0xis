@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index a68853b..ccd6c22 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1093,7 +1093,7 @@ impl LiteralReader<'_> {
+         let Some(found) = literal_at(self.ctx.source, va, self.ctx.string_ends) else {
+             return if addresses.taken.contains(&va) { self.short_literal(va) } else { None };
+         };
+-        if self.ctx.image.is_some_and(|i| i.loader_writes(Va(va), found.size as u64) == Some(true)) {
++        if self.ctx.image.is_some_and(|i| i.loader_writes(Va(va), found.size as u64).is_none()) {
+             return None;
+         }
+         let walked = |refs: &crate::LiteralRefs| refs.starts_ending_at(va).any(|start| addresses.found.contains(&start));
