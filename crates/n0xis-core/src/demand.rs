@@ -174,8 +174,28 @@ fn without_unseen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
             let dx = if *op == UnOp::Not { d } else { up_to_highest(d) };
             without_unseen(x, dx).map(|x| MicroExpr::Unary(*op, Box::new(x)))
         }
+        // `p == q ? a : b`, where `a` is `p` and `b` is `q` in every bit looked at: the
+        // two are one value where `a` is taken, so it is `b` either way. A 32-bit
+        // `cmpxchg` leaves `rax` alone where it finds what it expected, and says so for
+        // the upper half, which its reader never takes.
+        MicroExpr::Select { cond, a, b } => match cond.as_ref() {
+            MicroExpr::Binary(BinOp::Eq, p, q) if same_in(p, a, d) && same_in(q, b, d) => Some(b.as_ref().clone()),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Whether `x` and `y` are one expression in the bits `d`: the same one, or either a
+/// narrowing of the other that keeps them. No call in it, which could answer twice.
+fn same_in(x: &MicroExpr, y: &MicroExpr, d: Bitset) -> bool {
+    fn seen(e: &MicroExpr, d: Bitset) -> &MicroExpr {
+        match e {
+            MicroExpr::Cast { bits, expr, .. } if d & !low(*bits) == 0 => seen(expr, d),
+            _ => e,
+        }
+    }
+    !holds_a_call(x) && seen(x, d) == seen(y, d)
 }
 
 fn rebuilt(

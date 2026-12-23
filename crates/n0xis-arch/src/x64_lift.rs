@@ -575,6 +575,10 @@ const DIV_TEMP: &str = "divt";
 /// source, and the source is often `rdx`.
 const MUL_TEMP: &str = "__mul_hi";
 
+/// The same, for an `xadd` between registers: the sum, while the source register takes
+/// what the destination held.
+const SUM_TEMP: &str = "__xadd_sum";
+
 /// Where a one-operand `mul`/`imul`/`div`/`idiv` of `width` bits keeps its two
 /// halves, `(low, high)`: the product's halves, or the quotient and the
 /// remainder. One table for the four instructions, from the manual; `None` for a
@@ -680,6 +684,92 @@ fn memory_read_modify_write(instr: &Instruction, kind: MemoryFlags, written: &dy
     };
     out.push(flags_value);
     write_operand(instr, 0, written(old(), operand), out);
+}
+
+/// Whether the instruction runs as one step to every other processor: under a `lock`
+/// prefix, and `xchg` with memory whatever its prefix.
+fn is_atomic(instr: &Instruction) -> bool {
+    instr.has_lock_prefix() || (instr.mnemonic() == Mnemonic::Xchg && instr.op0_kind() == OpKind::Memory)
+}
+
+/// `xadd`, `xchg` or `cmpxchg`: what the destination held goes into a register, and
+/// what it holds next is worked out from that. `None` for a form left as text.
+///
+/// What it held is read once, under [`OLD_MEMORY_VAR`], and everything after reads the
+/// name. An atomic one writes through `__atomic_<mnemonic>` of the value held and of
+/// what the instruction brings, `xchg` too, which does not use the first: the one shape
+/// every atomic write prints in, and none of them a plain store. The others say the
+/// value itself.
+fn lift_exchange(instr: &Instruction) -> Option<Vec<MicroStmt>> {
+    let mut out = Vec::new();
+    let bits = op_bits(instr, 0);
+    let in_memory = instr.op0_kind() == OpKind::Memory;
+    let at_width = |var: &str| {
+        let var = MicroExpr::var(var);
+        if bits < WORD_BITS { MicroExpr::Cast { signed: false, bits, expr: Box::new(var) } } else { var }
+    };
+    let old = || at_width(OLD_MEMORY_VAR);
+    let brought = read_operand(instr, 1);
+    let written = |brings: Vec<MicroExpr>, plain: MicroExpr| {
+        if !is_atomic(instr) {
+            return plain;
+        }
+        let name = mnemonic_intrinsic(instr.mnemonic()).replacen("__", "__atomic_", 1);
+        MicroExpr::intrinsic(name, std::iter::once(old()).chain(brings).collect())
+    };
+    out.push(MicroStmt::Assign { dst: OLD_MEMORY_VAR.to_string(), value: read_operand(instr, 0) });
+    match instr.mnemonic() {
+        // The register takes what was held, then the destination its new value: of
+        // `xadd ecx, ecx` the sum stays. The sum waits under a name of its own, since
+        // between registers the first write can be to what the second one adds.
+        Mnemonic::Xadd => {
+            out.push(operation_flags(flags::ADD_FLAGS, vec![old(), brought.clone()]));
+            let sum = written(vec![brought.clone()], MicroExpr::binary(BinOp::Add, old(), brought));
+            if in_memory {
+                write_operand(instr, 0, sum, &mut out);
+                write_operand(instr, 1, old(), &mut out);
+            } else {
+                out.push(MicroStmt::Assign { dst: SUM_TEMP.into(), value: sum });
+                write_operand(instr, 1, old(), &mut out);
+                write_operand(instr, 0, at_width(SUM_TEMP), &mut out);
+            }
+        }
+        Mnemonic::Xchg => {
+            write_operand(instr, 0, written(vec![brought.clone()], brought), &mut out);
+            write_operand(instr, 1, old(), &mut out);
+        }
+        Mnemonic::Cmpxchg => {
+            let accumulator = accumulator_halves(bits)?.0;
+            // Compared with itself, and `ah` with `al`: one container, two writes.
+            if !in_memory && instr.op0_register().full_register() == Register::RAX {
+                return None;
+            }
+            let expected = reg_read(instr, accumulator);
+            let same = || MicroExpr::binary(BinOp::Eq, expected.clone(), old());
+            out.push(compare_flags(CmpKind::Cmp, expected.clone(), old()));
+            // Where the two are equal the accumulator is not written, and where they
+            // are not the destination register is not: a 32-bit write clears the upper
+            // half of its register, and the processor leaves the upper half of these.
+            let half = bits == 32 && mode_bits(instr) == 64;
+            let whole = |r: Register| MicroExpr::var(reg_name(r));
+            if in_memory {
+                let plain = MicroExpr::select(same(), brought.clone(), old());
+                write_operand(instr, 0, written(vec![expected.clone(), brought], plain), &mut out);
+            } else if half {
+                let dst = instr.op0_register();
+                out.push(MicroStmt::Assign { dst: reg_name(dst), value: MicroExpr::select(same(), brought, whole(dst)) });
+            } else {
+                write_operand(instr, 0, MicroExpr::select(same(), brought, old()), &mut out);
+            }
+            if half {
+                out.push(MicroStmt::Assign { dst: reg_name(accumulator), value: MicroExpr::select(same(), whole(accumulator), old()) });
+            } else {
+                reg_write(instr, accumulator, old(), &mut out);
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// A read-modify-write binary op: `dst @= src` where `dst` is operand 0
@@ -1046,6 +1136,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let v = read_operand(&instr, 1);
             write_operand(&instr, 0, v, &mut out);
         }
+        Mnemonic::Xadd | Mnemonic::Xchg | Mnemonic::Cmpxchg => match lift_exchange(&instr) {
+            Some(stmts) => out.extend(stmts),
+            None => lift_opaque(arch, insn, mn, &mut out),
+        },
         // The same packed data move in its VEX/EVEX spelling, plus the
         // non-temporal variants — all of them still pure movement, and together
         // the largest single block of `// asm:` fallout left on an AVX build
@@ -2254,9 +2348,9 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
 /// unlocked form's: `lock decq (%rax); jne` is how a reference count is released,
 /// and the branch tests what the count held. Other forms' flags stay opaque.
 ///
-/// `xchg` is the one form that is atomic *without* a prefix and is handled by
-/// its own arm; `cmpxchg` and `xadd` read and write more state than this shape
-/// models, so they take the opaque path where they would otherwise lie.
+/// `xadd`, `xchg` and `cmpxchg` write a register besides and are
+/// [`lift_exchange`]'s; `cmpxchg8b` and `cmpxchg16b` compare a pair of registers
+/// with a value twice as wide, which nothing here states, and stay as text.
 fn lift_locked(arch: &crate::X64, insn: &DecodedInsn, instr: &Instruction, mn: Mnemonic, out: &mut Vec<MicroStmt>) {
     let name = format!("__atomic_{}", format!("{mn:?}").to_lowercase());
     let modelled = matches!(
@@ -2266,7 +2360,10 @@ fn lift_locked(arch: &crate::X64, insn: &DecodedInsn, instr: &Instruction, mn: M
             | Mnemonic::Bts | Mnemonic::Btr | Mnemonic::Btc
     );
     if !modelled || instr.op_count() == 0 {
-        lift_opaque(arch, insn, mn, out);
+        match lift_exchange(instr) {
+            Some(stmts) => out.extend(stmts),
+            None => lift_opaque(arch, insn, mn, out),
+        }
         return;
     }
     let kind = match mn {
@@ -3001,6 +3098,15 @@ mod tests {
             plain.iter().any(|s| matches!(s, MicroStmt::Store { value: MicroExpr::Binary(BinOp::Add, ..), .. })),
             "an unlocked inc is still a plain addition: {plain:?}",
         );
+    }
+
+    /// What `lift_exchange` does not state stays as text, and is not half stated.
+    #[test]
+    fn an_exchange_with_the_accumulator_twice_stays_as_text() {
+        // lock cmpxchg16b (%rdi); lock cmpxchg8b (%rdi); cmpxchg %edx,%eax; cmpxchg %dl,%ah
+        for code in [&[0xf0, 0x48, 0x0f, 0xc7, 0x0f][..], &[0xf0, 0x0f, 0xc7, 0x0f], &[0x0f, 0xb1, 0xd0], &[0x0f, 0xb0, 0xd4]] {
+            assert!(matches!(lift_one(code)[0], MicroStmt::Unlifted { .. }), "{code:02x?}: {:?}", lift_one(code));
+        }
     }
 
     #[test]

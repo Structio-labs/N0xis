@@ -1956,6 +1956,50 @@ mod tests {
         assert!(cond.contains("/*cond(jb)*/"), "{cond}");
     }
 
+    /// An atomic exchange reads memory in the step it writes it, and says so once: what it
+    /// held has a name, and no line reads the address again in its place. The values are
+    /// in `vector_and_exchange_forms_agree_with_the_processor`.
+    #[test]
+    fn an_atomic_exchange_reads_memory_once_and_names_what_it_held() {
+        let text = |code: &[u8]| decomp(code.to_vec(), DecompStyle::Ssa).pseudo.join("\n").replace(".0", "");
+        // `*(uint32_t*)rdi` anywhere but at the left of the write.
+        let reads = |text: &str| text.matches("*(uint32_t*)rdi").count() - text.matches("*(uint32_t*)rdi = ").count();
+        // mov %esi,%eax; lock xadd %eax,(%rdi); ret
+        let xadd = text(&[0x89, 0xf0, 0xf0, 0x0f, 0xc1, 0x07, 0xc3]);
+        assert!(xadd.contains("*(uint32_t*)rdi = __atomic_xadd("), "{xadd}");
+        assert_eq!(reads(&xadd), 1, "{xadd}");
+        // mov %esi,%eax; xchg %eax,(%rdi); ret: atomic with no prefix.
+        let xchg = text(&[0x89, 0xf0, 0x87, 0x07, 0xc3]);
+        assert!(xchg.contains("*(uint32_t*)rdi = __atomic_xchg("), "{xchg}");
+        assert_eq!(reads(&xchg), 1, "{xchg}");
+        // xchg %esi,(%rdi); ret: a store in C, and no plain one in the text.
+        let store = text(&[0x87, 0x37, 0xc3]);
+        assert!(store.contains("*(uint32_t*)rdi = __atomic_xchg("), "{store}");
+        // movl $5,(%rdi); mov $1,%eax; lock xadd %eax,(%rdi); ret: another thread may have
+        // written since the store, so 5 is not what the exchange read.
+        let after_a_store = text(&[0xc7, 0x07, 0x05, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0xf0, 0x0f, 0xc1, 0x07, 0xc3]);
+        assert_eq!(reads(&after_a_store), 1, "the read was replaced by the last store: {after_a_store}");
+        assert!(!after_a_store.contains("return 0x5"), "{after_a_store}");
+    }
+
+    /// The loop every other atomic operation is written as: a value is worked on and
+    /// written where memory still holds what it was worked out from, and the loop goes
+    /// round again with what memory was found to hold where it does not. mov (%rdi),%eax; 1: mov %eax,%edx; imul
+    /// %esi,%edx; lock cmpxchg %edx,(%rdi); jne 1b; mov %eax,%eax; ret
+    #[test]
+    fn a_compare_and_exchange_loop_reads_as_one() {
+        let code = vec![0x8b, 0x07, 0x89, 0xc2, 0x0f, 0xaf, 0xd6, 0xf0, 0x0f, 0xb1, 0x17, 0x75, 0xf5, 0x89, 0xc0, 0xc3];
+        let text = decomp(code, DecompStyle::Ssa).pseudo.join("\n");
+        assert_eq!(text.matches("__atomic_cmpxchg(").count(), 1, "{text}");
+        assert!(text.contains("while (") && text.contains("((uint32_t)rax.2 != (uint32_t)old.2)"), "{text}");
+        assert!(!text.contains("asm:") && !text.contains("/*cond"), "{text}");
+        // Nothing reads the upper half of `rax`, so nothing says which of two it holds.
+        assert!(!text.contains(" ? "), "the choice nobody sees is printed: {text}");
+        // mov %rsi,%rax; lock cmpxchg %edx,(%rdi); ret: here the caller does.
+        let seen = decomp(vec![0x48, 0x89, 0xf0, 0xf0, 0x0f, 0xb1, 0x17, 0xc3], DecompStyle::Ssa).pseudo.join("\n");
+        assert!(seen.contains(" ? "), "{seen}");
+    }
+
     /// `quality` was the share of instructions lifted, and said 1.0 of a body with a
     /// condition left as a comment.
     #[test]

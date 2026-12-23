@@ -1316,6 +1316,15 @@ fn facts_eq(a: &[Avail], b: &[Avail]) -> bool {
         && a.iter().all(|x| b.iter().any(|y| same_slot(y, &x.base, x.off, x.bits) && y.value == x.value))
 }
 
+/// The addresses of the block's atomic instructions, by the write each one ends in. What
+/// such an instruction reads is what memory holds in the one step it writes in, another
+/// thread's value as well as this function's: `*p = 5; old = *p; *p = __atomic_xadd(old, 1)`
+/// is not `return 5`.
+fn atomic_steps(b: &SsaBlock) -> std::collections::HashSet<Va> {
+    let atomic = |e: &MicroExpr| matches!(e, MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } if name.starts_with("__atomic_"));
+    b.stmts.iter().filter(|s| matches!(&s.stmt, MicroStmt::Store { value, .. } if atomic(value))).map(|s| s.va).collect()
+}
+
 /// Forward what the last store left. Where nothing was, the blocks are as they were,
 /// and so is what was found of their addresses: it is given back for the next pass.
 fn mem_forward_round(
@@ -1383,6 +1392,7 @@ fn mem_forward_round(
     let mut avail: Vec<Avail> = Vec::new();
     let mut sp = None;
     for (at, b) in blocks.iter_mut().enumerate() {
+        let atomic = atomic_steps(b);
         // Past a call that may throw, the walk goes on with all it knew.
         if at == 0 || goes_on_from[at] != Some(at - 1) {
             avail.clone_from(&cross_in[at]);
@@ -1400,8 +1410,10 @@ fn mem_forward_round(
             }
             let mut hit: Option<(Base, i128, bool)> = None;
             let read_depth = stmt_read_depth(&s.stmt);
+            let atomic_step = atomic.contains(&s.va);
             let rewritten = map_stmt_exprs(&s.stmt, &mut |e| {
-                if let MicroExpr::Load { addr, bits, .. } = &e
+                if !atomic_step
+                    && let MicroExpr::Load { addr, bits, .. } = &e
                     && let Place::At(base, off) = esc.view.place(addr)
                     && let Some(a) = avail.iter().find(|a| same_slot(a, &base, off, *bits))
                     && read_depth + expr_depth(&a.value) <= MAX_PROPAGATED_DEPTH
