@@ -41,14 +41,18 @@ struct Written {
     values: usize,
     /// How many entries the table holds, fewer where bytes pick them.
     entries: usize,
+    /// What the code took off a register to get the index, where a structured body
+    /// switches on that register: its labels are that much higher. The `goto` style's
+    /// are the index's own.
+    taken_off: u64,
 }
 
 const FUNCTIONS: [Written; 5] = [
-    Written { name: "emu_base_switch_one", table: "one", values: 4, entries: 4 },
-    Written { name: "emu_base_switch_into_base", table: "into", values: 4, entries: 4 },
-    Written { name: "emu_base_switch_two", table: "two", values: 12, entries: 4 },
-    Written { name: "emu_base_switch_mid", table: "mid", values: 3, entries: 3 },
-    Written { name: "emu_base_switch_loop", table: "loop", values: 3, entries: 3 },
+    Written { name: "emu_base_switch_one", table: "one", values: 4, entries: 4, taken_off: 0 },
+    Written { name: "emu_base_switch_into_base", table: "into", values: 4, entries: 4, taken_off: 0 },
+    Written { name: "emu_base_switch_two", table: "two", values: 12, entries: 4, taken_off: 0 },
+    Written { name: "emu_base_switch_mid", table: "mid", values: 3, entries: 3, taken_off: 0 },
+    Written { name: "emu_base_switch_loop", table: "loop", values: 3, entries: 3, taken_off: 1 },
 ];
 /// Argument vectors the driver walks: enough for every case of every function.
 const CASES: &str = "120";
@@ -156,13 +160,12 @@ fn an_image_relative_table_dispatches_where_the_processor_dispatches() {
         let targets = |of: Vec<u64>| of.into_iter().collect::<BTreeSet<u64>>();
         assert_eq!(targets(entries.iter().map(|e| e.1).collect()), targets(switch.cases.iter().map(|c| c.0).collect()), "{name}: `xref from` and the graph");
 
-        // The printed body has a label for each value of the register the table is read
-        // with, and no jump left open.
-        for style in ["structured", "goto"] {
+        // The printed body has a label for each value, and no jump left open.
+        for (style, first) in [("structured", f.taken_off), ("goto", 0)] {
             let answer = command(&tmp, &["decomp", "pseudo", "--file", "base_switch.so", "--addr", &format!("{addr:#x}"), "--style", style]);
             let body = answer["data"]["pseudo"].to_string();
             let printed: BTreeSet<u64> = body.split("case 0x").skip(1).filter_map(|r| u64::from_str_radix(r.split(|c: char| !c.is_ascii_hexdigit()).next()?, 16).ok()).collect();
-            assert_eq!(printed, (0..f.values as u64).collect(), "{name}, {style}: the cases printed: {body}");
+            assert_eq!(printed, (first..first + f.values as u64).collect(), "{name}, {style}: the cases printed: {body}");
             assert!(!body.contains("unrecovered") && !body.contains("/*index in"), "{name}, {style}: {body}");
         }
 
