@@ -530,7 +530,7 @@ pub(crate) struct PassedDispatch {
 
 /// The dispatch of the indirect jump at `at`, where it is by a label, and the bytes of
 /// its table, where they are known to be a table's and no code
-/// ([`crate::ResolvedSwitch::table_bytes`]). For a sweep, which knows of the code before
+/// ([`with_words_after`]). For a sweep, which knows of the code before
 /// the jump where the last [`DISPATCH_WITHIN`] instructions start, the first of them at
 /// `near`. `ways` keeps what [`function_dispatches`] said, for the function's next jump.
 ///
@@ -563,8 +563,42 @@ pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, ways: &mu
     })?;
     // No other table's base is known yet: the guard, the function's extent and its
     // instructions say how long this one is, and it is refused where they do not.
-    let bytes = dispatch.resolve(ctx, &TableBases::default()).table_bytes();
-    Some(PassedDispatch { dispatch: dispatch.into(), table_bytes: bytes })
+    let read = dispatch.resolve(ctx, &TableBases::default()).table_bytes();
+    let table_bytes = with_words_after(ctx, &dispatch, at, read);
+    Some(PassedDispatch { dispatch: dispatch.into(), table_bytes })
+}
+
+/// The bytes of a dispatch's table that are no code: `read`, what its guard counts, and
+/// the words after it that are still a table's.
+///
+/// The compiler can have written more than the guard lets through: MSVC writes the ninth
+/// word of a `switch` whose index is then held to eight values. And a table that is
+/// refused (nothing says how many entries it has) still has its address stated by the
+/// dispatch. Swept as code, such words were the next function's start in four places of
+/// a 170 MB PE, and named addresses inside other tables, which were refused by them: a
+/// base between a table's start and the end its guard states is where another begins.
+///
+/// A word is a table's where, with the label added, it names a place of the jump's own
+/// function before the table. The first four bytes of a next function say that of
+/// themselves about once in 2^32 over the length of this one, and where an image states
+/// a function the words end whatever they say.
+fn with_words_after(ctx: &Ctx, dispatch: &Dispatch, at: Va, read: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let label = dispatch.disp.label.as_ref()?.at?;
+    let table = dispatch.disp.table?.0;
+    // Of a table of indexes after an unread table nothing says where it ends.
+    if read.is_none() && dispatch.disp.through.is_some() {
+        return None;
+    }
+    let function = crate::switch::CodeOf::jump(ctx, at)?;
+    let mut to = read.map_or(table, |r| r.1);
+    while let Some(word) = ctx.source.read(Va(to), 4).ok().and_then(|w| w.first_chunk::<4>().copied()) {
+        let named = label.0.wrapping_add_signed(i64::from(i32::from_le_bytes(word)));
+        if named >= table || !function.holds(Va(named)) || stated_function(ctx, Va(to)).is_some_and(|f| f.start.0 == to) {
+            break;
+        }
+        to += 4;
+    }
+    (to > table).then_some((table, to))
 }
 
 /// The dispatch of the indirect jump at `at`, from the instructions before it.

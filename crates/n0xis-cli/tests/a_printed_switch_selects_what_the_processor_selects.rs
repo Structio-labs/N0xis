@@ -26,7 +26,7 @@ use std::path::Path;
 use std::process::Command;
 
 const UNOPTIMIZED: &[&str] = &["o0_switch_index", "o0_switch_from_ten", "o0_switch_wide"];
-const BY_THE_BASE: &[&str] = &["emu_base_switch_one", "emu_base_switch_into_base", "emu_base_switch_two", "emu_base_switch_renamed", "emu_base_switch_mid", "emu_base_switch_loop"];
+const BY_THE_BASE: &[&str] = &["emu_base_switch_one", "emu_base_switch_into_base", "emu_base_switch_two", "emu_base_switch_renamed", "emu_base_switch_nested", "emu_base_switch_mid", "emu_base_switch_loop"];
 /// `(compiler, source, its functions)`.
 const BUILT: [(&str, &str, &[&str]); 3] = [("gcc", "o0_switch.c", UNOPTIMIZED), ("clang", "o0_switch.c", UNOPTIMIZED), ("gcc", "base_switch.S", BY_THE_BASE)];
 

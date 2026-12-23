@@ -511,8 +511,22 @@ impl<'a> Ways<'a> {
     /// only way to it, and by what its registers hold where that way begins
     /// ([`Self::holds`], which `every` is for).
     fn dispatch(&self, jump: usize, every: bool) -> Option<Dispatch> {
-        let (way, block_start) = self.only_way_to(jump);
+        let (mut way, mut block_start) = self.only_way_to(jump);
         let head = *way.first()?;
+        // A dispatch on the way went to the case the way goes on in: it is passed as any
+        // jump is, and leaves the registers and what a guard before it said of them. The
+        // way holds the jumps of read tables alone, so this is no jump out of the function.
+        // MSVC writes a `switch` in a case of another over the same value with no guard of
+        // its own.
+        let mut i = 0;
+        while i + 1 < way.len() {
+            if self.insns[way[i]].kind == InsnKind::Jump && self.insns[way[i]].target.is_none() {
+                way.remove(i);
+                block_start -= usize::from(i < block_start);
+            } else {
+                i += 1;
+            }
+        }
         let mut way: Vec<DecodedInsn> = way.into_iter().map(|i| self.insns[i].clone()).collect();
         let found = Dispatch::read(self.ctx, &way, block_start)?;
         if found.says_all() {
@@ -873,7 +887,7 @@ fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option
 }
 
 /// The code a jump's cases must be in.
-enum CodeOf<'a> {
+pub(crate) enum CodeOf<'a> {
     /// The function the image states the jump is in, its parts apart included.
     Function(&'a crate::StatedFunction),
     /// The code between two functions the image states, which holds the jump: a
@@ -883,14 +897,14 @@ enum CodeOf<'a> {
 }
 
 impl<'a> CodeOf<'a> {
-    fn jump(ctx: &Ctx<'a>, at: Va) -> Option<Self> {
+    pub(crate) fn jump(ctx: &Ctx<'a>, at: Va) -> Option<Self> {
         match crate::xref::stated_function(ctx, at) {
             Some(f) => Some(CodeOf::Function(f)),
             None => ctx.between_functions(at).map(|(from, to)| CodeOf::Between { from, at, to }),
         }
     }
 
-    fn holds(&self, va: Va) -> bool {
+    pub(crate) fn holds(&self, va: Va) -> bool {
         match self {
             CodeOf::Function(f) => f.holds(va),
             CodeOf::Between { from, to, .. } => (*from..*to).contains(&va),

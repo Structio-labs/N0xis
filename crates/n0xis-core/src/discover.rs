@@ -452,48 +452,8 @@ struct SweptCode {
     call_targets: BTreeMap<u64, Va>,
     /// The candidates the code before runs on into.
     fallen_into: BTreeSet<u64>,
-    /// The jump tables passed over, and the dispatches that read them.
-    passed: crate::sweep::Passed,
-}
-
-/// Where the jump tables among the code lie, `(from, to)` in address order: the ones
-/// the sweep passed over, each with the words after it that are still a table's.
-///
-/// The guard says how many entries a dispatch can reach, and that is what is read of a
-/// table; the compiler can have written more. MSVC writes the ninth word of a `switch`
-/// whose index is then held to eight values. And a table that is refused (nothing says
-/// how many entries it has) still has its address stated by its dispatch. Either way
-/// the word where the known part ends was listed as the next function's start: four of
-/// the 46 starts that looking past a table first gave a 170 MB PE.
-///
-/// A word is a table's where, with the label added, it names a place in the code since
-/// the last declared function's start. Four bytes of a next function say that of
-/// themselves about once in 2^32 over the length of that code; and a place that is
-/// declared, or called, ends the words whatever they say.
-fn tables_in_the_code(bytes: &[u8], start: Va, passed: &crate::sweep::Passed, declared: &[(u64, u64)], calls: &BTreeMap<u64, Va>) -> Vec<(u64, u64)> {
-    let mut tables = passed.tables.clone();
-    for dispatch in passed.dispatches.values() {
-        let (Some(from), Some(crate::switch::Entries::FromLabel { label, through, .. })) = (dispatch.table, dispatch.entries) else { continue };
-        // Of a table of indexes after an unread table nothing says where it ends.
-        if through.is_some() && !tables.contains_key(&from) {
-            continue;
-        }
-        let next = declared.partition_point(|(s, _)| *s <= from);
-        let Some((code, _)) = next.checked_sub(1).map(|i| declared[i]) else { continue };
-        let known = tables.get(&from).copied().unwrap_or(from);
-        let mut to = known;
-        while let Some(word) = to.checked_sub(start.0).and_then(|off| bytes.get(off as usize..)?.first_chunk::<4>()) {
-            let named = label.0.wrapping_add_signed(i64::from(i32::from_le_bytes(*word)));
-            if !(code..from).contains(&named) || declared.get(next).is_some_and(|(s, _)| *s < to + 4) || calls.contains_key(&to) {
-                break;
-            }
-            to += 4;
-        }
-        if to > known {
-            tables.insert(from, to);
-        }
-    }
-    tables.into_iter().collect()
+    /// The jump tables passed over, `(from, to)` in address order.
+    tables: Vec<(u64, u64)>,
 }
 
 /// Every address a direct `call` in `bytes` names, each with the first call
@@ -536,7 +496,7 @@ fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: 
         std::ops::ControlFlow::Continue(())
     });
     // Only the first read of a sweep can fail, and `bytes` is what that one gives.
-    SweptCode { call_targets: out, fallen_into, passed: passed.unwrap_or_default() }
+    SweptCode { call_targets: out, fallen_into, tables: passed.unwrap_or_default().tables.into_iter().collect() }
 }
 
 /// Whether control certainly goes on to the next address after `ins`: an
@@ -829,8 +789,7 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         }
         let weak: BTreeSet<u64> =
             matches.iter().filter(|(va, marker)| !marker && va.is_multiple_of(align) && !inside_a_declared_function(*va)).map(|(va, _)| *va).collect();
-        let SweptCode { call_targets, fallen_into, passed } = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
-        let tables = tables_in_the_code(&bytes, input.start, &passed, &declared, &call_targets);
+        let SweptCode { call_targets, fallen_into, tables } = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
         // What brackets a gap: a declared function's range, a part of one, and a
         // jump table that lies in neither. The instruction after the end of any of
         // them begins whatever comes next. A table was read as code before: the

@@ -201,6 +201,55 @@ emu_base_renamed_bytes:
 emu_base_renamed_end:
     end emu_base_switch_renamed
 
+/* A `switch` in a case of another over the same value, with no guard of its own: the
+ * first's holds there too, and its jump is on the only way to the second. Three of the
+ * values share that case, and the second table has a word for the fourth as well, which
+ * no value reaches. Index a0 & 7, four values, the two tables back to back. */
+    begin emu_base_switch_nested
+    mov     eax, edi
+    and     eax, 7
+    cmp     eax, 3
+    ja      .Ln_default
+    lea     rdx, [rip + .Lbase]
+    mov     ecx, dword ptr [rdx + rax*4 + (emu_base_nested_table - .Lbase)]
+    add     rcx, rdx
+    jmp     rcx
+.Ln_shared:
+    add     esi, esi
+    mov     ecx, dword ptr [rdx + rax*4 + (emu_base_nested_inner - .Lbase)]
+    add     rcx, rdx
+    jmp     rcx
+.Ln_case0:
+    lea     eax, [rsi + 0x7700]
+    ret
+.Ln_case1:
+    lea     eax, [rsi + 0x7701]
+    ret
+.Ln_case2:
+    mov     eax, 0x7702
+    ret
+.Ln_case3:
+    lea     eax, [rsi + 0x7703]
+    ret
+.Ln_default:
+    mov     eax, 0x77ff
+    ret
+    .p2align 2, 0x90
+    .globl emu_base_nested_table
+emu_base_nested_table:
+    .long .Ln_shared - .Lbase
+    .long .Ln_shared - .Lbase
+    .long .Ln_case2 - .Lbase
+    .long .Ln_shared - .Lbase
+emu_base_nested_inner:
+    .long .Ln_case0 - .Lbase
+    .long .Ln_case1 - .Lbase
+    .long .Ln_case2 - .Lbase
+    .long .Ln_case3 - .Lbase
+    .globl emu_base_nested_end
+emu_base_nested_end:
+    end emu_base_switch_nested
+
 /* A table with code of its function after it: the default is past the table, and its
  * first bytes are what an instruction read out of the table's last word would take.
  * Index a0 & 7, three cases. */

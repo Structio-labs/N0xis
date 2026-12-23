@@ -47,15 +47,19 @@ struct Written {
     /// switches on that register: its labels are that much higher. The `goto` style's
     /// are the index's own.
     taken_off: u64,
+    /// How many switches it has, each over the same values: past the first, one in a case
+    /// of the one before.
+    switches: usize,
 }
 
-const FUNCTIONS: [Written; 6] = [
-    Written { name: "emu_base_switch_one", table: "one", values: 4, entries: 4, taken_off: 0 },
-    Written { name: "emu_base_switch_into_base", table: "into", values: 4, entries: 4, taken_off: 0 },
-    Written { name: "emu_base_switch_two", table: "two", values: 12, entries: 4, taken_off: 0 },
-    Written { name: "emu_base_switch_renamed", table: "renamed", values: 5, entries: 3, taken_off: 0 },
-    Written { name: "emu_base_switch_mid", table: "mid", values: 3, entries: 3, taken_off: 0 },
-    Written { name: "emu_base_switch_loop", table: "loop", values: 3, entries: 3, taken_off: 1 },
+const FUNCTIONS: [Written; 7] = [
+    Written { name: "emu_base_switch_one", table: "one", values: 4, entries: 4, taken_off: 0, switches: 1 },
+    Written { name: "emu_base_switch_into_base", table: "into", values: 4, entries: 4, taken_off: 0, switches: 1 },
+    Written { name: "emu_base_switch_two", table: "two", values: 12, entries: 4, taken_off: 0, switches: 1 },
+    Written { name: "emu_base_switch_renamed", table: "renamed", values: 5, entries: 3, taken_off: 0, switches: 1 },
+    Written { name: "emu_base_switch_nested", table: "nested", values: 4, entries: 4, taken_off: 0, switches: 2 },
+    Written { name: "emu_base_switch_mid", table: "mid", values: 3, entries: 3, taken_off: 0, switches: 1 },
+    Written { name: "emu_base_switch_loop", table: "loop", values: 3, entries: 3, taken_off: 1, switches: 1 },
 ];
 /// Argument vectors the driver walks: enough for every case of every function.
 const CASES: &str = "120";
@@ -146,7 +150,7 @@ fn an_image_relative_table_dispatches_where_the_processor_dispatches() {
         // The table is read to the guard: before any emulation, so a table left unread
         // fails on this line and not as a gap further down.
         let read: Vec<(bool, usize)> = cfg.switches.iter().map(|s| (s.resolved, s.cases.len())).collect();
-        assert_eq!(read, vec![(true, f.values)], "{name}: the switch as read: {:?}", cfg.switches);
+        assert_eq!(read, vec![(true, f.values); f.switches], "{name}: the switch as read: {:?}", cfg.switches);
 
         // The table's bytes are no code, to the graph and to the sweep.
         let out_of_table: Vec<String> =
