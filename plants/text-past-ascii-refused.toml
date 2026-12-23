@@ -1,0 +1,6 @@
+why = "a header of a program's output, written in Chinese, printed as its address"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_literal_past_ascii_prints_as_its_text"
+message = "text past ASCII"
+breaks = ["crates/n0xis-core/src/decomp.rs: utf8_text"]

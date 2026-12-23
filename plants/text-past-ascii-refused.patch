@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index b2e5b7e..6fe573d 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1216,7 +1216,7 @@ fn printable(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
+ /// The bytes of a literal of one-byte units as text: UTF-8 whose every character is one
+ /// `strings` finds in text ([`crate::strings::printable`]).
+ fn utf8_text(bytes: &[u8]) -> Option<Vec<u8>> {
+-    std::str::from_utf8(bytes).ok().filter(|text| text.chars().all(crate::strings::printable)).map(|text| text.as_bytes().to_vec())
++    std::str::from_utf8(bytes).ok().filter(|text| text.is_ascii() && text.chars().all(crate::strings::printable)).map(|text| text.as_bytes().to_vec())
+ }
+ 
+ /// These bytes as a quoted C literal, which a C compiler reads back as exactly them.
