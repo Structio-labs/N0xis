@@ -284,12 +284,12 @@ impl Arch for Wasm {
     /// each body from its start and never resynchronizes; it is the answer the
     /// default sweep would need if it ran here.
     /// No register here is kept holding the image's own address.
-    fn pic_relative(&self, _state: &mut n0xis_arch::PicState, _insn: &DecodedInsn, _read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
+    fn pic_relative(&self, _state: &mut n0xis_arch::PicState, _insn: &n0xis_arch::BareInsn, _read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
         None
     }
 
     /// An address here is built by several instructions, or is an index: none is read.
-    fn stated_addresses(&self, _insn: &DecodedInsn) -> Vec<Va> {
+    fn stated_addresses(&self, _insn: &n0xis_arch::BareInsn) -> Vec<Va> {
         Vec::new()
     }
 

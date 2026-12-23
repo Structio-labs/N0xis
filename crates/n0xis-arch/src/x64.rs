@@ -596,7 +596,12 @@ fn push_unique(v: &mut Vec<String>, s: String) {
 /// captured bytes. Used by structural recognizers (e.g. switch detection) that
 /// need operand-level detail the neutral `DecodedInsn` intentionally omits.
 fn decode_raw(insn: &DecodedInsn, bitness: u32) -> Option<Instruction> {
-    let mut decoder = Decoder::with_ip(bitness, &insn.bytes, insn.va.0, DecoderOptions::NONE);
+    decode_bare(&insn.bare(), bitness)
+}
+
+/// [`decode_raw`] of an instruction that carries no text.
+fn decode_bare(insn: &crate::BareInsn, bitness: u32) -> Option<Instruction> {
+    let mut decoder = Decoder::with_ip(bitness, insn.bytes, insn.va.0, DecoderOptions::NONE);
     if !decoder.can_decode() {
         return None;
     }
@@ -903,24 +908,13 @@ fn direct_target(instr: &Instruction, kind: InsnKind) -> Option<Va> {
     }
 }
 
-fn build_insn(
-    instr: &Instruction,
-    all_bytes: &[u8],
-    base_va: Va,
-    fmt: &mut IntelFormatter,
-) -> DecodedInsn {
-    let mut text = String::new();
-    fmt.format(instr, &mut text);
-
+/// What the decoder says of an instruction besides its text: the one place it is
+/// read, for an instruction with text ([`build_insn`]) and for one without
+/// ([`Arch::visit_range`]).
+fn bare_insn<'a>(instr: &Instruction, all_bytes: &'a [u8], base_va: Va) -> crate::BareInsn<'a> {
     let len = instr.len();
     let offset = (instr.ip() - base_va.0) as usize;
-    let raw = all_bytes
-        .get(offset..offset + len)
-        .unwrap_or(&[])
-        .to_vec();
-
     let kind = classify(instr);
-    let mnemonic = format!("{:?}", instr.mnemonic()).to_lowercase();
     // A `fs:`/`gs:` override makes the computed value an offset from a
     // per-thread base, not an address in the image — reporting it as a
     // rip-relative target would invent a data reference. Measured zero times
@@ -931,16 +925,13 @@ fn build_insn(
         None
     };
 
-    DecodedInsn {
+    crate::BareInsn {
         va: Va(instr.ip()),
         len: len as u32,
-        bytes: raw,
-        mnemonic,
-        text,
+        bytes: all_bytes.get(offset..offset + len).unwrap_or(&[]),
         kind,
         target: direct_target(instr, kind),
         rip_target,
-        cond: None,
         // `ret imm16` / `retf imm16`: the callee pops that many argument bytes
         // on the way out, which on a stack-argument ABI states the argument
         // size exactly. A plain `ret` has no operand and adjusts nothing.
@@ -949,6 +940,37 @@ fn build_insn(
             _ => None,
         },
         target_function: None,
+    }
+}
+
+// Instructions formatted by this thread, for the test that a visit without text
+// makes none.
+#[cfg(test)]
+thread_local!(static FORMATTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+fn build_insn(
+    instr: &Instruction,
+    all_bytes: &[u8],
+    base_va: Va,
+    fmt: &mut IntelFormatter,
+) -> DecodedInsn {
+    #[cfg(test)]
+    FORMATTED.with(|n| n.set(n.get() + 1));
+    let mut text = String::new();
+    fmt.format(instr, &mut text);
+    let bare = bare_insn(instr, all_bytes, base_va);
+    DecodedInsn {
+        va: bare.va,
+        len: bare.len,
+        bytes: bare.bytes.to_vec(),
+        mnemonic: format!("{:?}", instr.mnemonic()).to_lowercase(),
+        text,
+        kind: bare.kind,
+        target: bare.target,
+        rip_target: bare.rip_target,
+        cond: None,
+        stack_adjust: bare.stack_adjust,
+        target_function: bare.target_function,
     }
 }
 
@@ -1044,6 +1066,30 @@ impl Arch for X64 {
             }
         }
         out
+    }
+
+    /// The walk [`Arch::decode_range`] makes, with nothing formatted: past an
+    /// instruction that does not decode, or that `bytes` end inside, the next is
+    /// tried [`Arch::resync_step`] on.
+    fn visit_range(&self, bytes: &[u8], va: Va, visit: &mut dyn FnMut(&crate::BareInsn) -> std::ops::ControlFlow<()>) {
+        let mut decoder = Decoder::with_ip(self.bitness, bytes, va.0, DecoderOptions::NONE);
+        let mut instr = Instruction::default();
+        let mut at = 0usize;
+        while at < bytes.len() {
+            decoder.decode_out(&mut instr);
+            if instr.is_invalid() {
+                at += self.resync_step(&bytes[at..]).get();
+                if decoder.set_position(at).is_err() {
+                    return;
+                }
+                decoder.set_ip(va.0 + at as u64);
+                continue;
+            }
+            at += instr.len();
+            if visit(&bare_insn(&instr, bytes, va)).is_break() {
+                return;
+            }
+        }
     }
 
     fn recognizes_jump_tables(&self) -> bool {
@@ -1256,12 +1302,12 @@ impl Arch for X64 {
         Some(d)
     }
 
-    fn pic_relative(&self, state: &mut crate::PicState, insn: &DecodedInsn, read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
+    fn pic_relative(&self, state: &mut crate::PicState, insn: &crate::BareInsn, read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
         use crate::PicPending;
         if self.bitness != 32 {
             return None;
         }
-        let ins = decode_raw(insn, 32)?;
+        let ins = decode_bare(insn, 32)?;
         let next = insn.va.0.wrapping_add(u64::from(insn.len));
         // What this instruction reads, by what the registers held before it.
         let mut answer = None;
@@ -1325,8 +1371,8 @@ impl Arch for X64 {
         answer
     }
 
-    fn stated_addresses(&self, insn: &DecodedInsn) -> Vec<Va> {
-        let Some(ins) = decode_raw(insn, self.bitness) else { return Vec::new() };
+    fn stated_addresses(&self, insn: &crate::BareInsn) -> Vec<Va> {
+        let Some(ins) = decode_bare(insn, self.bitness) else { return Vec::new() };
         let mut out = Vec::new();
         for op in 0..ins.op_count() {
             match ins.op_kind(op) {
@@ -1562,6 +1608,25 @@ mod tests {
         // lea 0x0(%rsi),%esi: in 64-bit code the 32-bit write clears the
         // upper half of rsi.
         assert!(!is_padding(&x64, &[0x8d, 0x76, 0x00]));
+    }
+
+    /// Text is most of what a sweep of a whole image costs, and one that reads none
+    /// makes none.
+    #[test]
+    fn a_visit_without_text_formats_nothing() {
+        let bytes = [0x48, 0x89, 0xc8, 0x06, 0xc3];
+        for arch in [X64::new(), X64::x86()] {
+            FORMATTED.with(|n| n.set(0));
+            let mut seen = 0;
+            arch.visit_range(&bytes, Va(0x1000), &mut |_| {
+                seen += 1;
+                std::ops::ControlFlow::Continue(())
+            });
+            let formatted = FORMATTED.with(|n| n.get());
+            assert_eq!(formatted, 0, "a visit without text formatted {formatted} instructions to hand out {seen}");
+            assert_eq!(seen, arch.decode_range(&bytes, Va(0x1000), bytes.len()).len());
+            assert!(FORMATTED.with(|n| n.get()) > 0, "the counter counts");
+        }
     }
 
     #[test]

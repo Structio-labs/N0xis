@@ -30,7 +30,7 @@ mod x64_lift;
 pub use arm32::{Arm32, arm32reg};
 pub use arm64::{Arm64, arm64reg};
 pub use frame::FrameInfo;
-pub use insn::{DecodeError, DecodedInsn, IndexedTarget, InsnKind};
+pub use insn::{BareInsn, DecodeError, DecodedInsn, IndexedTarget, InsnKind};
 pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
     MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,
@@ -387,6 +387,21 @@ pub trait Arch {
         out
     }
 
+    /// Hand `visit` every instruction [`decode_range`](Arch::decode_range) gives over
+    /// all of `bytes`, in the same order, without its text ([`BareInsn`]), until it
+    /// breaks.
+    ///
+    /// Default: `decode_range` itself, each instruction's text made and dropped. An
+    /// instruction set whose text costs overrides it, and must give the same
+    /// instructions: x86 does, since its text is most of what a sweep costs.
+    fn visit_range(&self, bytes: &[u8], va: Va, visit: &mut dyn FnMut(&BareInsn) -> std::ops::ControlFlow<()>) {
+        for insn in self.decode_range(bytes, va, bytes.len()) {
+            if visit(&insn.bare()).is_break() {
+                return;
+            }
+        }
+    }
+
     /// How many bytes [`decode_range`](Arch::decode_range) steps past an
     /// instruction that does not decode at the front of `bytes`, before it
     /// tries again: the place the next instruction can begin, as far as the
@@ -606,7 +621,7 @@ pub trait Arch {
     /// a word-sized immediate (`mov edi, 0x402010`), or an absolute memory operand.
     /// What each is depends on the image: on a fixed one such a value is how code
     /// names data, and elsewhere it is a number. Required, with no default.
-    fn stated_addresses(&self, insn: &DecodedInsn) -> Vec<Va>;
+    fn stated_addresses(&self, insn: &BareInsn) -> Vec<Va>;
 
     /// The address an instruction reads through a register that holds an address of
     /// the image itself, on an instruction set whose position-independent code keeps
@@ -615,7 +630,7 @@ pub trait Arch {
     /// `state` carries what the instructions before this one set, in address order;
     /// the caller clears it where a function starts. `read` reads the image.
     /// Required, with no default: an instruction set without such code says `None`.
-    fn pic_relative(&self, state: &mut PicState, insn: &DecodedInsn, read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va>;
+    fn pic_relative(&self, state: &mut PicState, insn: &BareInsn, read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va>;
 
     /// The largest index the guard of a dispatch's index lets through, where a
     /// guard of *that index* can be read: `insns` end at the dispatching jump.

@@ -18,7 +18,7 @@ use n0xis_sources::{HeldBy, HeldWords, WordRule};
 use serde::{Deserialize, Serialize};
 
 use crate::switch::TableBases;
-use crate::sweep::{SWEEP_CHUNK, sweep_code};
+use crate::sweep::{SWEEP_CHUNK, sweep_bare, sweep_code};
 use crate::{Ctx, CoreError, Pass};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -288,7 +288,7 @@ impl<'a> CodeScan<'a> {
 
     /// `(address, kind)`: `immediate` for a value the instruction states, and
     /// `pic_relative` for a read through a register a PC thunk set.
-    pub(crate) fn of(&mut self, ctx: &Ctx, ins: &n0xis_arch::DecodedInsn) -> Vec<(Va, &'static str)> {
+    pub(crate) fn of(&mut self, ctx: &Ctx, ins: &n0xis_arch::BareInsn) -> Vec<(Va, &'static str)> {
         let mut out = Vec::new();
         let stated = match &self.refs.stated {
             StatedValues::NotRead => false,
@@ -333,7 +333,7 @@ pub fn indexed_kind(ins: &n0xis_arch::DecodedInsn, addr: Va, arch: &dyn n0xis_ar
         branch_kind(ins.kind).unwrap_or("branch")
     } else if ins.rip_target == Some(addr) || ins.target_function.is_some_and(|f| f.body == Some(addr)) {
         "data"
-    } else if arch.stated_addresses(ins).contains(&addr) {
+    } else if arch.stated_addresses(&ins.bare()).contains(&addr) {
         "immediate"
     } else {
         // What else the index keeps of an instruction is a read through a PC thunk's
@@ -530,7 +530,7 @@ fn table_rows(ctx: &Ctx, at: Va, read: &crate::switch::TableRead, only: Option<V
 pub fn jump_table_from(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &dyn Fn(u64) -> Option<String>) -> Option<(Vec<XrefEntry>, JumpTableAnswer)> {
     let bytes = ctx.source.read(addr, MAX_INSN_BYTES).ok()?;
     let ins = ctx.arch.decode_range(&bytes, addr, bytes.len()).into_iter().next().filter(|i| i.va == addr)?;
-    if !is_indirect_jump(&ins) {
+    if !is_indirect_jump(&ins.bare()) {
         return None;
     }
     if !ctx.arch.recognizes_jump_tables() {
@@ -603,7 +603,7 @@ pub fn jump_table_references(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &
     JumpTableReferences { refs, searched: SearchedJumps::Read { resolved, not_resolved, not_resolved_at, no_table }, tables }
 }
 
-fn is_indirect_jump(ins: &n0xis_arch::DecodedInsn) -> bool {
+fn is_indirect_jump(ins: &n0xis_arch::BareInsn) -> bool {
     ins.kind == InsnKind::Jump && ins.target.is_none() && ins.rip_target.is_none()
 }
 
@@ -833,7 +833,7 @@ pub fn xref_kind(kind: InsnKind) -> &'static str {
 /// and a graph's table bases where no image's list is attached ([`TableBases::of_code`])
 /// both take it from here.
 /// `scan` walks the code in address order.
-pub(crate) fn addresses_named(ctx: &Ctx, scan: &mut CodeScan, ins: &n0xis_arch::DecodedInsn) -> Vec<Va> {
+pub(crate) fn addresses_named(ctx: &Ctx, scan: &mut CodeScan, ins: &n0xis_arch::BareInsn) -> Vec<Va> {
     let mut named: Vec<Va> = ins.target.into_iter().chain(ins.rip_target).collect();
     named.extend(scan.of(ctx, ins).into_iter().map(|(t, _)| t));
     if ins.target.is_none()
@@ -875,7 +875,7 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
         }
         // A range whose start cannot be read adds nothing, as it did when the
         // index broke out of its chunk loop on a failed read.
-        let _ = sweep_code(ctx, start, size, chunk, |ins| {
+        let _ = sweep_bare(ctx, start, size, chunk, |ins| {
             idx.insns += 1;
             if recognizes && is_indirect_jump(ins) {
                 sites.push(ins.va);

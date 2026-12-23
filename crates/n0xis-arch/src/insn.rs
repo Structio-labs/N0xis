@@ -86,6 +86,45 @@ pub struct DecodedInsn {
     pub target_function: Option<IndexedTarget>,
 }
 
+impl DecodedInsn {
+    /// Everything about it but its text.
+    pub fn bare(&self) -> BareInsn<'_> {
+        BareInsn {
+            va: self.va,
+            len: self.len,
+            bytes: &self.bytes,
+            kind: self.kind,
+            target: self.target,
+            rip_target: self.rip_target,
+            stack_adjust: self.stack_adjust,
+            target_function: self.target_function,
+        }
+    }
+}
+
+/// A decoded instruction without its text and mnemonic: where it is, its bytes, and
+/// what it reaches. For a sweep of a whole image's code that reads only that
+/// ([`Arch::visit_range`](crate::Arch::visit_range)): on x86 the text is
+/// nearly all a decode costs (12 million instructions: 8.5 s with it, 0.5 s without,
+/// 2026-12-23), and the reference index formatted every one to throw it away.
+///
+/// A type of its own and not a [`DecodedInsn`] with an empty `text`: a reader that
+/// matches on the text would find nothing in one and answer from that.
+///
+/// [`DecodedInsn::cond`] is not here: a Thumb decoder carries it from one
+/// instruction to the next, and no sweep reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BareInsn<'a> {
+    pub va: Va,
+    pub len: u32,
+    pub bytes: &'a [u8],
+    pub kind: InsnKind,
+    pub target: Option<Va>,
+    pub rip_target: Option<Va>,
+    pub stack_adjust: Option<u16>,
+    pub target_function: Option<IndexedTarget>,
+}
+
 /// A function named by its index ([`DecodedInsn::target_function`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct IndexedTarget {

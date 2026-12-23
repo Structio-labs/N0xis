@@ -517,7 +517,7 @@ impl StringXrefPass {
         let mut scan = crate::xref::CodeScan::new(&input.references);
         for &(code_start, code_size) in &input.code {
             sweep_code(ctx, code_start, code_size as u64, chunk, |ins| {
-                let named = ins.rip_target.map(|t| (t, "data")).into_iter().chain(scan.of(ctx, ins));
+                let named = ins.rip_target.map(|t| (t, "data")).into_iter().chain(scan.of(ctx, &ins.bare()));
                 for (t, kind) in named {
                     for occ in occurrences.reached_by(t.0) {
                         referencing.push(row(occ, ins.va, t, kind, ins.text.clone()));

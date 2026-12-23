@@ -667,7 +667,7 @@ fn memory_slot(ctx: &Ctx, ins: &DecodedInsn) -> Option<Va> {
     if !matches!(ins.kind, InsnKind::Call | InsnKind::Jump) {
         return None;
     }
-    match ctx.arch.stated_addresses(ins).as_slice() {
+    match ctx.arch.stated_addresses(&ins.bare()).as_slice() {
         [slot] => Some(*slot),
         _ => None,
     }

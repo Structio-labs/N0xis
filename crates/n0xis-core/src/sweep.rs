@@ -59,7 +59,7 @@
 
 use std::ops::ControlFlow;
 
-use n0xis_arch::DecodedInsn;
+use n0xis_arch::{BareInsn, DecodedInsn};
 use n0xis_contracts::Va;
 
 use crate::{CoreError, Ctx};
@@ -73,6 +73,10 @@ pub const SWEEP_CHUNK: u64 = 1024 * 1024;
 /// whole (x86 instructions are at most 15 bytes).
 pub const SWEEP_OVERLAP: u64 = 16;
 
+// Windows this thread swept with text, for the test that the index's sweep has none.
+#[cfg(test)]
+thread_local!(pub(crate) static WITH_TEXT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 /// Hand every instruction of the code range `[start, start + size)` to `visit`,
 /// in address order, exactly as one [`Arch::decode_range`](n0xis_arch::Arch::decode_range)
 /// over the whole range would return them, while holding at most `chunk`
@@ -83,6 +87,9 @@ pub const SWEEP_OVERLAP: u64 = 16;
 /// has its `limit`). `Err` only when a read fails: the first one, for a range
 /// whose start is not mapped, or a later one on a source that changed under
 /// the sweep.
+///
+/// Each instruction comes with its text. A pass that reads none takes
+/// [`sweep_bare`], which makes none.
 pub(crate) fn sweep_code(
     ctx: &Ctx,
     start: Va,
@@ -90,13 +97,89 @@ pub(crate) fn sweep_code(
     chunk: u64,
     mut visit: impl FnMut(&DecodedInsn) -> ControlFlow<()>,
 ) -> Result<(), CoreError> {
+    sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
+        #[cfg(test)]
+        WITH_TEXT.with(|n| n.set(n.get() + 1));
+        for ins in &ctx.arch.decode_range(bytes, from, bytes.len()) {
+            match window.place(ins.va) {
+                Place::Past => break,
+                Place::Handed => {}
+                Place::New => visit(ins)?,
+            }
+        }
+        ControlFlow::Continue(())
+    })
+}
+
+/// [`sweep_code`], with no instruction's text made ([`BareInsn`]): the same
+/// instructions in the same order.
+pub(crate) fn sweep_bare(
+    ctx: &Ctx,
+    start: Va,
+    size: u64,
+    chunk: u64,
+    mut visit: impl FnMut(&BareInsn) -> ControlFlow<()>,
+) -> Result<(), CoreError> {
+    sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
+        let mut asked = ControlFlow::Continue(());
+        ctx.arch.visit_range(bytes, from, &mut |ins| match window.place(ins.va) {
+            Place::Past => ControlFlow::Break(()),
+            Place::Handed => ControlFlow::Continue(()),
+            Place::New => {
+                asked = visit(ins);
+                asked
+            }
+        });
+        asked
+    })
+}
+
+/// Where an instruction a window decoded falls.
+enum Place {
+    /// At or past the window's end: it and all after it are the next window's.
+    Past,
+    /// Handed out by the window before.
+    Handed,
+    New,
+}
+
+/// One window of a sweep: which of its instructions are its own to hand out.
+struct Window {
+    keep_to: u64,
+    /// The address of the last instruction handed out before this window; it and
+    /// everything before it are not handed out again.
+    handed: Option<u64>,
+    newest: Option<u64>,
+}
+
+impl Window {
+    fn place(&mut self, va: Va) -> Place {
+        if va.0 >= self.keep_to {
+            return Place::Past;
+        }
+        if self.handed.is_some_and(|h| va.0 <= h) {
+            return Place::Handed;
+        }
+        self.newest = Some(va.0);
+        Place::New
+    }
+}
+
+/// The windows of a sweep, whatever is decoded in them: `decode` is handed each
+/// one's bytes and where they start, asks [`Window::place`] of every instruction
+/// in address order, and breaks to stop the sweep.
+fn sweep_windows(
+    ctx: &Ctx,
+    start: Va,
+    size: u64,
+    chunk: u64,
+    mut decode: impl FnMut(&[u8], Va, &mut Window) -> ControlFlow<()>,
+) -> Result<(), CoreError> {
     let chunk = chunk.max(1);
     let mut end = start.0.saturating_add(size);
     // Where the next window decodes from: the range's start, then the start of
     // the last instruction handed out (see the module comment).
     let mut from = start.0;
-    // The address of the last instruction handed out; it and everything before
-    // it are not handed out again.
     let mut handed: Option<u64> = None;
     let mut span = chunk;
     loop {
@@ -109,24 +192,14 @@ pub(crate) fn sweep_code(
             end = from + got;
             keep_to = keep_to.min(end);
         }
-        let insns = ctx.arch.decode_range(&bytes, Va(from), bytes.len());
-        let mut newest = None;
-        for ins in &insns {
-            if ins.va.0 >= keep_to {
-                break;
-            }
-            if handed.is_some_and(|h| ins.va.0 <= h) {
-                continue;
-            }
-            if visit(ins).is_break() {
-                return Ok(());
-            }
-            newest = Some(ins.va.0);
+        let mut window = Window { keep_to, handed, newest: None };
+        if decode(&bytes, Va(from), &mut window).is_break() {
+            return Ok(());
         }
         if keep_to >= end {
             return Ok(());
         }
-        match newest {
+        match window.newest {
             Some(va) => {
                 handed = Some(va);
                 from = va;
@@ -215,6 +288,96 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every field [`BareInsn`] shares with [`DecodedInsn`].
+    fn bare_line(i: &BareInsn) -> String {
+        format!("{i:?}")
+    }
+
+    /// Both sweeps over `[start, start + size)`, in windows of `chunk`, agree on
+    /// every field the two forms share. How many instructions there were.
+    fn both_sweeps_agree(what: &str, ctx: &Ctx, start: Va, size: u64, chunk: u64) -> usize {
+        let mut with_text = Vec::new();
+        sweep_code(ctx, start, size, chunk, |i| {
+            with_text.push(bare_line(&i.bare()));
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        let mut at = 0;
+        sweep_bare(ctx, start, size, chunk, |i| {
+            assert_eq!(Some(&bare_line(i)), with_text.get(at), "{what}, {chunk}-byte windows: instruction {at} is another without its text");
+            at += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(at, with_text.len(), "{what}, {chunk}-byte windows: the sweep without text handed out other than the one with it");
+        at
+    }
+
+    /// An instruction without its text is the same instruction: every field the two
+    /// forms share, over the whole code of images compilers built (this test's own
+    /// file among them, up to 2 MiB of it), and over noise on every instruction set,
+    /// in windows of any size.
+    #[test]
+    fn an_instruction_without_text_is_the_same_instruction() {
+        use n0xis_sources::{Isa, MemorySource, Opened, OpenOptions};
+        let base = 0x40_0000u64;
+        let arches: [(&str, &dyn Arch); 5] =
+            [("x86-64", &X64::new()), ("x86", &X64::x86()), ("arm64", &Arm64::new()), ("a32", &Arm32::a32()), ("thumb", &Arm32::thumb())];
+        for seed in 1..=3u64 {
+            let bytes = noise(3000, seed);
+            let snap = Snapshot::builder().region(Va(base), bytes.clone()).build();
+            for (name, arch) in arches {
+                let ctx = Ctx::new(&snap, arch);
+                for chunk in (1..=40).chain([97, 1000, SWEEP_CHUNK]) {
+                    assert!(both_sweeps_agree(name, &ctx, Va(base), bytes.len() as u64, chunk) > 100, "{name}: the noise decodes to something");
+                }
+            }
+        }
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../n0xis-cli/tests/fixtures/");
+        let mut images: Vec<std::path::PathBuf> = ["native_pe.dll", "native_pe_b.dll", "strings_planted.so", "stack_slots.so"].iter().map(|n| format!("{dir}{n}").into()).collect();
+        images.push(std::env::current_exe().unwrap());
+        for path in images {
+            let what = path.display().to_string();
+            let bytes = std::fs::read(&path).unwrap();
+            let format = n0xis_sources::recognize(&bytes).unwrap_or_else(|| panic!("{what} is an image"));
+            let Ok(Opened::Thin { image, .. }) = (format.open)(bytes, &OpenOptions::default()) else { panic!("{what} opens") };
+            let arch = match image.machine().isa {
+                Isa::X64 => X64::new(),
+                Isa::X86 => X64::x86(),
+                // This test's own file, on a machine of another instruction set.
+                _ => continue,
+            };
+            let loaded = image.loaded_bytes();
+            let ctx = Ctx::new(&loaded, &arch);
+            let code: Vec<(Va, u64)> = image.sections().iter().filter(|s| s.executable && s.size > 0).map(|s| (s.va, s.size)).collect();
+            assert!(!code.is_empty(), "{what} has code");
+            for (va, size) in code {
+                if loaded.read(va, 1).is_ok() {
+                    both_sweeps_agree(&what, &ctx, va, size.min(2 << 20), SWEEP_CHUNK);
+                }
+            }
+        }
+    }
+
+    /// The reverse-xref index reads no text, and none is made for it: on a 60 MB
+    /// program that text was most of the first call. `xref to` over a window, which
+    /// keeps the text of what it finds, shows the counter counts.
+    #[test]
+    fn the_index_is_built_without_text() {
+        let bytes = vec![0xE8, 0x03, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0xC3];
+        let size = bytes.len();
+        let snap = Snapshot::builder().region(Va(0x1000), bytes).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        WITH_TEXT.with(|n| n.set(0));
+        let idx = crate::xref::build_xref_index_in(&ctx, &[(Va(0x1000), size as u64)], SWEEP_CHUNK, &Default::default());
+        assert_eq!(idx.to(Va(0x1008)), [Va(0x1000)]);
+        assert_eq!(WITH_TEXT.with(|n| n.get()), 0, "the index's sweep made the text of every instruction to throw it away");
+        crate::Pass::run(&crate::XrefPass, &ctx, crate::XrefInput { scan_start: Va(0x1000), size, addr: Va(0x1008), dir: crate::XrefDir::To }).unwrap();
+        assert!(WITH_TEXT.with(|n| n.get()) > 0, "the counter counts");
     }
 
     /// A module whose `br_table` is 45 bytes, longer than [`SWEEP_OVERLAP`]

@@ -229,7 +229,7 @@ impl TableBases {
     pub fn of_code<'a>(ctx: &Ctx, insns: &[DecodedInsn], dispatches: impl IntoIterator<Item = &'a SwitchDispatch>) -> Self {
         let refs = crate::xref::CodeReferences::default();
         let mut scan = crate::xref::CodeScan::new(&refs);
-        let named: Vec<u64> = insns.iter().flat_map(|ins| crate::xref::addresses_named(ctx, &mut scan, ins)).map(|v| v.0).collect();
+        let named: Vec<u64> = insns.iter().flat_map(|ins| crate::xref::addresses_named(ctx, &mut scan, &ins.bare())).map(|v| v.0).collect();
         Self::new(named, dispatches.into_iter().filter_map(|d| d.table).map(|t| t.0))
     }
 

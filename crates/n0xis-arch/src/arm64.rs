@@ -981,12 +981,12 @@ impl Arch for Arm64 {
     }
 
     /// No register here is kept holding the image's own address.
-    fn pic_relative(&self, _state: &mut crate::PicState, _insn: &DecodedInsn, _read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
+    fn pic_relative(&self, _state: &mut crate::PicState, _insn: &crate::BareInsn, _read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va> {
         None
     }
 
     /// An address here is built by several instructions, or is an index: none is read.
-    fn stated_addresses(&self, _insn: &DecodedInsn) -> Vec<Va> {
+    fn stated_addresses(&self, _insn: &crate::BareInsn) -> Vec<Va> {
         Vec::new()
     }
 
