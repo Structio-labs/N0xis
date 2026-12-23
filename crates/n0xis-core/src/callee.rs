@@ -1693,6 +1693,12 @@ pub(crate) fn settle_call_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBl
         if !matches!(target, CallTarget::Intrinsic(_)) && !formatted {
             let takes = takes_of(ctx, id.as_deref(), callee_of(ctx, cfg, target), depth);
             args.truncate(args_kept(takes, args, carried, &defs, params));
+            // More than the registers hold are on the stack, and nothing here reads them
+            // on a register convention: `ReadFile` printed four of its five as if they
+            // were all.
+            if let Takes::Exactly(n) = takes {
+                args.extend((args.len()..n).map(|k| MicroExpr::Unknown(format!("stack argument {k}"))));
+            }
         }
     };
     for (bi, b) in blocks.iter_mut().enumerate() {
@@ -2442,9 +2448,9 @@ mod tests {
         assert_eq!(return_type(&beside), "uint32_t");
     }
 
-    /// `G` is `malloc` by the image's names, with nothing at it to read.
-    struct NamesMalloc;
-    impl n0xis_sources::SymbolProvider for NamesMalloc {
+    /// `G` is this function by the image's names, with nothing at it to read.
+    struct Names(&'static str);
+    impl n0xis_sources::SymbolProvider for Names {
         fn slot_target(&self, _va: Va) -> Option<Va> {
             None
         }
@@ -2453,8 +2459,29 @@ mod tests {
             None
         }
         fn symbol_at(&self, va: Va) -> Option<n0xis_contracts::Symbol> {
-            (va.0 == G).then(|| n0xis_contracts::Symbol { va: Va(G), module: String::new(), name: "malloc".into(), kind: n0xis_contracts::SymKind::Function })
+            (va.0 == G).then(|| n0xis_contracts::Symbol { va: Va(G), module: String::new(), name: self.0.into(), kind: n0xis_contracts::SymKind::Function })
         }
+    }
+
+    /// An argument past the registers is one the callee takes, and where its value is not
+    /// read the text says so: `call ReadFile; ret` on Win64 has five, the last on the
+    /// stack, and printed four as if they were all.
+    #[test]
+    fn an_argument_the_registers_do_not_hold_is_said() {
+        let mut f = Vec::new();
+        call(&mut f, G);
+        f.push(0xc3);
+        let snap = image(f, &[0xff, 0xe0], RET);
+        let arch = X64::new();
+        let syms = Names("ReadFile");
+        let ctx = Ctx::new(&snap, &arch).with_symbols(&syms);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(F), 0x100)).unwrap();
+        let b = DecompPass
+            .run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() })
+            .unwrap();
+        let text = b.pseudo.join("\n");
+        assert!(text.contains("/*lpNumberOfBytesRead*/ r9, /*lpOverlapped*/ /*stack argument 4*/)"), "{text}");
+        assert!(b.quality < 1.0, "a body with an argument not read says so: {}", b.quality);
     }
 
     /// A callee the prototype table names gives the width it is declared with, on any
@@ -2468,7 +2495,7 @@ mod tests {
         f.extend_from_slice(&(rel as i32).to_le_bytes());
         let snap = image(f, &[0xff, 0xe0], RET);
         let arch = X64::new();
-        let syms = NamesMalloc;
+        let syms = Names("malloc");
         let ctx = Ctx::new(&snap, &arch).with_symbols(&syms);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(F), 0x100)).unwrap();
         let b = DecompPass

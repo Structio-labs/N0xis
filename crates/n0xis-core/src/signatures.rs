@@ -48,12 +48,16 @@ macro_rules! sig {
 
 /// `(bare function name, signature)`. Matched case-insensitively against a
 /// callsite's resolved name with any `module!` prefix stripped.
+///
+/// A row lists **every** parameter, those a convention passes on the stack included: the
+/// count is taken as the callee's. `every_row_is_what_the_headers_declare` holds each one
+/// to the headers.
 static KNOWN_SIGNATURES: &[(&str, KnownSignature)] = &[
     // --- kernel32 / file & handle I/O ---
     ("CreateFileW", sig!([p!("lpFileName", "LPCWSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES")], Some("HANDLE"))),
     ("CreateFileA", sig!([p!("lpFileName", "LPCSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES")], Some("HANDLE"))),
-    ("ReadFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPVOID"), p!("nNumberOfBytesToRead", "DWORD"), p!("lpNumberOfBytesRead", "LPDWORD")], Some("BOOL"))),
-    ("WriteFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPCVOID"), p!("nNumberOfBytesToWrite", "DWORD"), p!("lpNumberOfBytesWritten", "LPDWORD")], Some("BOOL"))),
+    ("ReadFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPVOID"), p!("nNumberOfBytesToRead", "DWORD"), p!("lpNumberOfBytesRead", "LPDWORD"), p!("lpOverlapped", "LPOVERLAPPED")], Some("BOOL"))),
+    ("WriteFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPCVOID"), p!("nNumberOfBytesToWrite", "DWORD"), p!("lpNumberOfBytesWritten", "LPDWORD"), p!("lpOverlapped", "LPOVERLAPPED")], Some("BOOL"))),
     ("CloseHandle", sig!([p!("hObject", "HANDLE")], Some("BOOL"))),
     ("GetLastError", sig!([], Some("DWORD"))),
     ("SetLastError", sig!([p!("dwErrCode", "DWORD")], None)),
@@ -88,8 +92,8 @@ static KNOWN_SIGNATURES: &[(&str, KnownSignature)] = &[
     ("strcpy", sig!([p!("dest", "char*"), p!("src", "const char*")], Some("char*"))),
     ("fopen", sig!([p!("filename", "const char*"), p!("mode", "const char*")], Some("FILE*"))),
     ("fclose", sig!([p!("stream", "FILE*")], Some("int"))),
-    ("fread", sig!([p!("buffer", "void*"), p!("size", "size_t"), p!("count", "size_t")], Some("size_t"))),
-    ("fwrite", sig!([p!("buffer", "const void*"), p!("size", "size_t"), p!("count", "size_t")], Some("size_t"))),
+    ("fread", sig!([p!("buffer", "void*"), p!("size", "size_t"), p!("count", "size_t"), p!("stream", "FILE*")], Some("size_t"))),
+    ("fwrite", sig!([p!("buffer", "const void*"), p!("size", "size_t"), p!("count", "size_t"), p!("stream", "FILE*")], Some("size_t"))),
     ("printf", sig!([p!("format", "const char*")], Some("int"), variadic)),
     ("sprintf", sig!([p!("buffer", "char*"), p!("format", "const char*")], Some("int"), variadic)),
 ];
@@ -142,6 +146,87 @@ mod tests {
     fn unknown_name_returns_none() {
         assert!(known_signature("sub_140001063").is_none());
         assert!(known_signature("SomeUnknownGameFunction").is_none());
+    }
+
+    /// What a compiler says of each row, given the headers `includes`: `None` where they
+    /// do not declare the name, else whether the declaration is the row's and the width of
+    /// its return is the one [`declared_width`] writes down. The compiler compares the
+    /// types itself, so nothing here reads a header.
+    #[cfg(feature = "oracle")]
+    fn against_headers(compiler: &str, includes: &str) -> Option<Vec<Option<bool>>> {
+        use std::io::Write;
+        // One line a row, so the line of an error is the row it is about.
+        let mut unit = format!("{includes}\n#line 1 \"rows\"\n");
+        for (name, sig) in KNOWN_SIGNATURES {
+            let ret = sig.ret.unwrap_or("void");
+            let mut params: Vec<&str> = sig.params.iter().map(|p| p.type_name).collect();
+            if sig.variadic {
+                params.push("...");
+            }
+            let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+            unit += &format!("_Static_assert(__builtin_types_compatible_p(__typeof__({name}), {ret} ({params})), \"declared otherwise\");");
+            if let Some((bits, signed)) = sig.ret.and_then(|r| declared_width(r, 64)) {
+                unit += &format!("_Static_assert(sizeof({ret}) * 8 == {bits} && __builtin_choose_expr(__builtin_classify_type(({ret})0) == 5, !{0}, (({ret})-1 < ({ret})0) == {0}), \"another width\");", u8::from(signed));
+            }
+            unit += "\n";
+        }
+        let mut child = std::process::Command::new(compiler)
+            .args(["-x", "c", "-std=gnu17", "-fsyntax-only", "-fno-diagnostics-show-caret", "-"])
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .ok()?;
+        child.stdin.take().expect("piped").write_all(unit.as_bytes()).expect("the unit is read");
+        let out = child.wait_with_output().expect("the compiler ends");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let mut rows = vec![Some(true); KNOWN_SIGNATURES.len()];
+        for line in said.lines().filter(|l| l.contains("error:")) {
+            let at = line.strip_prefix("rows:").and_then(|l| l.split(':').next()?.parse::<usize>().ok());
+            let row = at.and_then(|n| rows.get_mut(n - 1)).unwrap_or_else(|| panic!("{compiler}: an error about no row: {line}"));
+            if line.contains("undeclared") {
+                *row = None;
+            } else if row.is_some() {
+                *row = Some(false);
+            }
+        }
+        assert_eq!(out.status.success(), rows.iter().all(|r| *r == Some(true)), "{compiler}: {said}");
+        Some(rows)
+    }
+
+    /// Every row is what the header that declares the function says: how many it takes, of
+    /// what types, whether it is variadic, what it returns and how wide that is. The C
+    /// library's by glibc's headers and again by the Windows ones, which declare the same
+    /// functions; the rest by the Windows ones. `fwrite` stood here with three parameters.
+    #[cfg(feature = "oracle")]
+    #[test]
+    fn every_row_is_what_the_headers_declare() {
+        let c = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>";
+        let windows = format!("#include <windows.h>\n{c}");
+        let sources = [("gcc", c), ("x86_64-w64-mingw32-gcc", windows.as_str())];
+        let said: Vec<_> = sources
+            .iter()
+            .filter_map(|(compiler, includes)| {
+                let rows = against_headers(compiler, includes);
+                if rows.is_none() {
+                    eprintln!("{compiler}: skipped, not installed");
+                }
+                Some((*compiler, rows?))
+            })
+            .collect();
+        assert!(!said.is_empty(), "no compiler to ask");
+        let wrong: Vec<String> = said
+            .iter()
+            .flat_map(|(compiler, rows)| KNOWN_SIGNATURES.iter().zip(rows).filter(|(_, r)| **r == Some(false)).map(move |((name, _), _)| format!("{name} ({compiler})")))
+            .collect();
+        // These two stand at the four a Win64 call passes in registers; the header has seven.
+        let held = ["CreateFileW (x86_64-w64-mingw32-gcc)", "CreateFileA (x86_64-w64-mingw32-gcc)"];
+        let wrong: Vec<String> = wrong.into_iter().filter(|w| !held.contains(&w.as_str())).collect();
+        assert!(wrong.is_empty(), "declared otherwise: {wrong:?}");
+        if said.len() == sources.len() {
+            let unseen: Vec<_> = KNOWN_SIGNATURES.iter().enumerate().filter(|(i, _)| said.iter().all(|(_, rows)| rows[*i].is_none())).map(|(_, (name, _))| *name).collect();
+            assert!(unseen.is_empty(), "declared by no header: {unseen:?}");
+        }
     }
 
     #[test]
