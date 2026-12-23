@@ -1054,6 +1054,13 @@ fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::Symbo
 /// printable, terminated within a window, and not too short to be a coincidence.
 /// An address no kind holds gets no entry.
 fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<String> {
+    // A length is a read of all the image's code, so it is asked for only where the
+    // shortest literal there is could start: with fewer characters than that, no
+    // length makes one. Without this any constant in an address (a field's offset,
+    // a float in `.rdata`) paid it, for a function that prints no literal at all.
+    if matches!(ends, crate::StringEnds::Length(_)) {
+        read_counted(source, va, MIN_STRING_LEN as u64)?;
+    }
     let object = ends.objects().and_then(|objects| {
         let text = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
         let text = literal_text(utf16le_units(&text))?;
@@ -2249,6 +2256,29 @@ mod tests {
         for ends in [&crate::StringEnds::Nul, &crate::StringEnds::NotRead] {
             assert_eq!(read_literal(&snap, 0x2200, ends).as_deref(), Some("\"PlantedNarrow\""));
         }
+    }
+
+    /// The image's references are a read of all its code, asked for only where the
+    /// bytes could start a literal. Any constant in an address asked for them, so a
+    /// function that prints no literal cost seconds on a large image: a small
+    /// number, a wide string, text shorter than a literal, an address nothing holds.
+    #[test]
+    fn lengths_are_read_only_where_a_literal_could_start() {
+        let (snap, _) = planted_literals(vec![0xc3]);
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ends = {
+            let asked = std::sync::Arc::clone(&asked);
+            crate::StringEnds::Length(std::sync::Arc::new(crate::StatedLengths::when_asked(move || {
+                asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                [(0x2200, 7, crate::CutKind::CodePair, 0x1000)].into_iter().collect()
+            })))
+        };
+        for (va, why) in [(0x8, "a field's offset"), (0x2100, "a wide string"), (0x220b, "two characters and a NUL"), (0x9000, "nothing is mapped there")] {
+            assert_eq!(read_literal(&snap, va, &ends), None, "{why}");
+            assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 0, "the image's references were read for {va:#x}, where no literal starts: {why}");
+        }
+        assert_eq!(read_literal(&snap, 0x2200, &ends).as_deref(), Some("\"Planted\""));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "and are read where one does");
     }
 
     /// The references `strings` cuts by, as the decompiler is handed them.
