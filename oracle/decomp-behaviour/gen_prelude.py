@@ -37,8 +37,29 @@ static inline R128 bh_lo(R128 a,uint64_t lo){return (a>>64<<64)|lo;}
 #define SD2(n,e) static inline R128 n(R128 a,R128 b){double x=bh_b2d((uint64_t)a),y=bh_b2d((uint64_t)b);(void)x;(void)y;return bh_lo(a,bh_d2b(e));}
 #define SS2(n,e) static inline R128 n(R128 a,R128 b){float x=bh_b2f((uint32_t)a),y=bh_b2f((uint32_t)b);(void)x;(void)y;return (a>>32<<32)|bh_f2b(e);}
 SD2(__addsd,x+y) SD2(__subsd,x-y) SD2(__mulsd,x*y) SD2(__divsd,x/y) SD2(__minsd,x<y?x:y) SD2(__maxsd,x>y?x:y)
-SS2(__addss,x+y) SS2(__subss,x-y) SS2(__mulss,x*y) SS2(__divss,x/y)
-static inline R128 __sqrtsd(R128 a){return bh_lo(a,bh_d2b(sqrt(bh_b2d((uint64_t)a))));}
+SS2(__addss,x+y) SS2(__subss,x-y) SS2(__mulss,x*y) SS2(__divss,x/y) SS2(__minss,x<y?x:y) SS2(__maxss,x>y?x:y)
+/* A number computed of one lane is that number; __movsd and __movss put it under the rest of a register, __movq under nothing. */
+static inline R128 __sqrtsd(R128 a){return bh_d2b(sqrt(bh_b2d((uint64_t)a)));}
+static inline R128 __sqrtss(R128 a){return bh_f2b(sqrtf(bh_b2f((uint32_t)a)));}
+static inline R128 __movsd(R128 a,R128 b){return bh_lo(a,(uint64_t)b);}
+static inline R128 __movss(R128 a,R128 b){return (a>>32<<32)|(uint32_t)b;}
+static inline R128 __movq(R128 a){return (uint64_t)a;}
+static inline R128 __cvtsi2ss_(int64_t x){return bh_f2b((float)x);}
+#define __cvtsi2ss(x) __cvtsi2ss_((int64_t)(x))
+#define __unpcklpd(a,b) __punpcklqdq(a,b)
+#define __unpckhpd(a,b) __punpckhqdq(a,b)
+/* Half a register: to memory, one operand, the half it stores; into a register, two. */
+#define BH_1OR2(_1,_2,n,...) n
+#define __movlpd(...) BH_1OR2(__VA_ARGS__,bh_movl2,bh_movl1)(__VA_ARGS__)
+#define __movlps(...) __movlpd(__VA_ARGS__)
+#define __movhpd(...) BH_1OR2(__VA_ARGS__,bh_movh2,bh_movh1)(__VA_ARGS__)
+#define __movhps(...) __movhpd(__VA_ARGS__)
+#define __movlhps(a,b) bh_movh2(a,b)
+static inline R128 bh_movl1(R128 a){return (uint64_t)a;}
+static inline R128 bh_movh1(R128 a){return a>>64;}
+static inline R128 bh_movl2(R128 a,R128 b){return bh_lo(a,(uint64_t)b);}
+static inline R128 bh_movh2(R128 a,R128 b){return (b<<64)|(uint64_t)a;}
+static inline R128 __movhlps(R128 a,R128 b){return bh_lo(a,(uint64_t)(b>>64));}
 static inline R128 __cvtsi2sd_(int64_t x){return bh_d2b((double)x);}
 #define __cvtsi2sd(x) __cvtsi2sd_((int64_t)(x))
 static inline int64_t __cvttsd2si(R128 a){return _mm_cvttsd_si64(_mm_castsi128_pd(_mm_set_epi64x(0,(int64_t)(uint64_t)a)));}
@@ -93,7 +114,7 @@ static inline uint64_t __pmovmskb(R128 a){return (uint32_t)_mm_movemask_epi8(bh_
 #define VS(n,e) static inline R128 n(R128 a,uint64_t c){__m128i x=bh_x(a);__m128i co=_mm_cvtsi64_si128((long long)c);return bh_r(e(x,co));}
 VS(__pslld,_mm_sll_epi32) VS(__psrld,_mm_srl_epi32) VS(__psrad,_mm_sra_epi32) VS(__psllq,_mm_sll_epi64) VS(__psrlq,_mm_srl_epi64) VS(__psllw,_mm_sll_epi16) VS(__psrlw,_mm_srl_epi16) VS(__psraw,_mm_sra_epi16)
 static inline R128 __psrldq(R128 a,int c){return c>15?0:a>>(8*c);} static inline R128 __pslldq(R128 a,int c){return c>15?0:a<<(8*c);}
-static inline R128 __pshufd(R128 d,R128 a,int imm){uint32_t s[4],o[4];memcpy(s,&a,16);for(int i=0;i<4;i++)o[i]=s[(imm>>(2*i))&3];R128 r;memcpy(&r,o,16);return r;}
+static inline R128 __pshufd(R128 a,int imm){uint32_t s[4],o[4];memcpy(s,&a,16);for(int i=0;i<4;i++)o[i]=s[(imm>>(2*i))&3];R128 r;memcpy(&r,o,16);return r;}
 #define PD2(n,op) static inline R128 n(R128 a,R128 b){double x[2],y[2];memcpy(x,&a,16);memcpy(y,&b,16);x[0]=x[0] op y[0];x[1]=x[1] op y[1];R128 r;memcpy(&r,x,16);return r;}
 #define PS2(n,op) static inline R128 n(R128 a,R128 b){float x[4],y[4];memcpy(x,&a,16);memcpy(y,&b,16);for(int i=0;i<4;i++)x[i]=x[i] op y[i];R128 r;memcpy(&r,x,16);return r;}
 PD2(__addpd,+) PD2(__subpd,-) PD2(__mulpd,*) PD2(__divpd,/) PS2(__addps,+) PS2(__subps,-) PS2(__mulps,*) PS2(__divps,/)

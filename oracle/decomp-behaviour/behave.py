@@ -2,7 +2,7 @@
 """Behaviour: each body the engine prints, compiled with one prelude, run against the original on generated inputs.
 
 Usage: behave.py ENGINE OUTDIR [--only SET]
-`--only muldiv` (or `callargs`, `atomics`) runs one set outside the default run instead (`ONLY` below).
+`--only muldiv` (or `callargs`, `atomics`, `lanes`) runs one set outside the default run instead (`ONLY` below).
 Builds the libraries, asks ENGINE for every function of each (`function discover`, then one `decomp pseudo` per start,
 each under `ulimit -v 4194304` in a project of its own), and prints the counts per set. Everything goes under OUTDIR:
 results.json, functions.tsv (one line per function per build, what `report.py` reads), lib/, bodies/, runs/.
@@ -10,7 +10,7 @@ results.json, functions.tsv (one line per function per build, what `report.py` r
 Level 0: the body exactly as printed, prelude only (does it compile).
 Level 1: the same text through one mechanical layer, each rule counted per body:
   ssa      x.N -> x_N (no C identifier holds a dot)
-  undecl   an identifier used and never declared gets a declaration: 128-bit for xmmN, the entry value for rdi..r9
+  undecl   an identifier used and never declared gets a declaration: 128-bit for xmmN and a name the body loads sixteen bytes into, the entry value for rdi..r9
            and their .0, a scratch frame for rsp/rbp, else uint64_t = 0
   star     unary * on an integer: reads as *(uint64_t*)
   bits     double/float in a signature mean the register bits the intrinsics return
@@ -45,14 +45,15 @@ HELD = {  # kinds, source return bits (0 void), returns a string
     "h_isqrt": ("v", 32), "h_clamp": ("vvv", 32), "h_bsearch": ("Snn", 64), "h_isort": ("bn", 0), "h_bitrev": ("v", 32), "h_atol": ("s", 64), "h_hexval": ("v", 32), "h_utf8len": ("c", 32), "h_sum32": ("bn", 64), "h_max32": ("bn", 32),
     "h_struct": ("b", 64), "h_struct_set": ("bv", 0), "h_day": ("n", 32), "h_fall": ("vv", 32), "h_trace": ("bm", 64), "h_div10": ("v", 32), "h_mod7": ("v", 32), "h_udiv1000": ("v", 32), "h_rotl": ("vv", 32), "h_cmp3": ("vv", 32), "h_abs": ("v", 32),
     "h_satadd": ("vv", 32), "h_toupper": ("c", 8), "h_ispow2": ("v", 32), "h_bswap": ("v", 64), "h_count_eq": ("Bnc", 32), "h_fill16": ("bnc", 0), "h_collatz": ("v", 64), "h_call3": ("vv", 32), "h_call_loop": ("v", 32), "h_table": ("v", 32), "h_name": ("n", 64),
+    "ln_int_d": ("bv", 0), "ln_long_d": ("bv", 0), "ln_int_f": ("bv", 0), "ln_widen": ("b", 0), "ln_narrow": ("b", 0), "ln_root_d": ("b", 0), "ln_root_f": ("b", 0), "ln_sum_d": ("b", 0), "ln_sum_f": ("b", 0), "ln_move_d": ("b", 0), "ln_move_f": ("b", 0), "ln_move_q": ("b", 0), "ln_upper": ("bv", 64), "ln_low": ("bv", 64), "ln_alone": ("bv", 0), "ln_loaded": ("bv", 0), "ln_loop": ("bv", 0), "ln_choice": ("bv", 0),
     "at_xadd8": ("bv", 64), "at_xadd16": ("bv", 64), "at_xadd32": ("bv", 64), "at_xadd64": ("bv", 64), "at_xsub32": ("bv", 64), "at_add_new32": ("bv", 64), "at_add_only32": ("bv", 0), "at_release": ("b", 64), "at_swap8": ("bv", 64), "at_swap32": ("bv", 64), "at_swap64": ("bv", 64), "at_store32": ("bv", 0), "at_store_then_swap": ("bv", 64), "at_cas32": ("bvv", 64), "at_cas64": ("bvv", 64), "at_cas_seen32": ("bvv", 64), "at_cas_found32": ("bv", 64), "at_mul32": ("bv", 64), "at_max64": ("bv", 64), "at_and32": ("bv", 64), "at_or_test64": ("bv", 64), "at_xor8": ("bv", 64), "at_nand16": ("bv", 64)}
-SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c"}
+SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c"}
 LIBS = [("emu", "gcc", "-O1"), ("emu_fp", "gcc", "-O1"), ("emu_calls", "gcc", "-O1"), ("emu_switch", "gcc", "-O1"), ("emu_simd", "gcc", "-O1"),
         ("emu", "gcc", "-O2"), ("emu_fp", "gcc", "-O2"), ("emu_calls", "gcc", "-O2"), ("emu_switch", "gcc", "-O2"), ("emu_simd", "gcc", "-O2"),
         ("heldout", "gcc", "-O1"), ("heldout", "gcc", "-O2"), ("heldout", "clang", "-O2"), ("emu", "clang", "-O2"), ("emu_switch", "clang", "-O2"), ("emu_calls", "clang", "-O2")]
 
 # Sets outside the default run, one per class of operation, each at gcc and clang -O1 and -O2. Run with `--only SET`.
-ONLY = {s: [(s, c, o) for c in ("gcc", "clang") for o in ("-O1", "-O2")] for s in ("muldiv", "callargs", "atomics")}
+ONLY = {s: [(s, c, o) for c in ("gcc", "clang") for o in ("-O1", "-O2")] for s in ("muldiv", "callargs", "atomics", "lanes")}
 
 def libname(s, c, o):
     return f"{s}.{c}{o}"
@@ -252,13 +253,14 @@ def closing(text, at):
     return None
 
 
-def declare(name):
+def declare(name, body=""):
     if name in SLOTS:
         return f"uint64_t {name} = G_{name.upper()};"
     # What a register held on arrival is that, parameter or not: read as 0 it hid every forwarded argument.
     if name.endswith("_0") and name[:-2] in SLOTS:
         return f"uint64_t {name} = G_{name[:-2].upper()};"
-    if re.match(r"xmm\d+", name):
+    # A name the body gives sixteen loaded bytes, or a lane put into them, is as wide as they are.
+    if re.match(r"xmm\d+", name) or re.search(rf"\b{name} = (\*\(__m128\*\)|__movs[sd]\()", body):
         return f"bh_u128 {name} = 0;"
     if re.match(r"(rsp|rbp|esp)\b|(rsp|rbp)_\d+", name):
         return f"uint64_t {name} = (uint64_t)bh_stack + 32768;"
@@ -433,7 +435,7 @@ def compile_body(raw, own_table, kinds, src_bits, workdir, stem="b"):
             break
         changed = False
         for name in sorted(set(re.findall(r"error: [‘']([\w]+)[’'] undeclared", r.stderr))):
-            d = declare(name)
+            d = declare(name, rest)
             if d not in decls:
                 decls.append(d)
                 rules.add("undecl")
