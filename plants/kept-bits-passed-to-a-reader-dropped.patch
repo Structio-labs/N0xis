@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/callee.rs b/crates/n0xis-core/src/callee.rs
+index 09fb7a3..3e62757 100644
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -684,7 +684,7 @@ fn resolve(ctx: &Ctx, id: Option<&str>, shape: &Shape, depth: u8) -> Takes {
+ /// Whether the callee of `f`, known to take that argument, looks at any of the bits
+ /// passed to it.
+ fn reads_part(ctx: &Ctx, id: Option<&str>, f: &Forward, depth: u8) -> bool {
+-    f.part.is_none_or(|bits| bits & looks_at(ctx, id, f.callee, f.at, depth) != 0)
++    f.part.is_none()
+ }
+ 
+ /// The bits `callee` looks at of its argument `at`, asked down as [`takes_of`] is.

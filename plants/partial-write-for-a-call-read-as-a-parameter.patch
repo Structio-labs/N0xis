@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/callee.rs b/crates/n0xis-core/src/callee.rs
+index 09fb7a3..014c57c 100644
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -584,7 +584,7 @@ fn own_slot(pos: usize, a: &MicroExpr, arg_regs: &[&str]) -> bool {
+ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, arg_regs: &[&str]) -> (BTreeSet<String>, Vec<Forward>) {
+     // A byte written into a register for a call to take keeps the rest of what came
+     // in, and whether that is read is for the callee to say.
+-    let kept = crate::demand::kept_only_for_calls(blocks, ctx.arch.stack_pointer(), arg_regs);
++    let kept: Option<(Vec<SsaBlock>, Vec<crate::demand::KeptForCall<'_>>)> = None;
+     let mut used = collect_definite_param_regs(kept.as_ref().map_or(blocks, |(without, _)| without), flow);
+     used.extend(flow.moved.iter().cloned());
+     // Propagation drops a store nothing loads, and storing it did read the register.

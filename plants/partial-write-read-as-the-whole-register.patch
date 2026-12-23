@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+index a7a944d..fbe88ed 100644
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -415,7 +415,8 @@ fn const_fold_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) ->
+ /// What a definition keeps of an earlier value where no reader looks
+ /// ([`crate::demand`]).
+ fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp: Option<&'static str>, returned: n0xis_arch::Bits) -> bool {
+-    let parts = crate::demand::unseen_parts(blocks, sp, returned);
++    let parts: Vec<(usize, usize, MicroExpr)> = Vec::new();
++    let _ = (sp, returned);
+     let changed = !parts.is_empty();
+     for (b, i, new) in parts {
+         let s = &mut blocks[b].stmts[i];

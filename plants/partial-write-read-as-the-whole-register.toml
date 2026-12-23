@@ -1,0 +1,6 @@
+why = "`setae r8b` keeps the rest of r8; counted as a read where nothing looks at the rest, it gives the function a parameter nobody passes, and every function that passes r8 on to it the same one."
+package = "n0xis-core"
+target = "lib"
+test = "typeinfer::tests::a_byte_written_into_a_register_reads_it_only_where_the_rest_is_looked_at"
+message = "only the byte written is used"
+breaks = ["crates/n0xis-core/src/optimize.rs: unseen_bits_round"]

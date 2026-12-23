@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index f6cc005..be61ae0 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -480,7 +480,6 @@ fn whatever_it_held(instr: &Instruction) -> Option<i128> {
+         M::Psubb | M::Psubw | M::Psubd | M::Psubq | M::Vpsubb | M::Vpsubw | M::Vpsubd | M::Vpsubq => 0,
+         M::Pcmpgtb | M::Pcmpgtw | M::Pcmpgtd | M::Pcmpgtq => 0,
+         M::Vpcmpgtb | M::Vpcmpgtw | M::Vpcmpgtd | M::Vpcmpgtq => 0,
+-        M::Pcmpeqb | M::Pcmpeqw | M::Pcmpeqd | M::Pcmpeqq => -1,
+         // The EVEX form writes a mask register: a bit a lane, not the whole of it.
+         M::Vpcmpeqb | M::Vpcmpeqw | M::Vpcmpeqd | M::Vpcmpeqq if is_vector_reg(instr.op0_register()) => -1,
+         _ => return None,

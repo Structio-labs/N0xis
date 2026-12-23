@@ -1,0 +1,6 @@
+why = "A Rust function named after its module repeats it as a constructor repeats its class: 593 functions of one rustc image had a module for the type of their first argument."
+package = "n0xis-core"
+target = "lib"
+test = "classlayout::tests::a_rust_function_named_after_its_module_has_no_class"
+message = "a path of modules"
+breaks = ["crates/n0xis-core/src/classlayout.rs: ctor_class_in"]

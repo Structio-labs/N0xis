@@ -1,0 +1,6 @@
+why = "`pcmpeqd xmm1,xmm1` writes all ones whatever xmm1 held; read as a compare it is a double parameter, and on Win64 it hides the pointer passed in that position."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::an_operation_on_one_register_that_ignores_it_is_a_constant"
+message = "pcmpeqd xmm1, xmm1"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: whatever_it_held"]

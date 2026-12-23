@@ -1,0 +1,6 @@
+why = "The other direction: what a byte write keeps is a real parameter where the callee looks at it (a struct passed in a register with one field replaced), and dropping it loses a true parameter in silence."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_byte_written_for_a_call_makes_no_parameter_of_the_rest_of_the_register"
+message = "the callee reads all of it"
+breaks = ["crates/n0xis-core/src/callee.rs: reads_part"]

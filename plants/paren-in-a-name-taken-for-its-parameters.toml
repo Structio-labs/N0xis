@@ -1,0 +1,6 @@
+why = "A name with a unit type, a tuple or a function pointer among its generics was taken for a complete prototype and printed with neither parameters nor a return type: 15 511 of 70 804 procedures of one rustc image."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_paren_inside_a_name_is_not_its_parameter_list"
+message = "run_if"
+breaks = ["crates/n0xis-core/src/decomp.rs: format_signature"]

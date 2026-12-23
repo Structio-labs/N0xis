@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+index 2972ffd..9564478 100644
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -546,9 +546,6 @@ pub(crate) fn render_callee_name(name: &str) -> String {
+     // A name that comes qualified — a PDB procedure's, a recovered class's method —
+     // is what demangling the other names gives. Made an identifier, one output named
+     // `core::str::len` and `core__str__iter__impl_0__advance_by` side by side.
+-    if !name.contains('!') && name.contains("::") {
+-        return name.to_string();
+-    }
+     mangle_call_name(name)
+ }
+ 

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index eaf0e33..5f73465 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -566,7 +566,7 @@ fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, n
+     // exports. When the name carries its own arg list, use it verbatim — and
+     // only then: a `(` elsewhere in it is a part of the name.
+     if let Some(n) = name
+-        && crate::demangle::parameter_list(n).is_some()
++        && n.contains('(')
+     {
+         return n.to_string();
+     }

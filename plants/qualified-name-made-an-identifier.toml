@@ -1,0 +1,6 @@
+why = "A PDB procedure's name comes qualified, no demangler changes it, and made a C identifier it prints with `__` beside names printed with `::` in one body."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_qualified_name_prints_as_a_demangled_one_does"
+message = "as the PDB writes it"
+breaks = ["crates/n0xis-core/src/render.rs: render_callee_name"]

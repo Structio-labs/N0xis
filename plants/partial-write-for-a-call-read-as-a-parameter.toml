@@ -1,0 +1,6 @@
+why = "The lift hands every call the convention's registers, so a byte written into one before any call was a read of what the caller left in the rest of it."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_byte_written_for_a_call_makes_no_parameter_of_the_rest_of_the_register"
+message = "the callee takes nothing"
+breaks = ["crates/n0xis-core/src/callee.rs: read_here"]

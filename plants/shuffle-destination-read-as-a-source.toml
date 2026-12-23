@@ -1,0 +1,6 @@
+why = "`pshufd xmm1, xmm0, 68` only writes xmm1; counted among its sources because the encoding is the legacy one, a hash that spreads its seed had two double parameters."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::an_operation_on_one_register_that_ignores_it_is_a_constant"
+message = "the destination is only written"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: vec_sources"]

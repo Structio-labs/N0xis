@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/demand.rs b/crates/n0xis-core/src/demand.rs
+index 89431b5..2d9431f 100644
+--- a/crates/n0xis-core/src/demand.rs
++++ b/crates/n0xis-core/src/demand.rs
+@@ -71,7 +71,7 @@ fn operand_bits(op: BinOp, l: &MicroExpr, r: &MicroExpr, d: Bitset) -> (Bitset,
+         BinOp::And => (maybe_ones(r).map_or(d, |c| d & c), maybe_ones(l).map_or(d, |c| d & c)),
+         BinOp::Or => (constant(r).map_or(d, |c| d & !c), constant(l).map_or(d, |c| d & !c)),
+         BinOp::Xor => (d, d),
+-        BinOp::Add | BinOp::Sub | BinOp::Mul => (up_to_highest(d), up_to_highest(d)),
++        BinOp::Add | BinOp::Sub | BinOp::Mul => (d, d),
+         BinOp::Shl => match shift_count(r) {
+             Some(n) if d & TOP == 0 => (d >> n, EVERY),
+             Some(n) => ((d >> n) | !(EVERY >> (n + 1)), EVERY),

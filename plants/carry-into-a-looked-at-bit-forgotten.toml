@@ -1,0 +1,6 @@
+why = "A bit of a sum depends on every bit below it through the carry; asked of the same bit alone, a masked operand is dropped that the result was computed from, and the body states another value."
+package = "n0xis-core"
+target = "lib"
+test = "demand::tests::what_is_dropped_never_changes_what_is_looked_at"
+message = "looked at"
+breaks = ["crates/n0xis-core/src/demand.rs: operand_bits"]

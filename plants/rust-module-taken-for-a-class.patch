@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/classlayout.rs b/crates/n0xis-core/src/classlayout.rs
+index 3483bb5..a4c3ce1 100644
+--- a/crates/n0xis-core/src/classlayout.rs
++++ b/crates/n0xis-core/src/classlayout.rs
+@@ -246,9 +246,6 @@ pub(crate) fn ctor_class(ctx: &Ctx, va: Va) -> Option<String> {
+ /// for the type of their first argument. Rust has no constructors to miss.
+ pub(crate) fn ctor_class_in(symbol: &str) -> Option<String> {
+     let bare = symbol.rsplit('!').next().unwrap_or(symbol);
+-    if crate::demangle::is_rust(bare) {
+-        return None;
+-    }
+     let name = crate::demangle::qualified_name_only(bare).unwrap_or_else(|| crate::demangle::without_parameters(bare).to_string());
+     Some(ctor_class_of(&name)?.to_string())
+ }
