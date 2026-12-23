@@ -1,0 +1,6 @@
+why = "A register holds many values in turn; the fields of the one a method was called on say nothing of the others."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_register_written_again_has_no_field_of_this"
+message = "two writes to another object"
+breaks = ["crates/n0xis-core/src/decomp.rs: DecompPass::run"]

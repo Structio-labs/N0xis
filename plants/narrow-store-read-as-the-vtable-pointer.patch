@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+index 60af5d3..7c0f9f6 100644
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -754,7 +754,7 @@ impl Place {
+             Place::Local { name, .. } => format!("*({ty}*)&{name}"),
+             Place::NamedField(text) => text,
+             Place::Field(text) => format!("*({ty}*)&{text}"),
+-            Place::VtablePointer { base } if names.word_bits.is_none_or(|word| word == access.bits()) => format!("{base}->vftable"),
++            Place::VtablePointer { base } if names.word_bits.is_none_or(|word| word >= access.bits()) => format!("{base}->vftable"),
+             Place::Pointee { base } | Place::VtablePointer { base } => format!("*({ty}*){base}"),
+         }
+     }

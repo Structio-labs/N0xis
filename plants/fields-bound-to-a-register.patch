@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 6fee665..380d014 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -342,7 +342,7 @@ impl Pass for DecompPass {
+                 // some other value, and has no field of the parameter's.
+                 let tystr = match holders.get(&rt.base_var) {
+                     Some(param) => param_ty.get(param).map(|s| s.to_string()),
+-                    None if param_ty.contains_key(root) => None,
++                    None if param_ty.contains_key(root) => param_ty.get(root).map(|s| s.to_string()),
+                     None => input.var_types.get(root).cloned(),
+                 };
+                 if let Some(tystr) = tystr {
