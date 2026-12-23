@@ -1,0 +1,6 @@
+why = "the first command over an image formats every instruction of it to throw the text away: 8 s on a 60 MB program, with the same answer"
+package = "n0xis-core"
+target = "lib"
+test = "sweep::tests::the_index_is_built_without_text"
+message = "the index's sweep made the text of every instruction"
+breaks = ["crates/n0xis-core/src/xref.rs: build_xref_index_in"]

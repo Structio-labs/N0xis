@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-pipeline/src/lib.rs b/crates/n0xis-pipeline/src/lib.rs
+index 85c328a..d0ee6c7 100644
+--- a/crates/n0xis-pipeline/src/lib.rs
++++ b/crates/n0xis-pipeline/src/lib.rs
+@@ -480,7 +480,7 @@ pub fn discovered_cached(ctx: &Ctx, start: Va, size: usize, label: &str) -> Resu
+ /// [`discover_cache_generation`] gives.
+ fn literal_refs_generation(fingerprint: &str) -> String {
+     let mut h = std::collections::hash_map::DefaultHasher::new();
+-    fingerprint.hash(&mut h);
++    let _ = fingerprint;
+     format!("literals{LITERAL_REFS_FORMAT}-{:08x}-", h.finish() as u32)
+ }
+ 

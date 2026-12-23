@@ -1,0 +1,6 @@
+why = "a field's offset asks for the lengths of the whole image, so a function that prints no literal pays seconds for a read of all the code"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::lengths_are_read_only_where_a_literal_could_start"
+message = "the image's references were read for"
+breaks = ["crates/n0xis-core/src/decomp.rs: read_literal"]

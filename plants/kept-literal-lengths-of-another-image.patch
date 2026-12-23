@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-pipeline/src/lib.rs b/crates/n0xis-pipeline/src/lib.rs
+index 85c328a..0faa721 100644
+--- a/crates/n0xis-pipeline/src/lib.rs
++++ b/crates/n0xis-pipeline/src/lib.rs
+@@ -530,7 +530,7 @@ pub fn literal_refs_kept(source: &dyn MemorySource, read: impl FnOnce() -> Optio
+     let generation = literal_refs_generation(&analysis_fingerprint());
+     let mut h = std::collections::hash_map::DefaultHasher::new();
+     "literal-refs".hash(&mut h);
+-    id.hash(&mut h);
++    let _ = id;
+     let key = format!("{generation}{:016x}", h.finish());
+     static SWEPT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+     SWEPT.get_or_init(|| {

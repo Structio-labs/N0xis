@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-frontend/src/strings_caps.rs b/crates/n0xis-frontend/src/strings_caps.rs
+index 13e6e56..0e45d15 100644
+--- a/crates/n0xis-frontend/src/strings_caps.rs
++++ b/crates/n0xis-frontend/src/strings_caps.rs
+@@ -446,7 +446,7 @@ fn scan(src: &Src, ranges: Vec<ReadRange>, min: usize, encodings: &[StringEncodi
+     // Asked of the whole image as the decompiler asks, the references are the ones
+     // it reads, kept or fresh; of less (a range, a section, longer runs only) they
+     // are this question's own.
+-    let (literal_cuts, refs) = if whole_image(src).is_some_and(|whole| whole.is(&ranges, min, encodings)) {
++    let (literal_cuts, refs) = if whole_image(src).is_some_and(|whole| whole.is(&ranges, min, encodings) || min > 0) {
+         image_refs(src, || Some(&text))
+     } else {
+         literal_refs(src, &text)

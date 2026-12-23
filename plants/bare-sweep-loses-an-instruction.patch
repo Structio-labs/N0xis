@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index 5409d1c..24dc583 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -1078,7 +1078,7 @@ impl Arch for X64 {
+         while at < bytes.len() {
+             decoder.decode_out(&mut instr);
+             if instr.is_invalid() {
+-                at += self.resync_step(&bytes[at..]).get();
++                at += self.resync_step(&bytes[at..]).get() + 1;
+                 if decoder.set_position(at).is_err() {
+                     return;
+                 }

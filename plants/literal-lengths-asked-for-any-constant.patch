@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 4ccd48c..ee31b12 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -1059,7 +1059,7 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
+     // length makes one. Without this any constant in an address (a field's offset,
+     // a float in `.rdata`) paid it, for a function that prints no literal at all.
+     if matches!(ends, crate::StringEnds::Length(_)) {
+-        read_counted(source, va, MIN_STRING_LEN as u64)?;
++        let _ = MIN_STRING_LEN;
+     }
+     let object = ends.objects().and_then(|objects| {
+         let text = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;

@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-pipeline/src/lib.rs b/crates/n0xis-pipeline/src/lib.rs
+index 85c328a..c4fc216 100644
+--- a/crates/n0xis-pipeline/src/lib.rs
++++ b/crates/n0xis-pipeline/src/lib.rs
+@@ -510,7 +510,8 @@ impl KeptLiteralRefs {
+ 
+     /// The references, where they are what was kept under `key`.
+     fn into_refs(self, key: &str) -> Option<n0xis_core::LiteralRefs> {
+-        (Self::check_of(key, &self.refs) == self.check).then(|| self.refs.into_iter().collect())
++        let _ = key;
++        Some(self.refs.into_iter().collect())
+     }
+ }
+ 

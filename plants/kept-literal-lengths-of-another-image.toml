@@ -1,0 +1,6 @@
+why = "one project holds several images, and the lengths of one cut the literals of another at addresses that happen to hold text"
+package = "n0xis-pipeline"
+target = "lib"
+test = "tests::kept_literal_references_are_the_fresh_ones_and_one_images"
+message = "another image was answered from this one's references"
+breaks = ["crates/n0xis-pipeline/src/lib.rs: literal_refs_kept"]

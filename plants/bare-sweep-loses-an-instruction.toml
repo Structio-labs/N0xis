@@ -1,0 +1,6 @@
+why = "a sweep without text that steps past bad bytes by another rule than the one with it loses real references after every jump table and data island, and only the index would show it"
+package = "n0xis-core"
+target = "lib"
+test = "sweep::tests::an_instruction_without_text_is_the_same_instruction"
+message = "is another without its text"
+breaks = ["crates/n0xis-arch/src/x64.rs: X64::visit_range"]

@@ -1,0 +1,6 @@
+why = "a rule for reading lengths that a new build corrects goes on answering from what the old build kept, for as long as the project lives"
+package = "n0xis-pipeline"
+target = "lib"
+test = "tests::a_stale_literal_references_key_is_ignored"
+message = "answered for this one"
+breaks = ["crates/n0xis-pipeline/src/lib.rs: literal_refs_generation"]

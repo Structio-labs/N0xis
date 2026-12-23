@@ -1,0 +1,6 @@
+why = "every new function that prints a literal reads all the image's code again: 9 to 14 s each on a 60 MB program, where the answers are right and only the time says so"
+package = "n0xis-pipeline"
+target = "lib"
+test = "tests::kept_literal_references_are_the_fresh_ones_and_one_images"
+message = "the image's references were read again, though they are kept"
+breaks = ["crates/n0xis-pipeline/src/lib.rs: literal_refs_kept"]

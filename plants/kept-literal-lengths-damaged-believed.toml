@@ -1,0 +1,6 @@
+why = "a kept file damaged inside a number still parses, and a length read from it cuts a literal in the wrong place, on every decompile of the image, with nothing to say so"
+package = "n0xis-pipeline"
+target = "lib"
+test = "tests::damaged_literal_references_are_read_afresh"
+message = "a damaged entry was an answer"
+breaks = ["crates/n0xis-pipeline/src/lib.rs: KeptLiteralRefs::into_refs"]

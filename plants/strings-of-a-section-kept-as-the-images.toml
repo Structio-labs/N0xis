@@ -1,0 +1,9 @@
+why = "`strings` of a section, a range or longer runs reads the references of less than the image; kept under the image's key they are taken for all of them, and every later answer of the image, `strings` and decompiled, cuts by those alone"
+package = "n0xis-cli"
+test = "kept_references_answer_as_fresh_ones_do"
+message = "a narrower question kept its own references"
+breaks = ["crates/n0xis-frontend/src/strings_caps.rs: scan"]
+
+cargo = ["--features", "oracle"]
+[target]
+test = "a_literal_prints_with_the_length_its_image_states"

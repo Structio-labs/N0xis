@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-pipeline/src/lib.rs b/crates/n0xis-pipeline/src/lib.rs
+index 85c328a..652c627 100644
+--- a/crates/n0xis-pipeline/src/lib.rs
++++ b/crates/n0xis-pipeline/src/lib.rs
+@@ -544,7 +544,7 @@ pub fn literal_refs_kept(source: &dyn MemorySource, read: impl FnOnce() -> Optio
+     }
+     let refs = read()?;
+     if let Ok(json) = serde_json::to_string(&KeptLiteralRefs::new(&key, refs.rows().collect())) {
+-        let _ = n0xis_project::store::LITERAL_REFS.put(&key, &json);
++        let _ = json;
+     }
+     Some(refs)
+ }
