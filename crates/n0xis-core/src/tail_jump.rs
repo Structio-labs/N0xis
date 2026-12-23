@@ -208,7 +208,9 @@ impl Address<'_> {
             (false, 0) => Place::Image { at, indexed: false },
             // An object's slot is a small number past a pointer: past the first page, the
             // number is an address in the image and the pointer is an index.
-            (false, 1) if !scaled && (at < 0x1000 || !self.ctx.source.contains(Va(at))) => Place::Object,
+            // A pointer to a virtual method is an offset in bytes past the object's table of
+            // them, two values added as they are (`[rdx+rax-1]`).
+            (false, 1 | 2) if !scaled && (at < 0x1000 || at >> 63 == 1 || !self.ctx.source.contains(Va(at))) => Place::Object,
             // An index and a number: the number is the table's address.
             (false, 1) => Place::Image { at, indexed: true },
             _ => Place::Unknown,
@@ -412,5 +414,17 @@ mod tests {
         assert_eq!(tails_among_functions(&code(0x1011), &[]), 0, "names a label");
         assert_eq!(tails_among_functions(&code(0x2000), &[0x1100, 0]), 1, "names data that holds a function");
         assert_eq!(tails_among_functions(&code(0x2000), &[0x1100, 0x1011]), 0, "names data that holds a label");
+    }
+
+    /// A call through a pointer to a member, as `std::call_once` of libstdc++ makes it: the
+    /// function's address, or an odd offset into the object's table of virtual ones, `mov
+    /// rax,rsi; test al,1; je +8; mov rdx,[rdi]; mov rax,[rdx+rax-1]; jmp rax`. A table read
+    /// with a scaled index through a pointer that is given, `[rdx+rax*8]`, may be any.
+    #[test]
+    fn a_call_through_a_pointer_to_a_member_is_a_tail_call() {
+        let member = [0x48, 0x89, 0xf0, 0xa8, 0x01, 0x74, 0x08, 0x48, 0x8b, 0x17, 0x48, 0x8b, 0x44, 0x02, 0xff, 0xff, 0xe0];
+        assert_eq!(tails_among_functions(&member, &[]), 1);
+        let scaled = [0x48, 0x89, 0xf0, 0xa8, 0x01, 0x74, 0x07, 0x48, 0x8b, 0x17, 0x48, 0x8b, 0x04, 0xc2, 0xff, 0xe0];
+        assert_eq!(tails_among_functions(&scaled, &[]), 0);
     }
 }
