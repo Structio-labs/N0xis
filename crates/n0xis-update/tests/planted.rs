@@ -550,6 +550,10 @@ fn a_redirect_over_https_is_followed_and_a_loop_is_bounded() {
     assert!(hops <= 4, "{hops} requests for a limit of 3 redirects");
 }
 
+/// Longer than a limit of 300 ms takes on a machine busy with other work (8 s, once), and shorter
+/// than a wait the limit does not end: the bench's own limits are a minute, the server's silence two.
+const LIMITED: Duration = Duration::from_secs(30);
+
 #[test]
 fn a_silent_server_ends_in_a_refusal_within_the_bound() {
     let b = Bench::new("silent");
@@ -559,7 +563,7 @@ fn a_silent_server_ends_in_a_refusal_within_the_bound() {
     let updater = b.updater_with(vec![b.server.url("/manifest.json")], Trust::of_keys(&[public(&b.key)]), quick);
     let start = Instant::now();
     b.refused(updater.update(), Why::ManifestUnavailable);
-    assert!(start.elapsed() < Duration::from_secs(4), "took {:?} against a bound of 300 ms", start.elapsed());
+    assert!(start.elapsed() < LIMITED, "took {:?} against a bound of 300 ms", start.elapsed());
 }
 
 #[test]
@@ -571,7 +575,7 @@ fn a_body_that_stalls_ends_in_a_refusal_within_the_bound() {
     let updater = b.updater_with(vec![b.server.url("/manifest.json")], Trust::of_keys(&[public(&b.key)]), quick);
     let start = Instant::now();
     b.refused(updater.update(), Why::DownloadFailed);
-    assert!(start.elapsed() < Duration::from_secs(4), "took {:?} against a bound of 300 ms", start.elapsed());
+    assert!(start.elapsed() < LIMITED, "took {:?} against a bound of 300 ms", start.elapsed());
 }
 
 #[test]
@@ -1852,7 +1856,7 @@ fn within_a_bound<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -
     std::thread::spawn(move || {
         let _ = sender.send(run());
     });
-    answer.recv_timeout(Duration::from_secs(10)).expect("it hung on what was planted")
+    answer.recv_timeout(Duration::from_secs(60)).expect("it hung on what was planted")
 }
 
 #[cfg(unix)]

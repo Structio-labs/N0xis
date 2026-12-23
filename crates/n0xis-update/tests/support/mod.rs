@@ -100,6 +100,10 @@ impl Server {
     }
 }
 
+/// How long a server that says nothing keeps the line: far past any limit a test sets, so what
+/// ends the wait is the client's own limit.
+const SILENCE: Duration = Duration::from_secs(120);
+
 fn serve(stream: TcpStream, config: Arc<ServerConfig>, seen: &Mutex<Vec<String>>, table: &Mutex<HashMap<String, Reply>>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let Ok(connection) = ServerConnection::new(config) else { return };
@@ -149,11 +153,11 @@ fn serve(stream: TcpStream, config: Arc<ServerConfig>, seen: &Mutex<Vec<String>>
         }
         Reply::StallsInBody => {
             let written = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n{close}abc").and_then(|()| tls.flush());
-            std::thread::sleep(Duration::from_secs(20));
+            std::thread::sleep(SILENCE);
             written
         }
         Reply::Silent => {
-            std::thread::sleep(Duration::from_secs(20));
+            std::thread::sleep(SILENCE);
             Ok(())
         }
         Reply::Sequence(left) => {
