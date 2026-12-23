@@ -113,6 +113,14 @@ impl ResolvedSwitch {
         self.index.and_then(IndexBound::guard)
     }
 
+    /// Whether [`Self::index_reg`] holds the number of an entry where the table is read.
+    /// Where the read steps by anything but an entry's size it holds an offset in bytes,
+    /// and what the code multiplied to get it was not found: the entries are known by
+    /// their numbers, and no register is known to hold one.
+    pub fn read_by_an_index(&self) -> bool {
+        self.scale == self.entry_size
+    }
+
     /// The bytes of this switch's table, `[start, end)`, the table of its indexes with
     /// it: data, wherever they lie.
     /// MSVC puts them in the code, after the function's last instruction and mostly
@@ -1715,5 +1723,75 @@ mod tests {
         assert_eq!(first(&[]), 2, "the guard of the same sum");
         assert_eq!(first(&[(0x1018, &[0xfe])]), 0, "`lea edx, [rdi-2]`");
         assert_eq!(first(&[(0x1012, &[0xf9])]), 0, "`cmp ecx, 1`");
+    }
+
+    /// gcc's `switch` at `-O0`: the offset into the table is worked out before the read,
+    /// and either register of the read may be the table's.
+    ///
+    /// ```text
+    /// 1000: 83 7d fc 02              cmp  dword [rbp-0x4],2
+    /// 1004: 77 23                    ja   0x1029
+    /// 1006: 8b 45 fc                 mov  eax,[rbp-0x4]
+    /// 1009: 48 8d 14 85 00 00 00 00  lea  rdx,[rax*4]
+    /// 1011: 48 8d 05 e8 0f 00 00     lea  rax,[rip+..]      # 0x2000
+    /// 1018: 8b 04 02                 mov  eax,[rdx+rax]
+    /// 101b: 48 98                    cdqe
+    /// 101d: 48 8d 15 dc 0f 00 00     lea  rdx,[rip+..]      # 0x2000
+    /// 1024: 48 01 d0                 add  rax,rdx
+    /// 1027: ff e0                    jmp  rax
+    /// ```
+    const OFFSET_FIRST: [u8; 0x29] = [
+        0x83, 0x7d, 0xfc, 0x02, 0x77, 0x23, 0x8b, 0x45, 0xfc, 0x48, 0x8d, 0x14, 0x85, 0, 0, 0, 0, 0x48, 0x8d, 0x05, 0xe8, 0x0f, 0, 0, 0x8b, 0x04, 0x02, 0x48, 0x98, 0x48, 0x8d, 0x15, 0xdc, 0x0f, 0, 0,
+        0x48, 0x01, 0xd0, 0xff, 0xe0,
+    ];
+
+    #[test]
+    fn a_table_read_at_an_offset_worked_out_first_is_read_by_its_index() {
+        let targets: Vec<u64> = cases(0x1030, 6).collect();
+        let read = |code: &[u8]| {
+            let s = resolve_code(code, 0x1027, &targets, None);
+            (s.index_reg.clone(), s.read_by_an_index(), s.bound(), s.cases.len())
+        };
+        assert_eq!(read(&OFFSET_FIRST), (Some("rax".into()), true, Some(2), 3));
+        // The same read with its registers the other way round: `[rax+rdx]`.
+        let mut swapped = OFFSET_FIRST;
+        swapped[0x1a] = 0x10;
+        assert_eq!(read(&swapped), (Some("rax".into()), true, Some(2), 3), "either register may hold the table");
+        // `[rax*8]`: no index of these entries, and what the guard counts is none of them.
+        let mut eights = OFFSET_FIRST;
+        eights[0x0c] = 0xc5;
+        assert_eq!(read(&eights), (Some("rax".into()), false, None, 6), "an offset by another step is not an index");
+    }
+
+    /// clang's guard at `-O0`: the index is put in the frame, and what is left in the
+    /// register is taken down and compared in one.
+    ///
+    /// ```text
+    /// 1000: 48 8b 45 f8              mov    rax,[rbp-0x8]
+    /// 1004: 48 89 45 f0              mov    [rbp-0x10],rax
+    /// 1008: 48 83 e8 02              sub    rax,2
+    /// 100c: 77 22                    ja     0x1030
+    /// 100e: 48 8b 45 f0              mov    rax,[rbp-0x10]
+    /// 1012: 48 8d 0d e7 0f 00 00     lea    rcx,[rip+..]    # 0x2000
+    /// 1019: 48 63 04 81              movsxd rax,[rcx+rax*4]
+    /// 101d: 48 01 c8                 add    rax,rcx
+    /// 1020: ff e0                    jmp    rax
+    /// ```
+    #[test]
+    fn a_guard_that_subtracts_is_of_the_index_kept_in_the_frame() {
+        const KEPT: [u8; 0x22] = [
+            0x48, 0x8b, 0x45, 0xf8, 0x48, 0x89, 0x45, 0xf0, 0x48, 0x83, 0xe8, 0x02, 0x77, 0x22, 0x48, 0x8b, 0x45, 0xf0, 0x48, 0x8d, 0x0d, 0xe7, 0x0f, 0, 0, 0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xc8, 0xff,
+            0xe0,
+        ];
+        let targets: Vec<u64> = cases(0x1030, 6).collect();
+        let bound = |code: &[u8]| resolve_code(code, 0x1020, &targets, None).bound();
+        assert_eq!(bound(&KEPT), Some(2));
+        // Another place in the frame, and what is left after the `sub`: neither was compared.
+        let mut elsewhere = KEPT;
+        elsewhere[0x07] = 0xe0;
+        assert_eq!(bound(&elsewhere), None, "stored elsewhere");
+        let mut after = KEPT;
+        after[0x0e..0x12].copy_from_slice(&[0x90; 4]);
+        assert_eq!(bound(&after), None, "the index is what the `sub` left");
     }
 }

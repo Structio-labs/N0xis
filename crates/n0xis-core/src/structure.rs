@@ -677,42 +677,110 @@ const MAX_DISPATCH_DEFS: usize = 8;
 /// `rdi.1`, and the reader took the unmasked parameter. The IR keeps the jump's
 /// address, so the operand the table is scaled by is the version the machine uses.
 fn switch_index(ctx: &Ctx, n: usize, sw: &crate::switch::ResolvedSwitch) -> Option<SwitchIndex> {
-    let defs: HashMap<&str, &MicroExpr> = ctx
-        .blocks
+    let defs = definitions(ctx.blocks);
+    let index = rebase(ctx, table_index(ctx.blocks, &defs, n, sw)?, &defs);
+    names_hold(ctx, n, &index.value).then_some(index)
+}
+
+/// The blocks with each read table's index as the condition of the block that jumps
+/// through it: what coalescing is to take as read where the block ends, as the `switch`
+/// printed there reads it. Without it `v2 = table[v2]; switch (v2)` was printed, the index
+/// and the entry it picked under one name.
+pub(crate) fn with_switches_read(cfg: &CfgArtifact, blocks: &[SsaBlock]) -> Vec<SsaBlock> {
+    let mut out = blocks.to_vec();
+    let defs = definitions(blocks);
+    for sw in cfg.switches.iter().filter(|s| s.resolved) {
+        let Some(n) = cfg.blocks.iter().position(|b| (b.start.get()..b.end.get()).contains(&sw.at.get())) else { continue };
+        if let Some(block) = out.get_mut(n).filter(|b| b.condition.is_none()) {
+            block.condition = table_index(blocks, &defs, n, sw);
+        }
+    }
+    out
+}
+
+/// Each assigned version and what it is assigned.
+fn definitions(blocks: &[SsaBlock]) -> HashMap<&str, &MicroExpr> {
+    blocks
         .iter()
         .flat_map(|b| &b.stmts)
         .filter_map(|s| match &s.stmt {
             MicroStmt::Assign { dst, value } => Some((dst.as_str(), value)),
             _ => None,
         })
-        .collect();
-    let reg = sw.index_reg.as_deref()?;
-    let target = ctx.blocks[n].stmts.iter().rev().find_map(|s| match &s.stmt {
+        .collect()
+}
+
+/// The value block `n` reads `sw`'s table with, out of the address it jumps to. `None`
+/// where that is not found: the register's last version there is no answer, since
+/// `mov eax,[rdx+rax*4]` has written it since, and what it then holds is the entry, or the
+/// address jumped to.
+fn table_index(blocks: &[SsaBlock], defs: &HashMap<&str, &MicroExpr>, n: usize, sw: &crate::switch::ResolvedSwitch) -> Option<MicroExpr> {
+    if !sw.read_by_an_index() {
+        return None;
+    }
+    let target = blocks.get(n)?.stmts.iter().rev().find_map(|s| match &s.stmt {
         MicroStmt::Assign { dst, value } if dst.split('.').next() == Some(JUMP_TARGET_VAR) => Some(value),
         _ => None,
-    });
-    let found = target.and_then(|t| table_index_in(t, &defs, sw.scale, reg, MAX_DISPATCH_DEFS));
-    if let Some(first) = &sw.through {
-        // The table's index is an entry of the table before it, and the cases are that
-        // one's indexes: what is switched on is what it was read with.
-        let value = found.and_then(|entry| index_read_through(entry, &defs, first, MAX_DISPATCH_DEFS))?;
-        return Some(rebase(ctx, value, &defs));
+    })?;
+    let entry_or_index = table_index_in(target, defs, sw.scale, MAX_DISPATCH_DEFS)?;
+    let Some(first) = &sw.through else { return Some(entry_or_index.clone()) };
+    // The table's index is an entry of the table before it, and the cases are that one's
+    // indexes: what is switched on is what it was read with.
+    let mut sum = target;
+    for _ in 0..MAX_DISPATCH_DEFS {
+        let MicroExpr::Var(v) = sum else { break };
+        sum = defs.get(v.as_str())?;
     }
-    let value = found.cloned().or_else(|| reaching_version(ctx, n, reg).map(MicroExpr::Var))?;
-    Some(rebase(ctx, value, &defs))
+    let mut added = Vec::new();
+    address_operands(sum, defs, &mut 0, &mut added);
+    added.retain(|e| matches!(e, MicroExpr::Var(_)));
+    let base = sw.label.map(|at| (at.0, added.as_slice()));
+    index_read_through(entry_or_index, defs, first, base, MAX_DISPATCH_DEFS)
+}
+
+/// Whether each name `e` prints still holds, where block `n` ends, the version `e` reads.
+/// The `switch` is printed after the block's statements and the index was read among
+/// them: where versions of a register share a printed name, the entry or the address
+/// jumped to may have taken the index's by then.
+///
+/// Asked of the last write of the name, up a chain of single predecessors; past a join
+/// the name is what the coalescing gave it, which holds a version for as long as it is
+/// read.
+fn names_hold(ctx: &Ctx, n: usize, e: &MicroExpr) -> bool {
+    let mut read = BTreeSet::new();
+    crate::ssa::collect_expr_vars(e, &mut read);
+    read.iter().all(|v| {
+        let shown = ctx.names.var_display(v);
+        let mut b = n;
+        for _ in 0..ctx.blocks.len() {
+            let block = &ctx.blocks[b];
+            let last = block.stmts.iter().rev().find_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } if ctx.names.var_display(dst) == shown => Some(dst),
+                _ => None,
+            });
+            if let Some(dst) = last.or_else(|| block.phis.iter().map(|p| &p.dst).find(|d| ctx.names.var_display(d) == shown)) {
+                return dst == v;
+            }
+            match ctx.pred[b].as_slice() {
+                [p] => b = *p,
+                _ => return true,
+            }
+        }
+        true
+    })
 }
 
 /// Where a table is read inside `e`, following definitions: its scaled operand.
-fn table_index_in<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, scale: u32, reg: &str, depth: usize) -> Option<&'e MicroExpr> {
+fn table_index_in<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, scale: u32, depth: usize) -> Option<&'e MicroExpr> {
     match e {
         MicroExpr::Load { addr, .. } => {
-            index_of_address(addr, scale, reg).or_else(|| table_index_in(addr, defs, scale, reg, depth))
+            index_of_address(addr, defs, scale, depth).or_else(|| table_index_in(addr, defs, scale, depth))
         }
-        MicroExpr::Var(v) if depth > 0 => table_index_in(defs.get(v.as_str())?, defs, scale, reg, depth - 1),
+        MicroExpr::Var(v) if depth > 0 => table_index_in(defs.get(v.as_str())?, defs, scale, depth - 1),
         MicroExpr::Binary(_, l, r) => {
-            table_index_in(l, defs, scale, reg, depth).or_else(|| table_index_in(r, defs, scale, reg, depth))
+            table_index_in(l, defs, scale, depth).or_else(|| table_index_in(r, defs, scale, depth))
         }
-        MicroExpr::Cast { expr: x, .. } | MicroExpr::Unary(_, x) | MicroExpr::AddrOf(x) => table_index_in(x, defs, scale, reg, depth),
+        MicroExpr::Cast { expr: x, .. } | MicroExpr::Unary(_, x) | MicroExpr::AddrOf(x) => table_index_in(x, defs, scale, depth),
         _ => None,
     }
 }
@@ -722,14 +790,25 @@ fn table_index_in<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, sca
 /// table's own, and there must be one other operand: a load of anything else, or an
 /// address folded into a shape this does not read, is no answer, and the caller says
 /// which register the index is in instead of printing the entry beside the cases.
-fn index_read_through(e: &MicroExpr, defs: &HashMap<&str, &MicroExpr>, first: &n0xis_arch::IndexTable, depth: usize) -> Option<MicroExpr> {
+///
+/// `base`: the address the entries are offsets from, and the names the jump adds.
+/// Taken once at the top of a function it is a merged value where a loop comes round, and
+/// no definition says what it holds; the dispatch was read only as every way to it
+/// carries that address, so the name added to an entry stands for it here.
+fn index_read_through(e: &MicroExpr, defs: &HashMap<&str, &MicroExpr>, first: &n0xis_arch::IndexTable, base: Option<(u64, &[&MicroExpr])>, depth: usize) -> Option<MicroExpr> {
     match e {
-        MicroExpr::Cast { expr, .. } => index_read_through(expr, defs, first, depth),
-        MicroExpr::Var(v) if depth > 0 => index_read_through(defs.get(v.as_str())?, defs, first, depth - 1),
+        MicroExpr::Cast { expr, .. } => index_read_through(expr, defs, first, base, depth),
+        MicroExpr::Var(v) if depth > 0 => index_read_through(defs.get(v.as_str())?, defs, first, base, depth - 1),
         MicroExpr::Load { addr, .. } => {
             let mut fixed = 0u64;
             let mut others = Vec::new();
             address_operands(addr, defs, &mut fixed, &mut others);
+            if let Some((at, added)) = base
+                && let Some(i) = others.iter().position(|o| added.contains(o))
+            {
+                others.remove(i);
+                fixed = fixed.wrapping_add(at);
+            }
             let [index] = others.as_slice() else { return None };
             if fixed != first.table.0 {
                 return None;
@@ -766,53 +845,30 @@ fn address_operands<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, f
     }
 }
 
-/// The index operand of `base + index * scale`. With a scale of one nothing marks
-/// it but the register the dispatch detected.
-fn index_of_address<'e>(addr: &'e MicroExpr, scale: u32, reg: &str) -> Option<&'e MicroExpr> {
-    let MicroExpr::Binary(op, l, r) = addr else { return None };
+/// The index operand of `base + index * scale`. The scaled operand may have a name of
+/// its own, where an instruction before the read worked it out.
+fn index_of_address<'e>(addr: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, scale: u32, depth: usize) -> Option<&'e MicroExpr> {
+    let (op, l, r) = match addr {
+        // What `lea` computes is arithmetic.
+        MicroExpr::AddrOf(sum) => return index_of_address(sum, defs, scale, depth),
+        MicroExpr::Binary(op, l, r) => (op, l, r),
+        _ => return None,
+    };
     match op {
         BinOp::Mul => match (l.as_ref(), r.as_ref()) {
             (x, MicroExpr::Const { value, .. }) | (MicroExpr::Const { value, .. }, x) if *value == i128::from(scale) => Some(x),
             _ => None,
         },
+        BinOp::Shl => matches!(r.as_ref(), MicroExpr::Const { value, .. } if (0..8).contains(value) && 1 << *value == i128::from(scale)).then_some(l.as_ref()),
         BinOp::Add => {
-            let by_reg = |e: &'e MicroExpr| matches!(e, MicroExpr::Var(v) if scale <= 1 && v.split('.').next() == Some(reg)).then_some(e);
-            index_of_address(l, scale, reg)
-                .or_else(|| index_of_address(r, scale, reg))
-                .or_else(|| by_reg(l))
-                .or_else(|| by_reg(r))
+            let named = |e: &'e MicroExpr| match e {
+                MicroExpr::Var(v) if depth > 0 => index_of_address(defs.get(v.as_str())?, defs, scale, depth - 1),
+                _ => index_of_address(e, defs, scale, depth),
+            };
+            named(l).or_else(|| named(r))
         }
         _ => None,
     }
-}
-
-/// The version of `reg` at the end of block `n`, up a chain of single predecessors.
-/// Nothing is claimed past a join: which arm's version arrives is what a phi says,
-/// and it would be named at the join itself.
-fn reaching_version(ctx: &Ctx, n: usize, reg: &str) -> Option<String> {
-    let mut b = n;
-    for _ in 0..ctx.blocks.len() {
-        let block = &ctx.blocks[b];
-        for s in block.stmts.iter().rev() {
-            let written = match &s.stmt {
-                MicroStmt::Assign { dst, .. } => Some(dst),
-                MicroStmt::Call { ret: Some(dst), .. } => Some(dst),
-                _ => None,
-            };
-            if let Some(dst) = written.filter(|d| d.split('.').next() == Some(reg)) {
-                return Some(dst.clone());
-            }
-        }
-        if let Some(phi) = block.phis.iter().find(|p| p.var == reg) {
-            return Some(phi.dst.clone());
-        }
-        match ctx.pred[b].as_slice() {
-            [] if b == 0 => return Some(format!("{reg}.0")),
-            [p] => b = *p,
-            _ => return None,
-        }
-    }
-    None
 }
 
 /// `lea -0x61(%rdi),%eax` and a table from `'a'`: the table's index 0 is the value
@@ -894,6 +950,7 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
         // of range, and it is not that either.
         _ if sw.is_some_and(|s| !s.resolved || s.cases.is_empty()) => ("/*table not read*/".to_string(), 0),
         (Some(i), _) => (render_expr(&i.value, ctx.names), i.subtracted),
+        (None, Some(reg)) if sw.is_some_and(|s| !s.read_by_an_index()) => (format!("/*the entry of the table at the byte offset in {reg}*/"), 0),
         // A register's name with no version is its value at no point in particular.
         // Nothing here says which one the table reads, and the text says so.
         (None, Some(reg)) => (format!("/*index in {reg}*/"), 0),

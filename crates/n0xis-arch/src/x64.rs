@@ -297,7 +297,27 @@ impl X64 {
             base_reg: self.last_writer(&before[..load_at], &table_reg).is_none().then_some(table_reg),
             label: Some(Label { at: self.table_defined_before(&before[..add_at], label_reg), reg: label_reg.to_string(), widened }),
             through,
+            scaled_at: None,
         })
+    }
+
+    /// The register whose value an instruction multiplies by 4 into the offset a table
+    /// is read at, and where that instruction is ([`SwitchDispatch::scaled_at`]). One of
+    /// `one` and `two`, which the read adds, was last set to `table`'s address and the
+    /// other by the multiplication; anything else is no answer.
+    fn offset_before(&self, before: &[DecodedInsn], table: Va, one: &str, two: &str) -> Option<(String, Va)> {
+        let offset = match (self.table_defined_before(before, one) == Some(table), self.table_defined_before(before, two) == Some(table)) {
+            (true, false) => two,
+            (false, true) => one,
+            _ => return None,
+        };
+        let (at, ins) = self.last_writer(before, offset)?;
+        let index = match ins.mnemonic() {
+            Mnemonic::Lea if ins.memory_base() == Register::None && ins.memory_index_scale() == 4 && ins.memory_displacement64() == 0 => ins.memory_index(),
+            Mnemonic::Shl if ins.op1_kind() == OpKind::Immediate8 && ins.immediate8() == 2 => ins.op0_register(),
+            _ => return None,
+        };
+        (index.size() == 8).then(|| (reg_name(index), before[at].va))
     }
 
     /// The table of small indexes `index` was read from, and the register it was
@@ -750,6 +770,17 @@ enum HeldIndex {
     Sum(Instruction),
 }
 
+/// Whether two instructions name the same bytes of memory, the registers in the address
+/// holding the same.
+fn same_memory(a: &Instruction, b: &Instruction) -> bool {
+    a.memory_base() == b.memory_base()
+        && a.memory_index() == b.memory_index()
+        && a.memory_index_scale() == b.memory_index_scale()
+        && a.memory_displacement64() == b.memory_displacement64()
+        && a.segment_prefix() == b.segment_prefix()
+        && a.memory_size().size() == b.memory_size().size()
+}
+
 /// What an instruction that writes the register holding the index does to it.
 enum WrittenBy {
     /// The index was this before it.
@@ -769,13 +800,7 @@ impl HeldIndex {
         match self {
             HeldIndex::Register(r) => cmp.op0_kind() == OpKind::Register && cmp.op0_register().full_register() == *r,
             HeldIndex::Memory(load) => {
-                cmp.op0_kind() == OpKind::Memory
-                    && cmp.memory_base() == load.memory_base()
-                    && cmp.memory_index() == load.memory_index()
-                    && cmp.memory_index_scale() == load.memory_index_scale()
-                    && cmp.memory_displacement64() == load.memory_displacement64()
-                    && cmp.segment_prefix() == load.segment_prefix()
-                    && cmp.memory_size() == load.memory_size()
+                cmp.op0_kind() == OpKind::Memory && same_memory(cmp, load)
             }
             HeldIndex::Sum(_) => false,
         }
@@ -822,6 +847,10 @@ impl X64 {
         /// before the table load, with the index's own extension between them.
         const WINDOW: usize = 64;
         let index_name = dispatch.index_reg.as_deref()?;
+        // A register that holds an offset in bytes: a guard of it counts no entries.
+        if dispatch.scale != dispatch.kind.entry_size((self.bitness / 8) as u8) {
+            return None;
+        }
         let (jump, before) = insns.split_last()?;
         // Where the table is read. A `jmp reg` reads it earlier, and the register it
         // jumps through is often the one the index was in: `movsxd rax, [rdx+rax*4];
@@ -836,6 +865,11 @@ impl X64 {
             let load = decode_raw(&before[at], self.bitness)?;
             let index = [load.memory_index(), load.memory_base()].into_iter().find(|r| reg_name(*r) == index_name)?;
             (at, index.full_register())
+        } else if let Some(scaled) = dispatch.scaled_at {
+            // The index is what the multiplication reads, and is often gone by the read.
+            let at = before.iter().position(|di| di.va == scaled)?;
+            let ins = decode_raw(&before[at], self.bitness)?;
+            (at, if ins.mnemonic() == Mnemonic::Lea { ins.memory_index() } else { ins.op0_register() }.full_register())
         } else {
             let at = before.iter().rposition(|di| decode_raw(di, self.bitness).is_some_and(|i| reg_name(i.memory_index()) == index_name))?;
             (at, decode_raw(&before[at], self.bitness)?.memory_index().full_register())
@@ -848,6 +882,10 @@ impl X64 {
         // index's. Nearest first. Without them the walk went on past the copy to an
         // earlier `cmp r9b, 0xf` and read 16 entries of a table of 13 (fd's ELF).
         let mut pending: Vec<(Instruction, u64)> = Vec::new();
+        // The bound of a `sub eax, 9; ja`, which compares what the register held before it
+        // as `cmp` would, and is a guard of that once the walk is past the `sub`. clang
+        // writes it so at `-O0`, the index kept in the frame meanwhile.
+        let mut subtracted: Option<(usize, u64)> = None;
         let mut factory = InstructionInfoFactory::new();
         for (i, di) in scan.iter().enumerate().rev() {
             let ins = decode_raw(di, self.bitness)?;
@@ -867,6 +905,12 @@ impl X64 {
                         if cmp.op0_kind() == OpKind::Register {
                             pending.push((cmp, limit?));
                         }
+                    }
+                    if cmp.mnemonic() == Mnemonic::Sub
+                        && cmp.op0_kind() == OpKind::Register
+                        && let Some(Some(limit)) = upper_bound_of(&ins, &cmp, taken)
+                    {
+                        subtracted = Some((i - 1, limit));
                     }
                 }
                 InsnKind::Jump if taken => {}
@@ -920,11 +964,27 @@ impl X64 {
                         HeldIndex::Memory(load) => {
                             // Between the guard and the load nothing may move what
                             // the load reads, or be stored over it.
+                            // A store of a register where the load reads is what it read.
+                            if ins.mnemonic() == Mnemonic::Mov
+                                && ins.op0_kind() == OpKind::Memory
+                                && ins.op1_kind() == OpKind::Register
+                                && same_memory(&ins, &load)
+                            {
+                                let earlier = HeldIndex::Register(ins.op1_register().full_register());
+                                if let Some((_, limit)) = pending.iter().find(|(cmp, _)| earlier.is_compared_by(cmp)) {
+                                    return Some(*limit);
+                                }
+                                held = earlier;
+                                continue;
+                            }
                             let stored = info.used_memory().iter().any(|m| matches!(m.access(), OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite));
                             if stored || writes(load.memory_base().full_register()) || writes(load.memory_index().full_register()) {
                                 return None;
                             }
                         }
+                    }
+                    if let Some((_, limit)) = subtracted.take_if(|(at, _)| *at == i) {
+                        pending.push((ins, limit));
                     }
                 }
             }
@@ -1549,6 +1609,7 @@ impl Arch for X64 {
                     .then(|| reg_name(term.memory_base())),
                 label: None,
                 through: None,
+                scaled_at: None,
             });
         }
 
@@ -1566,7 +1627,8 @@ impl Arch for X64 {
             let mut index_reg: Option<String> = None;
             let mut base_reg: Option<String> = None;
             let mut scale: u32 = 0;
-            for di in block[..term_idx].iter().rev() {
+            let mut read_at = 0;
+            for (i, di) in block[..term_idx].iter().enumerate().rev() {
                 let Some(ins) = decode_raw(di, self.bitness) else { continue };
                 // `mov`/`movsxd r,[base + idx*scale]` discloses index + scale,
                 // and names the register the table base lives in — which is the
@@ -1575,6 +1637,7 @@ impl Arch for X64 {
                 if index_reg.is_none() && ins.memory_index() != Register::None {
                     index_reg = Some(reg_name(ins.memory_index()));
                     scale = ins.memory_index_scale();
+                    read_at = i;
                     if ins.memory_base() != Register::None {
                         base_reg = Some(reg_name(ins.memory_base()));
                     }
@@ -1590,6 +1653,16 @@ impl Arch for X64 {
                     break;
                 }
             }
+            // One read by an offset worked out before it: the two registers of the read
+            // are the table's address and the offset, and an encoder writes either first.
+            // Taken as they stand, the "index" was the table's address, no guard of it
+            // was found, and the body switched on the address the jump goes to.
+            let mut scaled_at = None;
+            if let (1, Some(at), Some(one), Some(two)) = (scale, table, &index_reg, &base_reg)
+                && let Some((offset, by)) = self.offset_before(&block[..read_at], at, one, two)
+            {
+                (index_reg, scale, scaled_at) = (Some(offset), SwitchKind::RegRel32.entry_size(8), Some(by));
+            }
             if table.is_some() || index_reg.is_some() {
                 return Some(SwitchDispatch {
                     at: term_di.va,
@@ -1601,6 +1674,7 @@ impl Arch for X64 {
                     base_reg,
                     label: None,
                     through: None,
+                    scaled_at,
                 });
             }
         }

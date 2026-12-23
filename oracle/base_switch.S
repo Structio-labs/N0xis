@@ -161,6 +161,46 @@ emu_base_two_bytes:
 emu_base_two_end:
     end emu_base_switch_two
 
+/* Two tables, and one register for the index, for the byte it picks and for what the
+ * cases give, the default giving the index and the last case the byte: all of it is
+ * printed under one name, and by the jump that name holds the byte.
+ * Index (a0 & 7) - 1, five values. */
+    begin emu_base_switch_renamed
+    mov     edx, edi
+    and     edx, 7
+    sub     edx, 1
+    cmp     edx, 4
+    ja      .Lr_default
+    lea     r9, [rip + .Lbase]
+    movsxd  rdx, edx
+    movzx   edx, byte ptr [r9 + rdx + (emu_base_renamed_bytes - .Lbase)]
+    mov     eax, dword ptr [r9 + rdx*4 + (emu_base_renamed_table - .Lbase)]
+    add     rax, r9
+    jmp     rax
+.Lr_case0:
+    mov     edx, 0x6600
+    jmp     .Lr_done
+.Lr_case1:
+    mov     edx, 0x6601
+    jmp     .Lr_done
+.Lr_case2:
+    add     esi, 1
+.Lr_default:
+.Lr_done:
+    lea     eax, [rdx + 1]
+    ret
+    .p2align 2, 0x90
+    .globl emu_base_renamed_table
+emu_base_renamed_table:
+    .long .Lr_case0 - .Lbase
+    .long .Lr_case1 - .Lbase
+    .long .Lr_case2 - .Lbase
+emu_base_renamed_bytes:
+    .byte 2, 0, 1, 1, 2
+    .globl emu_base_renamed_end
+emu_base_renamed_end:
+    end emu_base_switch_renamed
+
 /* A table with code of its function after it: the default is past the table, and its
  * first bytes are what an instruction read out of the table's last word would take.
  * Index a0 & 7, three cases. */

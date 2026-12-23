@@ -49,10 +49,11 @@ struct Written {
     taken_off: u64,
 }
 
-const FUNCTIONS: [Written; 5] = [
+const FUNCTIONS: [Written; 6] = [
     Written { name: "emu_base_switch_one", table: "one", values: 4, entries: 4, taken_off: 0 },
     Written { name: "emu_base_switch_into_base", table: "into", values: 4, entries: 4, taken_off: 0 },
     Written { name: "emu_base_switch_two", table: "two", values: 12, entries: 4, taken_off: 0 },
+    Written { name: "emu_base_switch_renamed", table: "renamed", values: 5, entries: 3, taken_off: 0 },
     Written { name: "emu_base_switch_mid", table: "mid", values: 3, entries: 3, taken_off: 0 },
     Written { name: "emu_base_switch_loop", table: "loop", values: 3, entries: 3, taken_off: 1 },
 ];

@@ -57,8 +57,14 @@ pub struct SwitchDispatch {
     pub table: Option<Va>,
     /// Full-width name of the index register, when recovered.
     pub index_reg: Option<String>,
-    /// Index scale (1 / 4 / 8).
+    /// What the index is multiplied by to reach its entry (1 / 4 / 8). Where that is
+    /// not an entry's size, `index_reg` holds an offset in bytes and no index: a guard
+    /// of it counts bytes, and no entry's number is a value it ever holds.
     pub scale: u32,
+    /// The instruction before the read that multiplies the index, where the read does
+    /// not: `lea rdx,[rax*4]; ...; mov eax,[rdx+rax*1]`, as gcc writes every `switch`
+    /// at `-O0`. `index_reg` is what this one reads, and holds the index before it.
+    pub scaled_at: Option<Va>,
     /// Upper bound on the index from a preceding `cmp`/`sub idx, imm`, when
     /// found. `Some(n)` means the case count is bounded (`n + 1` targets).
     pub bound: Option<u64>,

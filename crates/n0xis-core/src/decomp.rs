@@ -440,7 +440,7 @@ impl Pass for DecompPass {
                 // edge copies (Rung 3d) so no phi destination renders undefined.
                 // Both run against the exact blocks this style renders — the
                 // raw/structured styles show the un-coalesced SSA on purpose.
-                let var_names = crate::coalesce::coalesce_vars(&opt.blocks, &types.signature);
+                let var_names = crate::coalesce::coalesce_vars(&crate::structure::with_switches_read(&cfg, &opt.blocks), &types.signature);
                 let (float_ret, float_ret_second) = crate::ir::float_return_registers(ctx);
                 let results_in: Vec<&str> = float_ret.into_iter().chain(float_ret_second).collect();
                 let arrivals = crate::coalesce::Arrivals { unlisted_entry: &|v| unlisted_entry(v, &names, &could_be_param), results_in: &results_in };
@@ -3120,5 +3120,30 @@ mod tests {
         let f = DecompPass.run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() }).unwrap();
         let ret = f.pseudo.iter().find(|l| l.trim_start().starts_with("return (*")).unwrap_or_else(|| panic!("a call through the slot, returned: {:#?}", f.pseudo));
         assert!(ret.ends_with("(arg0, 0x7);"), "{ret}");
+    }
+
+    /// `emu_base_switch_renamed` of `oracle/base_switch.S`: the index, the byte it picks and
+    /// what the cases give are one register's, and meet at the end. Under one name for the
+    /// three the body read `v2 = table[v2]; switch (v2)`, over the labels of what `v2` was.
+    #[test]
+    fn a_switch_selects_on_a_name_that_still_holds_the_index() {
+        let code: Vec<u8> = vec![
+            0x89, 0xfa, 0x83, 0xe2, 0x07, 0x83, 0xea, 0x01, 0x83, 0xfa, 0x04, 0x77, 0x31, 0x4c, 0x8d, 0x0d,
+            0x9c, 0xfe, 0xff, 0xff, 0x48, 0x63, 0xd2, 0x41, 0x0f, 0xb6, 0x94, 0x11, 0xa0, 0x01, 0x00, 0x00,
+            0x41, 0x8b, 0x84, 0x91, 0x94, 0x01, 0x00, 0x00, 0x4c, 0x01, 0xc8, 0xff, 0xe0, 0xba, 0x00, 0x66,
+            0x00, 0x00, 0xeb, 0x0a, 0xba, 0x01, 0x66, 0x00, 0x00, 0xeb, 0x03, 0x83, 0xc6, 0x01, 0x8d, 0x42,
+            0x01, 0xc3, 0x66, 0x90, 0x7d, 0x01, 0x00, 0x00, 0x84, 0x01, 0x00, 0x00, 0x8b, 0x01, 0x00, 0x00,
+            0x02, 0x00, 0x01, 0x01, 0x02,
+        ];
+        let (snap, arch) = (Snapshot::builder().region(Va(0x1000), code).build(), X64::new());
+        let stated = [crate::StatedFunction::new(Va(0x1000), Va(0x1042), crate::origin::StatedBy::EhFrame)];
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 128)).unwrap();
+        let f = DecompPass.run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() }).unwrap();
+        let at = f.pseudo.iter().position(|l| l.trim_start().starts_with("switch (")).unwrap_or_else(|| panic!("a switch: {:#?}", f.pseudo));
+        let selects = f.pseudo[at].trim().trim_start_matches("switch (").trim_end_matches(") {").rsplit(')').next().expect("a name").to_string();
+        let written: Vec<&String> = f.pseudo[..at].iter().filter(|l| l.trim_start().starts_with(&format!("{selects} = "))).collect();
+        assert_eq!(written.len(), 1, "`{selects}` holds the index and nothing after it: {:#?}", f.pseudo);
+        assert!(written[0].contains("rdi"), "what is selected on is worked out of the argument: {}", written[0]);
     }
 }
