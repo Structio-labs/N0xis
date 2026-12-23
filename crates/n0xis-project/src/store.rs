@@ -101,6 +101,10 @@ pub const KEPT_ANSWERS: Store = Store::new("answers-cache");
 /// image with no such metadata keeps that answer too.
 pub const AOT_NAMES: Store = Store::new("aot-names");
 
+/// The references an image states into its text, each with its length: a read of
+/// all its code (seconds on a large image), one entry an image.
+pub const LITERAL_REFS: Store = Store::new("literal-refs");
+
 impl Store {
     pub const fn new(dir: &'static str) -> Self {
         Self { dir }

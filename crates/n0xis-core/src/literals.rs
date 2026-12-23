@@ -50,7 +50,7 @@ use n0xis_arch::{DecodedInsn, InsnKind};
 use n0xis_contracts::Va;
 use n0xis_sources::{AddressWords, ByteOrder, MemorySource, PointerWidth, RelocatedWords, RustcEvidence};
 use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::sweep::{SWEEP_CHUNK, sweep_code};
 use crate::{CoreError, Ctx, FoundString, StringEncoding};
@@ -118,7 +118,7 @@ impl Serialize for LiteralCuts {
 }
 
 /// What a reference's length was read from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CutKind {
     /// A pointer-sized word in data holding the address, and the next word the
@@ -277,10 +277,25 @@ impl<'a> LiteralEvidence<'a> {
 }
 
 /// References with their lengths: the first evidence of each `(start, len)`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct LiteralRefs(pub(crate) BTreeMap<(u64, u64), CutBy>);
 
+/// One reference of [`LiteralRefs`]: its start, its length, and the evidence's
+/// kind and address. The form they are kept in between processes.
+pub type LiteralRefRow = (u64, u64, CutKind, u64);
+
+impl FromIterator<LiteralRefRow> for LiteralRefs {
+    fn from_iter<I: IntoIterator<Item = LiteralRefRow>>(rows: I) -> Self {
+        Self(rows.into_iter().map(|(start, len, kind, at)| ((start, len), CutBy { kind, at: Va(at) })).collect())
+    }
+}
+
 impl LiteralRefs {
+    /// Every reference, by start and length: what [`FromIterator`] reads back.
+    pub fn rows(&self) -> impl Iterator<Item = LiteralRefRow> + '_ {
+        self.0.iter().map(|(&(start, len), by)| (start, len, by.kind, by.at.0))
+    }
+
     /// The length of the literal at `start`, where the image states exactly one.
     /// Two references that start here with different lengths (`s` and `&s[..10]`)
     /// say two things of where it ends, and neither is taken.

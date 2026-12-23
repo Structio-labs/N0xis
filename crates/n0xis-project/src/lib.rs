@@ -129,6 +129,7 @@ impl ProjectRoot {
             (store::DISCOVERED.dir_name(), self.dir.join(store::DISCOVERED.dir_name())),
             (store::KEPT_ANSWERS.dir_name(), self.dir.join(store::KEPT_ANSWERS.dir_name())),
             (store::AOT_NAMES.dir_name(), self.dir.join(store::AOT_NAMES.dir_name())),
+            (store::LITERAL_REFS.dir_name(), self.dir.join(store::LITERAL_REFS.dir_name())),
         ]
     }
 

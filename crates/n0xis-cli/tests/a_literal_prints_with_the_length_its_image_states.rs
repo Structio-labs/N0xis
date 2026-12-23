@@ -151,3 +151,65 @@ fn every_literal_prints_as_its_length_states_or_as_its_address() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The references are kept in the project between processes, and an answer from the
+/// kept ones is the fresh one: `strings` and the decompiler, each first and each
+/// after the other, and with the kept file damaged so that it still parses.
+#[test]
+fn kept_references_answer_as_fresh_ones_do() {
+    let dir = std::env::temp_dir().join(format!("n0xis_kept_lengths_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let image = dir.join("lengths");
+    let built = Command::new("rustc").args(["-O", "-o"]).arg(&image).arg(fixture()).status().expect("rustc runs");
+    assert!(built.success());
+    let bytes = std::fs::read(&image).expect("the image");
+    let elf = goblin::elf::Elf::parse(&bytes).expect("an ELF");
+    let entry = elf.syms.iter().find(|s| elf.strtab.get_at(s.st_name) == Some("call_pair")).expect("call_pair").st_value;
+
+    let project = |name: &str| {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.join(".n0x")).expect("project");
+        p
+    };
+    let run = |project: &Path, args: &[&str]| -> String {
+        let out = support::isolated(Command::new(env!("CARGO_BIN_EXE_n0xis"))).args(args).args(["--quiet", "--file"]).arg(&image).current_dir(project).output().expect("runs");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["data"].to_string()
+    };
+    let address = format!("{entry:#x}");
+    let decomp = ["decomp", "pseudo", "--addr", address.as_str()];
+    let strings = ["strings", "--limit", "100000"];
+    let kept = |project: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(project.join(".n0x/literal-refs")).map(|d| d.map(|e| e.expect("entry").path()).collect()).unwrap_or_default()
+    };
+
+    let (one, two) = (project("one"), project("two"));
+    let decompiled = run(&one, &decomp);
+    assert_eq!(kept(&one).len(), 1, "a decompile that prints a literal keeps the image's references");
+    let listed = run(&two, &strings);
+    assert_eq!(kept(&two).len(), 1, "and so does `strings` over the whole image");
+    assert_eq!(std::fs::read(&kept(&one)[0]).expect("read"), std::fs::read(&kept(&two)[0]).expect("read"), "both keep one set of references");
+    assert_eq!(run(&one, &strings), listed, "`strings` from the references a decompile kept");
+    assert_eq!(run(&two, &decomp), decompiled, "a decompile from the references `strings` kept");
+
+    // Every length one more than it is, in a file that still parses.
+    let file = kept(&one).remove(0);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect("read")).expect("json");
+    for row in v["refs"].as_array_mut().expect("refs") {
+        row[1] = (row[1].as_u64().expect("a length") + 1).into();
+    }
+    let damaged = v.to_string();
+    std::fs::write(&file, &damaged).expect("damage");
+    assert_eq!(run(&one, &strings), listed, "`strings` believed damaged references");
+    std::fs::write(&file, &damaged).expect("damage");
+    std::fs::remove_dir_all(one.join(".n0x/decomp-cache")).expect("the kept decompile");
+    assert_eq!(run(&one, &decomp), decompiled, "a decompile believed damaged references");
+
+    // Less than the whole image is another question, and keeps nothing.
+    let three = project("three");
+    run(&three, &["strings", "--min", "9"]);
+    assert_eq!(kept(&three), Vec::<PathBuf>::new(), "a narrower question kept its own references as the image's");
+    let _ = std::fs::remove_dir_all(&dir);
+}

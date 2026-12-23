@@ -443,7 +443,14 @@ fn linear_memory(placement: &n0xis_sources::SegmentPlacement, delta: u64) -> Lin
 /// across a gap.
 fn scan(src: &Src, ranges: Vec<ReadRange>, min: usize, encodings: &[StringEncoding]) -> Result<Scanned, String> {
     let (text, read) = runs(src, &ranges, min, encodings)?;
-    let (literal_cuts, refs) = literal_refs(src, &text);
+    // Asked of the whole image as the decompiler asks, the references are the ones
+    // it reads, kept or fresh; of less (a range, a section, longer runs only) they
+    // are this question's own.
+    let (literal_cuts, refs) = if whole_image(src).is_some_and(|whole| whole.is(&ranges, min, encodings)) {
+        image_refs(src, || Some(&text))
+    } else {
+        literal_refs(src, &text)
+    };
     let mut strings: Vec<(FoundString, usize)> = match &refs {
         Some(refs) => text
             .into_iter()
@@ -460,12 +467,54 @@ fn scan(src: &Src, ranges: Vec<ReadRange>, min: usize, encodings: &[StringEncodi
 /// decompiler prints a literal by on an image whose strings a length ends
 /// ([`n0xis_core::StringEnds::Length`]), so a literal is one text in both. Empty
 /// where the image states none, and where its text does not read.
-pub(crate) fn image_literal_refs(src: &Src) -> n0xis_core::LiteralRefs {
-    let Ok(ranges) = ranges(src, &Value::Null, None) else { return n0xis_core::LiteralRefs::default() };
-    let Ok((text, _)) = runs(src, &ranges, DEFAULT_MIN_CHARS, &[StringEncoding::Utf8, StringEncoding::Utf16le]) else {
-        return n0xis_core::LiteralRefs::default();
+pub(crate) fn image_literal_refs(src: &Src) -> LiteralRefs {
+    let read = || {
+        let whole = whole_image(src)?;
+        runs(src, &whole.ranges, whole.min, &whole.encodings).ok().map(|(text, _)| text)
     };
-    literal_refs(src, &text).1.unwrap_or_default()
+    image_refs(src, read).1.unwrap_or_default()
+}
+
+/// What `strings` reads of an image when asked nothing else.
+struct WholeImage {
+    ranges: Vec<ReadRange>,
+    min: usize,
+    encodings: [StringEncoding; 2],
+}
+
+/// The one statement of that question: the kept references are its answer, so
+/// whoever reads them asks this and nothing near it.
+fn whole_image(src: &Src) -> Option<WholeImage> {
+    let ranges = ranges(src, &Value::Null, None).ok()?;
+    Some(WholeImage { ranges, min: DEFAULT_MIN_CHARS, encodings: [StringEncoding::Utf8, StringEncoding::Utf16le] })
+}
+
+impl WholeImage {
+    fn is(&self, ranges: &[ReadRange], min: usize, encodings: &[StringEncoding]) -> bool {
+        self.ranges == ranges && self.min == min && self.encodings == encodings
+    }
+}
+
+/// [`literal_refs`] of the whole image, kept between processes
+/// ([`n0xis_pipeline::literal_refs_kept`]); `text`, its runs, is asked for only
+/// where none are kept.
+///
+/// Kept only for an image whose runs are cut, and an entry is that image's by its
+/// bytes, so a kept answer is an applied one. Any other source is not looked up:
+/// it has none, and `strings` of a C library leaves nothing in the project.
+fn image_refs<T: AsRef<[Run]>>(src: &Src, text: impl FnOnce() -> Option<T>) -> (LiteralCuts, Option<LiteralRefs>) {
+    let because = match src {
+        Src::Static(img) => n0xis_sources::rustc_evidence(img.image()),
+        _ => None,
+    };
+    let Some(because) = because else { return literal_refs(src, &[]) };
+    let mut cuts = LiteralCuts::Applied { because };
+    let refs = n0xis_pipeline::literal_refs_kept(src.as_mem(), || {
+        let (fresh, refs) = literal_refs(src, text()?.as_ref());
+        cuts = fresh;
+        refs
+    });
+    (cuts, refs)
 }
 
 /// A run of text, with the index of the range it was found in and whether a NUL

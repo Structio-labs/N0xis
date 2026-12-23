@@ -475,6 +475,80 @@ pub fn discovered_cached(ctx: &Ctx, start: Va, size: usize, label: &str) -> Resu
     Ok(found)
 }
 
+/// Generation prefix of kept literal references, for the same reason as
+/// [`xref_cache_generation`], and the format of what is kept, for the reason
+/// [`discover_cache_generation`] gives.
+fn literal_refs_generation(fingerprint: &str) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fingerprint.hash(&mut h);
+    format!("literals{LITERAL_REFS_FORMAT}-{:08x}-", h.finish() as u32)
+}
+
+/// The format of a kept [`KeptLiteralRefs`].
+const LITERAL_REFS_FORMAT: u32 = 1;
+
+/// Literal references as they are kept. `check` is over the key and the rows: a
+/// row is four plain values, so a file damaged inside a number still parses, and
+/// a length read from it would print a literal cut in the wrong place.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct KeptLiteralRefs {
+    check: u64,
+    refs: Vec<n0xis_core::LiteralRefRow>,
+}
+
+impl KeptLiteralRefs {
+    fn new(key: &str, refs: Vec<n0xis_core::LiteralRefRow>) -> Self {
+        Self { check: Self::check_of(key, &refs), refs }
+    }
+
+    fn check_of(key: &str, refs: &[n0xis_core::LiteralRefRow]) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut h);
+        refs.hash(&mut h);
+        h.finish()
+    }
+
+    /// The references, where they are what was kept under `key`.
+    fn into_refs(self, key: &str) -> Option<n0xis_core::LiteralRefs> {
+        (Self::check_of(key, &self.refs) == self.check).then(|| self.refs.into_iter().collect())
+    }
+}
+
+/// The references the whole of an image states into its text
+/// ([`n0xis_core::LiteralRefs`]), kept under `.n0x/literal-refs/`: `read` is
+/// asked only where none are kept. It decodes all the image's code, and the
+/// command line runs one process a function: every new function whose decompile
+/// asked for a length paid it, 9 s to 14 s on a 60 MB program, 2026-12-23.
+///
+/// `read` must be the one question of the whole image, since the key is the
+/// image's identity and the analyzer's generation and no more; `None` from it is
+/// an image with nothing to keep. A source with no identity (a live process) is
+/// read each time. A file that does not read, does not parse, or whose rows are
+/// not the ones kept is a fresh read.
+pub fn literal_refs_kept(source: &dyn MemorySource, read: impl FnOnce() -> Option<n0xis_core::LiteralRefs>) -> Option<n0xis_core::LiteralRefs> {
+    let Some(id) = source.identity() else { return read() };
+    let generation = literal_refs_generation(&analysis_fingerprint());
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "literal-refs".hash(&mut h);
+    id.hash(&mut h);
+    let key = format!("{generation}{:016x}", h.finish());
+    static SWEPT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    SWEPT.get_or_init(|| {
+        let _ = n0xis_project::store::LITERAL_REFS.retain_prefix(&generation);
+    });
+    if let Ok(Some(json)) = n0xis_project::store::LITERAL_REFS.get(&key)
+        && let Ok(kept) = serde_json::from_str::<KeptLiteralRefs>(&json)
+        && let Some(refs) = kept.into_refs(&key)
+    {
+        return Some(refs);
+    }
+    let refs = read()?;
+    if let Ok(json) = serde_json::to_string(&KeptLiteralRefs::new(&key, refs.rows().collect())) {
+        let _ = n0xis_project::store::LITERAL_REFS.put(&key, &json);
+    }
+    Some(refs)
+}
+
 /// Process-wide memo of the last built or loaded index, under the source's
 /// identity, the decoder and the ranges, so a re-query skips re-hashing the
 /// code. A source with no identity (a live process) is not kept: its code can
@@ -755,6 +829,103 @@ mod tests {
             assert_eq!(findings.len(), 1);
             assert!(findings[0].findings.is_none());
             assert!(findings[0].error.is_some());
+        });
+    }
+
+    fn image(byte: u8) -> Snapshot {
+        Snapshot::builder().region(Va(0x1000), vec![byte; 16]).build()
+    }
+
+    fn planted_refs() -> n0xis_core::LiteralRefs {
+        use n0xis_core::CutKind::{CodePair, DataPair};
+        [(0x2000, 7, CodePair, 0x1000), (0x2007, 5, DataPair, 0x3008), (0x2007, 9, CodePair, 0x1010)].into_iter().collect()
+    }
+
+    /// The one file under `.n0x/literal-refs/` whose name `is` takes.
+    fn kept_file(is: impl Fn(&str) -> bool) -> std::path::PathBuf {
+        let all: Vec<_> = std::fs::read_dir(".n0x/literal-refs").unwrap().map(|e| e.unwrap().path()).collect();
+        let mut found = all.iter().filter(|p| is(p.file_name().unwrap().to_str().unwrap()));
+        let one = found.next().unwrap_or_else(|| panic!("no such entry in {all:?}")).clone();
+        assert!(found.next().is_none(), "one entry an image: {all:?}");
+        one
+    }
+
+    /// The references kept are the ones read, evidence included, and the image's
+    /// code is not read for them again; another image is not answered from them.
+    #[test]
+    fn kept_literal_references_are_the_fresh_ones_and_one_images() {
+        in_temp_project(|| {
+            let fresh = literal_refs_kept(&image(1), || Some(planted_refs()));
+            assert_eq!(fresh, Some(planted_refs()));
+            let kept = literal_refs_kept(&image(1), || panic!("the image's references were read again, though they are kept"));
+            assert_eq!(kept, Some(planted_refs()), "a kept copy equals a fresh read");
+            let mut read = false;
+            let other = literal_refs_kept(&image(2), || {
+                read = true;
+                Some(n0xis_core::LiteralRefs::default())
+            });
+            assert!(read && other == Some(n0xis_core::LiteralRefs::default()), "another image was answered from this one's references: {other:?}");
+            assert_eq!(literal_refs_kept(&image(3), || None), None, "nothing to keep is nothing kept");
+            assert_eq!(std::fs::read_dir(".n0x/literal-refs").unwrap().count(), 2);
+        });
+    }
+
+    /// An entry another build or another format wrote is not read, even where the
+    /// rest of its name is this image's.
+    #[test]
+    fn a_stale_literal_references_key_is_ignored() {
+        in_temp_project(|| {
+            literal_refs_kept(&image(1), || Some(planted_refs()));
+            let ours = kept_file(|_| true);
+            let name = ours.file_name().unwrap().to_str().unwrap().to_string();
+            let generation = literal_refs_generation(&analysis_fingerprint());
+            let hash = name.strip_prefix(&generation).expect("the entry is named by its generation");
+            // As another build of this version named it, and another version's build.
+            for stale in [format!("{}+1", env!("CARGO_PKG_VERSION")), "0.0.1+1".to_string()].map(|f| literal_refs_generation(&f)) {
+                std::fs::rename(kept_file(|_| true), ours.with_file_name(format!("{stale}{hash}"))).unwrap();
+                let mut read = false;
+                literal_refs_kept(&image(1), || {
+                    read = true;
+                    Some(planted_refs())
+                });
+                assert!(read, "an entry of generation {stale} answered for this one");
+                std::fs::remove_file(ours.with_file_name(format!("{stale}{hash}"))).unwrap();
+            }
+            // The same bytes under this image's name, copied from another's entry.
+            literal_refs_kept(&image(2), || Some(n0xis_core::LiteralRefs::default()));
+            let other = kept_file(|n| n != name);
+            std::fs::copy(&other, &ours).unwrap();
+            let refs = literal_refs_kept(&image(1), || Some(planted_refs()));
+            assert_eq!(refs, Some(planted_refs()), "another image's entry under this one's name was believed");
+        });
+    }
+
+    /// A damaged entry is a fresh read, never an answer: cut short, not text, and
+    /// (the damage that still parses) any one digit changed. The entry written
+    /// after it is whole again.
+    #[test]
+    fn damaged_literal_references_are_read_afresh() {
+        in_temp_project(|| {
+            literal_refs_kept(&image(1), || Some(planted_refs()));
+            let file = kept_file(|_| true);
+            let whole = std::fs::read(&file).unwrap();
+            let mut damaged: Vec<Vec<u8>> = vec![Vec::new(), whole[..whole.len() / 2].to_vec(), vec![0xff; 32]];
+            damaged.extend(whole.iter().enumerate().filter(|(_, b)| b.is_ascii_digit()).map(|(i, b)| {
+                let mut d = whole.clone();
+                d[i] = if *b == b'1' { b'2' } else { b'1' };
+                d
+            }));
+            assert!(damaged.len() > 20, "the entry holds its numbers as digits");
+            for d in damaged {
+                std::fs::write(&file, &d).unwrap();
+                let mut read = false;
+                let refs = literal_refs_kept(&image(1), || {
+                    read = true;
+                    Some(planted_refs())
+                });
+                assert!(read && refs == Some(planted_refs()), "a damaged entry was an answer: {}", String::from_utf8_lossy(&d));
+                assert_eq!(std::fs::read(&file).unwrap(), whole, "the entry is written again");
+            }
         });
     }
 

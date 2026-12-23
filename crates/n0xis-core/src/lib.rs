@@ -158,7 +158,7 @@ pub use itanium_structure::{ImageWords, method_owners, read_slots, scan_itanium_
 pub use xref::{CodeReferences, StatedValues, build_xref_index_with, indexed_kind, not_searched,
     ElementRef, HeldIn, InFunction, IndexedDispatch, LandsOn, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
 pub use strings::{find_strings, utf16_strings, utf8_strings, FoundString, StringEncoding};
-pub use literals::{cut_run, CutBy, CutKind, LiteralCuts, LiteralEvidence, LiteralRefs, NotCut, StatedLengths, CODE_PAIR_MAX_LEN, CODE_PAIR_WINDOW};
+pub use literals::{cut_run, CutBy, CutKind, LiteralCuts, LiteralEvidence, LiteralRefRow, LiteralRefs, NotCut, StatedLengths, CODE_PAIR_MAX_LEN, CODE_PAIR_WINDOW};
 pub use xref_string::{RuntimeStrings, StringEnds, StringHit, StringObjects, StringOccurrences, StringSearched, StringXrefArtifact, StringXrefInput, StringXrefPass};
 
 use n0xis_arch::Arch;
