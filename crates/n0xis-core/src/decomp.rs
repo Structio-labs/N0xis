@@ -372,6 +372,9 @@ impl Pass for DecompPass {
         // and optimized IR so a string used only in dead code still resolves.
         let numbers_are_numbers = ctx.image.is_some_and(|i| !i.runs_where_stated());
         names = names.with_addresses_only_where_formed(numbers_are_numbers);
+        if let Some(image) = ctx.image {
+            names = names.with_float_constants(crate::floats::FloatConstants::of(&[&ssa.blocks, &opt.blocks], image));
+        }
         let addresses = code_addresses(&[&ssa.blocks, &opt.blocks], !numbers_are_numbers);
         let mut strings = recover_strings(&addresses, &LiteralReader { ctx });
         strings.extend(format_strings);
@@ -2473,6 +2476,46 @@ mod tests {
         assert!(!of(plain).contains("\">x9C"), "not a literal to begin with");
         assert!(nul(plain).contains("\">x9C\""), "text, where nothing writes it: {}", nul(plain));
         assert!(!nul(written).contains("\">x9C"), "a pointer printed as text: {}", nul(written));
+    }
+
+    /// A constant read as floating point printed as its address: `xmm0 > *(uint64_t*)(0x...)`.
+    /// It prints as its value where an operation reads it as that, in bytes that cannot
+    /// change, and as its address everywhere else.
+    #[test]
+    fn a_constant_read_as_floating_point_prints_as_its_value() {
+        // `op` with a 32-bit displacement last, reading `to` from 0x1000 on.
+        let reads = |op: &[u8], to: u64| [op, &(to as i32 - 0x1000 - op.len() as i32 - 4).to_le_bytes()].concat();
+        let constant = |bytes| Stated { fixed: false, written: vec![], constant: 0x2000..0x2040, bytes };
+        let changes = |bytes| Stated { fixed: false, written: vec![], constant: 0..0, bytes };
+        let of = |code: Vec<u8>, data: &[u8], image: fn(Snapshot) -> Stated| text_beside(&code, 0x2000, data, &crate::StringEnds::Nul, Some(image));
+        let tenth = 0.1f64.to_le_bytes();
+        let address = "0x2000";
+        // mulsd xmm0, [rip+x]; ret
+        let text = of([reads(&[0xf2, 0x0f, 0x59, 0x05], 0x2000), vec![0xc3]].concat(), &tenth, constant);
+        assert!(text.contains("__mulsd(xmm0, 0.1)"), "{text}");
+        let text = of([reads(&[0xf2, 0x0f, 0x59, 0x05], 0x2000), vec![0xc3]].concat(), &tenth, changes);
+        assert!(text.contains(address) && !text.contains("0.1"), "the program may write these bytes: {text}");
+        // mulss xmm0, [rip+x]; ret
+        let text = of([reads(&[0xf3, 0x0f, 0x59, 0x05], 0x2000), vec![0xc3]].concat(), &0.1f32.to_le_bytes(), constant);
+        assert!(text.contains("__mulss(xmm0, 0.1f)"), "{text}");
+        // movsd xmm1, [rip+x]; mulsd xmm0, xmm1; mulsd xmm0, xmm1; ret
+        let text = of([reads(&[0xf2, 0x0f, 0x10, 0x0d], 0x2000), vec![0xf2, 0x0f, 0x59, 0xc1, 0xf2, 0x0f, 0x59, 0xc1, 0xc3]].concat(), &tenth, constant);
+        assert!(text.contains("0.1") && !text.contains(address), "a copy the operations read: {text}");
+        // ucomisd xmm0, [rip+x]; seta al; ret
+        let text = of([reads(&[0x66, 0x0f, 0x2e, 0x05], 0x2000), vec![0x0f, 0x97, 0xc0, 0xc3]].concat(), &255f64.to_le_bytes(), constant);
+        assert!(text.contains("(xmm0 > 255.0)"), "{text}");
+        // mov rax, [rip+x]; ret
+        let text = of([reads(&[0x48, 0x8b, 0x05], 0x2000), vec![0xc3]].concat(), &tenth, constant);
+        assert!(text.contains(address) && !text.contains("0.1"), "read as an integer: {text}");
+        // movsd xmm1, [rip+x]; movsd [rdi], xmm1; ret
+        let text = of([reads(&[0xf2, 0x0f, 0x10, 0x0d], 0x2000), vec![0xf2, 0x0f, 0x11, 0x0f, 0xc3]].concat(), &tenth, constant);
+        assert!(text.contains(address) && !text.contains("0.1"), "eight bytes copied, which nothing reads as a number: {text}");
+        // cvtps2pd xmm0, [rip+x]; ret
+        let text = of([reads(&[0x0f, 0x5a, 0x05], 0x2000), vec![0xc3]].concat(), &tenth, constant);
+        assert!(text.contains(address) && !text.contains("0.1"), "two floats, not a double: {text}");
+        // mov eax, 0x3f800000; movd xmm1, eax; mulss xmm0, xmm1; ret
+        let text = of(vec![0xb8, 0x00, 0x00, 0x80, 0x3f, 0x66, 0x0f, 0x6e, 0xc8, 0xf3, 0x0f, 0x59, 0xc1, 0xc3], &tenth, constant);
+        assert!(text.contains("1.0f") && !text.contains("0x3f800000"), "a number built in a general register: {text}");
     }
 
     /// `"id"` printed as its address. The longer minimum keeps a number that reads as text

@@ -129,6 +129,8 @@ pub struct RenderNames {
     /// Whether every number in the code is a number
     /// ([`Self::with_addresses_only_where_formed`]).
     numbers_are_numbers: bool,
+    /// The constants the body reads as floating point ([`Self::with_float_constants`]).
+    floats: crate::floats::FloatConstants,
     /// User renames of decompiled variables, keyed by the variable's **current
     /// displayed** name (`local_78`, `rcx`, `v3`) → the chosen name. Consulted
     /// last, after every other naming rule has produced a display string, so it
@@ -230,6 +232,7 @@ impl RenderNames {
             strings: HashMap::new(),
             data_refs: HashMap::new(),
             numbers_are_numbers: false,
+            floats: Default::default(),
             user_names: HashMap::new(),
             printed: RefCell::new(BTreeSet::new()),
         }
@@ -451,6 +454,13 @@ impl RenderNames {
     /// text of a note that happened to lie at 0xbe8.
     pub fn with_addresses_only_where_formed(mut self, yes: bool) -> Self {
         self.numbers_are_numbers = yes;
+        self
+    }
+
+    /// The constants the body reads as floating point: where one is read as that, its
+    /// value prints and not its address.
+    pub(crate) fn with_float_constants(mut self, floats: crate::floats::FloatConstants) -> Self {
+        self.floats = floats;
         self
     }
 
@@ -1111,9 +1121,30 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         }
         MicroExpr::OpaqueFlags { mnemonic } => format!("/*flags after {mnemonic}*/"),
         MicroExpr::Call { target, args } => FloatRelation::of(e)
-            .and_then(|(relation, _, [l, r])| render_float_relation(relation, &render_expr(l, names), &render_expr(r, names)))
+            .and_then(|(relation, _, [l, r])| {
+                let CallTarget::Intrinsic(name) = target else { return None };
+                render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
+            })
             .unwrap_or_else(|| render_call(target, args, names)),
         MicroExpr::Unknown(s) => format!("/*{s}*/"),
+    }
+}
+
+/// An operand of the intrinsic `name`, as the number that operation reads.
+fn render_operand(name: &str, e: &MicroExpr, names: &RenderNames) -> String {
+    match crate::floats::operand_bits(name) {
+        Some(bits) => render_floating(e, bits, names),
+        None => render_expr(e, names),
+    }
+}
+
+/// `e`, which is read as a floating-point number of `bits`.
+fn render_floating(e: &MicroExpr, bits: n0xis_arch::Bits, names: &RenderNames) -> String {
+    match e {
+        MicroExpr::Select { cond, a, b } => {
+            format!("({} ? {} : {})", render_expr(cond, names), render_floating(a, bits, names), render_floating(b, bits, names))
+        }
+        _ => names.floats.number(e, bits).unwrap_or_else(|| render_expr(e, names)),
     }
 }
 
@@ -1232,7 +1263,7 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
     // resolution, no known-signature lookup, and no padding trim (its arguments
     // are precise, not the Win64 four-register spray a real call carries).
     if let CallTarget::Intrinsic(name) = target {
-        let inner = args.iter().map(|a| render_expr(a, names)).collect::<Vec<_>>().join(", ");
+        let inner = args.iter().map(|a| render_operand(name, a, names)).collect::<Vec<_>>().join(", ");
         return format!("{name}({inner})");
     }
     // An indirect call through a *known* slot (`call qword ptr [rip+disp]` to
@@ -1330,7 +1361,13 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
         return None;
     }
     Some(match stmt {
-        MicroStmt::Assign { dst, value } => format!("{} = {};", names.display_var(dst), render_expr(value, names)),
+        MicroStmt::Assign { dst, value } => {
+            let value = match names.floats.width_of(dst) {
+                Some(bits) => render_floating(value, bits, names),
+                None => render_expr(value, names),
+            };
+            format!("{} = {value};", names.display_var(dst))
+        }
         MicroStmt::Store { addr, value, bits } => format!("{} = {};", access_text(addr, Access::Write { bits: *bits }, names), render_expr(value, names)),
         MicroStmt::Call { target, args, ret } => {
             let call = render_call(target, args, names);

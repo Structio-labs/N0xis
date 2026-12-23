@@ -349,6 +349,15 @@ test = ["a_printed_float_condition_holds_where_the_branch_is_taken", "a_negated_
 measured = "2026-12-23, against 5a20009: a_float_condition_is_what_the_processor_tests (feature `oracle`), 36 functions (8 conditional jumps, two layouts, ss and sd, and the jne+jp pairs) over 8 x 8 values, 2 304 cases, 0 differ. A `~` over a comparison, by the text: a 245 MB clang-built ELF (private), 150 random functions (seed 20261223) 29 lines -> 0; Qt6Gui, 1 200 random functions (seed 4242) 81 -> 0. Not covered: ARM, whose floating instructions are not lifted."
 
 [[claim]]
+id = "decomp.floating-constants"
+layer = "the decompiled body"
+says = "A constant the body reads as a floating-point number prints as its value, digits that read back to the same bits, and only where its bytes can never change. The same bytes read as an integer, or only copied, print as their address."
+oracle = "the file's bytes read by Python's struct; objdump for the instruction that reads each address; the segments' flags"
+status = "verified"
+test = ["a_constant_prints_as_digits_that_read_back_to_its_bits", "an_operand_is_as_wide_as_the_operation_reads_it", "a_constant_read_as_floating_point_prints_as_its_value", "an_object_is_constant_where_its_source_and_its_image_make_it_one"]
+measured = "2026-12-23, against 5a20009, random functions: a 245 MB clang-built ELF (private) 151, Qt6Gui 1 200 (seed 4242), libm 1 042, a rustc-built Windows program (private) 602: 120, 397, 4 061 and 30 constants printed as numbers, 0 with other bits than the file's, 0 in a writable segment, 0 read by an instruction that is not scalar floating point or a broadcast of one. Not printed: a constant only stored, returned or passed to a call; packed constants; ARM, whose floating instructions are not lifted."
+
+[[claim]]
 id = "decomp.goto-switch-cases"
 layer = "the decompiled body"
 says = "In the `goto` style, a recovered switch's dispatch names each case's value with the block it goes to, from the same table the default style prints its cases from."

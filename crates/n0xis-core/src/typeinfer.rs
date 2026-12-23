@@ -840,7 +840,9 @@ fn callee_cleanup_arity(ctx: &Ctx, cfg: &CfgArtifact) -> Option<usize> {
 /// signal: `pabsd`, `vpmaxsd` and `vpminsd` are packed **integer** operations
 /// that happen to end in `sd`, and `vbroadcastsd` produces a packed vector from
 /// a scalar, not a scalar. Getting a type wrong is worse than not having one.
-const SCALAR_FP_STEMS: &[&str] = &["add", "sub", "mul", "div", "min", "max", "sqrt", "round", "mov", "cvtsi2", "cvtsd2", "cvtss2"];
+///
+/// These are the moves and conversions; the arithmetic is [`crate::floats::ARITHMETIC`].
+const SCALAR_FP_STEMS: &[&str] = &["mov", "cvtsi2", "cvtsd2", "cvtss2"];
 
 /// The C type an SSE intrinsic's result has, or `None` if it is not a scalar
 /// floating-point operation. The intrinsic name comes from the mnemonic itself
@@ -850,7 +852,7 @@ fn scalar_fp_type(name: &str) -> Option<CType> {
     let m = name.strip_prefix("__")?;
     let m = m.strip_prefix('v').unwrap_or(m);
     let (stem, suffix) = m.split_at(m.len().checked_sub(2)?);
-    if !SCALAR_FP_STEMS.contains(&stem) {
+    if !SCALAR_FP_STEMS.contains(&stem) && !crate::floats::ARITHMETIC.contains(&stem) {
         return None;
     }
     match suffix {
