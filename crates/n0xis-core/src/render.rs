@@ -667,7 +667,7 @@ pub(crate) fn c_type(bits: n0xis_arch::Bits, signed: bool) -> &'static str {
 
 /// A pre-SSA or post-SSA variable name is "the flags bookkeeping var" if it's
 /// `"flags"` with an optional `.N` version suffix stripped.
-fn is_flags_var(name: &str) -> bool {
+pub(crate) fn is_flags_var(name: &str) -> bool {
     name.split('.').next() == Some(FLAGS_VAR)
 }
 

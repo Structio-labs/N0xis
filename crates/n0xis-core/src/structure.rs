@@ -682,6 +682,131 @@ fn switch_index(ctx: &Ctx, n: usize, sw: &crate::switch::ResolvedSwitch) -> Opti
     names_hold(ctx, n, &index.value).then_some(index)
 }
 
+/// What only a table's dispatch reads, where the body prints a `switch` on the table's index
+/// in its place: the address jumped to, and whatever is worked out for it alone. The `goto`
+/// style prints no switched expression, and there these statements are what says it.
+///
+/// A name another statement reads stays, the table's own address among them. A load goes with
+/// the rest: of the table, or of a value nothing then uses. A name a phi left is
+/// assigned by a copy on each way in, and all of them go; a statement that does more than give
+/// a value stays, see [`gives_only_a_value`].
+fn targets_a_switch_replaced<'a>(ctx: &Ctx<'a>) -> BTreeSet<&'a str> {
+    let mut out = BTreeSet::new();
+    let selects: Vec<(usize, SwitchIndex)> = (0..ctx.blocks.len())
+        .filter(|&n| ctx.cfg.blocks[n].terminator == "ijmp" && ctx.cfg.blocks[n].successors.iter().any(|s| s.kind == "switch-case"))
+        .filter_map(|n| {
+            let sw = switch_of(ctx.cfg, n).filter(|s| s.resolved && !s.cases.is_empty())?;
+            Some((n, switch_index(ctx, n, sw)?))
+        })
+        .collect();
+    if selects.is_empty() {
+        return out;
+    }
+    let blocks: &'a [SsaBlock] = ctx.blocks;
+    let mut reads = reads_in_the_text(blocks, |n| !selects.iter().any(|&(s, _)| s == n));
+    // What each `switch` prints is read there, and nowhere in the blocks.
+    for (_, index) in &selects {
+        crate::optimize::walk_expr_vars(&index.value, &mut |v| *reads.entry(v.to_string()).or_insert(0) += 1);
+    }
+    let mut defs: HashMap<&'a str, Vec<&'a MicroExpr>> = HashMap::new();
+    for s in blocks.iter().flat_map(|b| &b.stmts).filter(|s| gives_only_a_value(&s.stmt)) {
+        if let MicroStmt::Assign { dst, value } = &s.stmt {
+            defs.entry(dst).or_default().push(value);
+        }
+    }
+    let mut given_up: Vec<&'a MicroExpr> = selects.iter().filter_map(|&(n, _)| jump_target(&blocks[n])).collect();
+    while let Some(value) = given_up.pop() {
+        crate::optimize::walk_expr_vars(value, &mut |v| {
+            if reads.get(v).copied().unwrap_or(0) == 0
+                && let Some((&name, values)) = defs.get_key_value(v)
+                && out.insert(name)
+            {
+                // Their own reads were the text's, and go with their lines.
+                for value in values {
+                    crate::optimize::walk_expr_vars(value, &mut |r| {
+                        if let Some(n) = reads.get_mut(r) {
+                            *n -= 1;
+                        }
+                    });
+                }
+                given_up.extend(values);
+            }
+        });
+    }
+    out
+}
+
+/// How many times the text of `blocks` reads each version. A phi, a write of the flags and
+/// the address of a jump are no lines of it, and read something only where what they give is
+/// read: past the cases of a `switch` the address jumped to meets itself in a phi nothing
+/// reads, and the `add` that made it set flags nothing tests. `goes_by_it`: whether the jump
+/// of a block is said by its address.
+fn reads_in_the_text(blocks: &[SsaBlock], goes_by_it: impl Fn(usize) -> bool) -> HashMap<String, usize> {
+    fn count(reads: &mut HashMap<String, usize>, v: &str) {
+        *reads.entry(v.to_string()).or_insert(0) += 1;
+    }
+    let mut reads = HashMap::new();
+    let mut unsaid: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (n, b) in blocks.iter().enumerate() {
+        unsaid.extend(b.phis.iter().map(|p| (p.dst.as_str(), p.inputs.iter().map(|i| i.value.as_str()).collect())));
+        for s in &b.stmts {
+            let mut of_stmt: Vec<&str> = Vec::new();
+            for e in crate::optimize::stmt_read_exprs(&s.stmt) {
+                crate::optimize::walk_expr_vars(e, &mut |v| of_stmt.push(v));
+            }
+            if let MicroStmt::Unlifted { reads, .. } = &s.stmt {
+                of_stmt.extend(reads.regs().iter().map(|r| r.as_str()));
+            }
+            let jumps = assigns(&s.stmt).is_some_and(|dst| dst.split('.').next() == Some(JUMP_TARGET_VAR));
+            match assigns(&s.stmt) {
+                Some(dst) if crate::render::is_flags_var(dst) || jumps && !(b.terminator == "ijmp" && goes_by_it(n)) => unsaid.push((dst, of_stmt)),
+                _ => of_stmt.into_iter().for_each(|v| count(&mut reads, v)),
+            }
+        }
+        if let Some(cond) = &b.condition {
+            crate::optimize::walk_expr_vars(cond, &mut |v| count(&mut reads, v));
+        }
+    }
+    loop {
+        let (read, left): (Vec<_>, Vec<_>) = unsaid.into_iter().partition(|(dst, _)| reads.contains_key(*dst));
+        if read.is_empty() {
+            return reads;
+        }
+        read.into_iter().flat_map(|(_, of)| of).for_each(|v| count(&mut reads, v));
+        unsaid = left;
+    }
+}
+
+/// Whether `stmt` assigns a value and working it out does nothing else: a call is made
+/// whether or not its result is read.
+fn gives_only_a_value(stmt: &MicroStmt) -> bool {
+    fn calls(e: &MicroExpr) -> bool {
+        matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).into_iter().any(calls)
+    }
+    matches!(stmt, MicroStmt::Assign { value, .. } if !calls(value))
+}
+
+fn assigns(stmt: &MicroStmt) -> Option<&str> {
+    match stmt {
+        MicroStmt::Assign { dst, .. } => Some(dst),
+        _ => None,
+    }
+}
+
+/// The address block `b`'s indirect jump goes to.
+fn jump_target(b: &SsaBlock) -> Option<&MicroExpr> {
+    b.stmts.iter().rev().find_map(|s| match &s.stmt {
+        MicroStmt::Assign { dst, value } if dst.split('.').next() == Some(JUMP_TARGET_VAR) => Some(value),
+        _ => None,
+    })
+}
+
+/// The switch whose jump is in block `n`.
+fn switch_of(cfg: &CfgArtifact, n: usize) -> Option<&crate::switch::ResolvedSwitch> {
+    let b = &cfg.blocks[n];
+    cfg.switches.iter().find(|s| (b.start.get()..b.end.get()).contains(&s.at.get()))
+}
+
 /// The blocks with each read table's index as the condition of the block that jumps
 /// through it: what coalescing is to take as read where the block ends, as the `switch`
 /// printed there reads it. Without it `v2 = table[v2]; switch (v2)` was printed, the index
@@ -718,10 +843,7 @@ fn table_index(blocks: &[SsaBlock], defs: &HashMap<&str, &MicroExpr>, n: usize, 
     if !sw.read_by_an_index() {
         return None;
     }
-    let target = blocks.get(n)?.stmts.iter().rev().find_map(|s| match &s.stmt {
-        MicroStmt::Assign { dst, value } if dst.split('.').next() == Some(JUMP_TARGET_VAR) => Some(value),
-        _ => None,
-    })?;
+    let target = jump_target(blocks.get(n)?)?;
     let entry_or_index = table_index_in(target, defs, sw.scale, MAX_DISPATCH_DEFS)?;
     let Some(first) = &sw.through else { return Some(entry_or_index.clone()) };
     // The table's index is an entry of the table before it, and the cases are that one's
@@ -939,11 +1061,7 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
     // switch pass recovered one. It gives the switched register and the table's
     // case→target map, turning the old `/* dispatcher */` / `/* block N */`
     // placeholders into real `switch (idx)` / `case K:` labels.
-    let (bstart, bend) = {
-        let b = &ctx.cfg.blocks[n];
-        (b.start.get(), b.end.get())
-    };
-    let sw = ctx.cfg.switches.iter().find(|s| s.at.get() >= bstart && s.at.get() < bend);
+    let sw = switch_of(ctx.cfg, n);
     let index = sw.and_then(|s| switch_index(ctx, n, s));
     let (disp, rebased) = match (&index, sw.and_then(|s| s.index_reg.as_deref())) {
         // A table not read has no values to say: every target here would print as out
@@ -1368,22 +1486,6 @@ fn structure_once(
         .map(|s| s.to.0)
         .collect();
 
-    let body_lines: Vec<Vec<String>> = blocks
-        .iter()
-        .map(|b| {
-            let header = if crate::coalesce::is_synthetic_va(b.start) {
-                format!("// block_{}: (edge split)", b.id)
-            } else {
-                format!("// block_{}: {}", b.id, b.start)
-            };
-            let mut lines = vec![header];
-            if eh_targets.contains(&b.start.0) {
-                lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
-            }
-            lines.extend(b.stmts.iter().filter_map(|s| render_stmt(&s.stmt, names)));
-            lines
-        })
-        .collect();
     let conds: Vec<Option<MicroExpr>> = blocks.iter().map(|b| b.condition.clone()).collect();
 
     let mut ctx = Ctx {
@@ -1396,7 +1498,7 @@ fn structure_once(
         loop_body: &loop_body,
         loop_back_edges: &loop_back_edges,
         loop_exit: &loop_exit,
-        body_lines: &body_lines,
+        body_lines: &[],
         conds: &conds,
         blocks,
         visited: vec![false; n],
@@ -1410,6 +1512,24 @@ fn structure_once(
         depth_limit,
         keep_labels,
     };
+    let replaced = targets_a_switch_replaced(&ctx);
+    let body_lines: Vec<Vec<String>> = blocks
+        .iter()
+        .map(|b| {
+            let header = if crate::coalesce::is_synthetic_va(b.start) {
+                format!("// block_{}: (edge split)", b.id)
+            } else {
+                format!("// block_{}: {}", b.id, b.start)
+            };
+            let mut lines = vec![header];
+            if eh_targets.contains(&b.start.0) {
+                lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
+            }
+            lines.extend(b.stmts.iter().filter(|s| !(gives_only_a_value(&s.stmt) && assigns(&s.stmt).is_some_and(|dst| replaced.contains(dst)))).filter_map(|s| render_stmt(&s.stmt, names)));
+            lines
+        })
+        .collect();
+    ctx.body_lines = &body_lines;
     emit_node(&mut ctx, 0, None);
 
     // No-code-loss sweep. The recursive descent starts at the entry and follows
@@ -1907,5 +2027,37 @@ mod tests {
         assert!(out.has_loop, "{text}");
         assert!(text.contains("while ("), "expected a while loop: {text}");
         assert_eq!(out.fallback_count, 0, "should structure cleanly: {text}");
+    }
+
+    /// A statement that makes a call is not taken out with the address of a jump, whatever name
+    /// it assigns. The body is built by hand: the graph gives each version one value, the copies
+    /// a phi leaves aside, and the rule does not rest on that.
+    #[test]
+    fn a_call_under_the_name_of_the_address_jumped_to_is_printed() {
+        let code: Vec<u8> = vec![
+            0x83, 0xff, 0x01, 0x77, 0x13, 0x89, 0xf8, // cmp edi,1; ja 0x1018; mov eax,edi
+            0x48, 0x8d, 0x15, 0x12, 0, 0, 0, // lea rdx,[0x1020]
+            0x48, 0x63, 0x04, 0x82, 0x48, 0x01, 0xd0, 0xff, 0xe0, // movsxd rax,[rdx+rax*4]; add rax,rdx; jmp rax
+            0x90, 0x31, 0xc0, 0xc3, // 1017: nop; 1018: xor eax,eax; ret
+            0x0f, 0x1f, 0x44, 0, 0, // the table's alignment
+            0xf7, 0xff, 0xff, 0xff, 0xf8, 0xff, 0xff, 0xff, // 1020: 0x1017, 0x1018
+        ];
+        let (snap, arch) = (Snapshot::builder().region(Va(0x1000), code).build(), X64::new());
+        let stated = [crate::StatedFunction::new(Va(0x1000), Va(0x1020), crate::origin::StatedBy::EhFrame)];
+        let ctx = PassCtx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 32)).unwrap();
+        let mut blocks = SsaPass.run(&ctx, cfg.clone()).unwrap().blocks;
+        let dispatch = blocks.iter().find(|b| b.terminator == "ijmp").unwrap();
+        let mut stmt = dispatch.stmts[0].clone();
+        let Some(MicroExpr::Var(target)) = jump_target(dispatch).cloned() else {
+            panic!("the jump goes by a register");
+        };
+        let of_a_call = MicroExpr::Call { target: n0xis_arch::CallTarget::Direct { va: Va(0x1100) }, args: vec![] };
+        stmt.stmt = MicroStmt::Assign { dst: target.clone(), value: of_a_call };
+        blocks[0].stmts.insert(0, stmt);
+        let lines = structure(&cfg, &blocks, &RenderNames::new(&cfg.callsites, &crate::UnnamedFunction::Address)).lines;
+        let of_target: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| l.starts_with(&format!("{target} = "))).collect();
+        assert!(lines.iter().any(|l| l.trim_start().starts_with("switch (")), "{lines:#?}");
+        assert_eq!(of_target, [format!("{target} = sub_1100();")], "the call alone: {lines:#?}");
     }
 }

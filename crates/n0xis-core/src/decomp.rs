@@ -3146,4 +3146,61 @@ mod tests {
         assert_eq!(written.len(), 1, "`{selects}` holds the index and nothing after it: {:#?}", f.pseudo);
         assert!(written[0].contains("rdi"), "what is selected on is worked out of the argument: {}", written[0]);
     }
+
+    /// A `switch` as gcc writes it at `-O0`, and in place of its second case's store of 0 what
+    /// the test gives: `as` made the bytes, and its table is at 0x1040.
+    fn dispatched_at_o0(second: Option<[u8; 7]>, style: DecompStyle) -> Vec<String> {
+        let mut code: Vec<u8> = vec![
+            0x83, 0xff, 0x02, 0x77, 0x38, // cmp edi,2; ja 0x103d
+            0x89, 0xf8, 0x48, 0x8d, 0x14, 0x85, 0, 0, 0, 0, // mov eax,edi; lea rdx,[rax*4]
+            0x48, 0x8d, 0x05, 0x2a, 0, 0, 0, 0x8b, 0x04, 0x02, // lea rax,[0x1040]; mov eax,[rdx+rax]
+            0x48, 0x98, 0x48, 0x8d, 0x15, 0x1e, 0, 0, 0, // cdqe; lea rdx,[0x1040]
+            0x48, 0x01, 0xd0, 0xff, 0xe0, // add rax,rdx; jmp rax
+            0x31, 0xc0, 0xeb, 0x11, 0x90, 0x90, // xor eax,eax; jmp 0x103c, where another case ends
+            0x48, 0xc7, 0x06, 0, 0, 0, 0, 0x31, 0xc0, 0xc3, // 102d: mov qword [rsi],0; xor eax,eax; ret
+            0xb8, 0x03, 0, 0, 0, 0xc3, // mov eax,3; 103c: ret
+            0x31, 0xc0, 0xc3, // 103d: xor eax,eax; ret
+            0xe7, 0xff, 0xff, 0xff, 0xed, 0xff, 0xff, 0xff, 0xf7, 0xff, 0xff, 0xff,
+        ];
+        if let Some(second) = second {
+            code[0x2d..0x34].copy_from_slice(&second);
+        }
+        let (snap, arch) = (Snapshot::builder().region(Va(0x1000), code).build(), X64::new());
+        let stated = [crate::StatedFunction::new(Va(0x1000), Va(0x1040), crate::origin::StatedBy::EhFrame)];
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let lines = DecompPass.run(&ctx, DecompInput { cfg, style, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() }).unwrap().pseudo;
+        assert_eq!(lines.iter().filter(|l| l.contains("switch ")).count(), 1, "{lines:#?}");
+        lines
+    }
+
+    /// The `switch` stands for the jump, and says nothing of the address it went to.
+    #[test]
+    fn a_switch_leaves_no_word_of_the_address_it_replaced() {
+        for style in [DecompStyle::Ssa, DecompStyle::Structured] {
+            let lines = dispatched_at_o0(None, style);
+            assert!(!lines.iter().any(|l| l.contains("0x1040")), "the table is read for the jump alone: {lines:#?}");
+            assert!(lines.iter().any(|l| l.contains("*(uint64_t*)") && l.trim_end().ends_with("= 0x0;")), "the store in a case: {lines:#?}");
+        }
+        // This style prints the table's indexes and no expression: the statements are all
+        // that says what is indexed.
+        assert!(dispatched_at_o0(None, DecompStyle::Goto).iter().any(|l| l.contains("0x1040")));
+    }
+
+    /// What the dispatch worked out and a case reads is the case's too.
+    #[test]
+    fn what_a_case_reads_of_the_dispatch_is_printed() {
+        // `mov [rsi],rdx`, the table's address, and a `nop` of four.
+        let table = dispatched_at_o0(Some([0x48, 0x89, 0x16, 0x0f, 0x1f, 0x40, 0]), DecompStyle::Structured);
+        let of_table: Vec<&str> = table.iter().filter(|l| l.contains("0x1040")).map(|l| l.trim()).collect();
+        assert_eq!(of_table, ["rdx.2 = (void*)0x1040;"], "the address a case stores, and no read of the table: {table:#?}");
+        assert!(table.iter().any(|l| l.ends_with(" = rdx.2;")), "{table:#?}");
+        // `mov [rsi],rax`, the address jumped to: every part of it is read.
+        for style in [DecompStyle::Ssa, DecompStyle::Structured] {
+            let target = dispatched_at_o0(Some([0x48, 0x89, 0x06, 0x0f, 0x1f, 0x40, 0]), style);
+            let at = target.iter().position(|l| l.trim_start().starts_with("switch (")).unwrap();
+            let (dst, value) = target[at - 1].trim().trim_end_matches(';').split_once(" = ").unwrap_or_else(|| panic!("the address above the switch: {target:#?}"));
+            assert!(value.contains(" + ") && target[at..].iter().any(|l| l.ends_with(&format!(" = {dst};"))), "{target:#?}");
+        }
+    }
 }
