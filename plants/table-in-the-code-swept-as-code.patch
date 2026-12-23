@@ -1,8 +1,8 @@
 diff --git a/crates/n0xis-core/src/sweep.rs b/crates/n0xis-core/src/sweep.rs
-index 8cd3829..41f4245 100644
+index 2129992..537e677 100644
 --- a/crates/n0xis-core/src/sweep.rs
 +++ b/crates/n0xis-core/src/sweep.rs
-@@ -92,7 +92,7 @@ impl TablesSeen {
+@@ -98,7 +98,7 @@ impl Passed {
      /// a table's.
      fn end_over(&self, va: Va, len: u32) -> Option<u64> {
          let (_, &to) = self.tables.range(..va.0 + u64::from(len)).next_back()?;

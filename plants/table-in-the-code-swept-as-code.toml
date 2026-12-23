@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "sweep::tests::a_sweep_passes_over_the_jump_tables_in_the_code"
 message = "read the tables as code"
-breaks = ["crates/n0xis-core/src/sweep.rs: TablesSeen::end_over"]
+breaks = ["crates/n0xis-core/src/sweep.rs: Passed::end_over"]
