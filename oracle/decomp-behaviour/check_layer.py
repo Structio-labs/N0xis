@@ -26,6 +26,15 @@ for raw, want in [
     assert got == want, (raw, got, want)
 
 for raw, want in [
+    ("x = __mulsd(xmm0_1, 1024.0);", "x = __mulsd(xmm0_1, bh_d2b(1024.0));"),
+    ("x = __mulss(-1.0e-5f, y);", "x = __mulss(bh_f2b(-1.0e-5f), y);"),
+    ('p = "pi is 3.14";', 'p = "pi is 3.14";'),
+    ("x = xmm1_2 + 0x10;", "x = xmm1_2 + 0x10;"),
+]:
+    got = behave.float_bits(raw, rules)
+    assert got == want, (raw, got, want)
+
+for raw, want in [
     ("(*r12_1)(a);", "((bh_fn)r12_1)(a);"),
     ("(**r12_1)(a);", "((bh_fn)*(uint64_t*)r12_1)(a);"),
     ("(*(*(bh_star_t*)(r12_1 + 0x8)))(a);", "((bh_fn)*(uint64_t*)(r12_1 + 0x8))(a);"),
@@ -73,6 +82,12 @@ with tempfile.TemporaryDirectory() as d:
         ("__tzcnt((uint32_t)0)", "32ull"),
         ("__lzcnt((uint32_t)1)", "31ull"),
         ("__popcnt((uint32_t)0xf0f0u)", "8ull"),
+        # IEEE 754: 1024 is 2^10, and a NaN is neither less nor greater.
+        ("bh_d2b(1024.0)", "0x4090000000000000ull"),
+        ("bh_f2b(0.5f)", "0x3f000000ull"),
+        ("__fcmp_one_sd(bh_d2b(1.0), bh_d2b(2.0))", "1ull"),
+        ("__fcmp_one_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0ull"),
+        ("__fcmp_one_ss(bh_f2b(2.0f), bh_f2b(2.0f))", "0ull"),
     ]
     body = "\n".join(f'    if ((uint64_t)({a}) != {b}) {{ puts("{a.replace(chr(34), "")}"); bad++; }}' for a, b in checks)
     open(src, "w").write('#include <stdio.h>\n#include "prelude.h"\nuint64_t G_BASE, G_RDI, G_RSI, G_RDX, G_RCX, G_R8, G_R9;\nint main(void) {\n    int bad = 0;\n' + body + "\n    return bad;\n}\n")

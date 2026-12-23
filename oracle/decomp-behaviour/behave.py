@@ -15,6 +15,7 @@ Level 1: the same text through one mechanical layer, each rule counted per body:
   star     unary * on an integer: reads as *(uint64_t*)
   bits     double/float in a signature mean the register bits the intrinsics return
            and /*unknown*/ in one is a word
+  float    a floating literal (1024.0, 0.5f) is its bits, which the registers hold and the intrinsics take
   neg_hex  -0xN is a negative number (in C a hex literal may be unsigned first)
   rel      a relational is signed unless marked /*u*/: spelled in C at the first operand's width, however deep it is
            nested; == and != against an operand cast narrow compare at that width too
@@ -314,6 +315,19 @@ def signed_rel(text, rules):
     return "\n".join(out)
 
 
+FLOAT = re.compile(r'"(?:[^"\\\n]|\\.)*"|(?<![\w.])(-?\d+\.\d+(?:e-?\d+)?)(f?)\b')
+
+
+def float_bits(text, rules):
+    """`2.0` as C is a number, and a prelude operation takes the register's bits. A string's text is not an expression."""
+    def fix(m):
+        if m[1] is None:
+            return m[0]
+        rules.add("float")
+        return f"bh_f2b({m[1]}f)" if m[2] else f"bh_d2b({m[1]})"
+    return FLOAT.sub(fix, text)
+
+
 def layer(text, sig, rules):
     t = text
     # -0x80000001 means a negative number; in C the hex literal is unsigned first.
@@ -329,7 +343,7 @@ def layer(text, sig, rules):
     new = re.sub(r"(?<![\w.])([A-Za-z_]\w*)\.(\d+)\b", r"\1_\2", t)
     if new != t:
         rules.add("ssa")
-    t = new
+    t = float_bits(new, rules)
     head, sep, rest = t.partition("{")
     h2 = re.sub(r"^\s*double\b", "uint64_t", re.sub(r"^\s*float\b", "uint32_t", head))
     # A return the engine says it could not determine: as C it would be int, and cut a result in half.

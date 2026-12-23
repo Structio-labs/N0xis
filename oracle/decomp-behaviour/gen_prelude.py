@@ -46,7 +46,9 @@ static inline uint32_t __cvttsd2si32(R128 a){return (uint32_t)_mm_cvttsd_si32(_m
 static inline R128 __cvtsd2ss(R128 a){return bh_f2b((float)bh_b2d((uint64_t)a));}
 static inline R128 __cvtss2sd(R128 a){return bh_d2b((double)bh_b2f((uint32_t)a));}
 #define FC(n,e) static inline int n##_sd(R128 a,R128 b){double x=bh_b2d((uint64_t)a),y=bh_b2d((uint64_t)b);return e;} static inline int n##_ss(R128 a,R128 b){float x=bh_b2f((uint32_t)a),y=bh_b2f((uint32_t)b);return e;}
-FC(__fcmp_ule,!(x>y)) FC(__fcmp_ult,!(x>=y)) FC(__fcmp_uno,x!=x||y!=y) FC(__fcmp_ord,x==x&&y==y) FC(__fcmp_oeq,x==y) FC(__fcmp_une,!(x==y)) FC(__fcmp_olt,x<y) FC(__fcmp_ole,x<=y) FC(__fcmp_ogt,x>y) FC(__fcmp_oge,x>=y) FC(__fcmp_ueq,!(x<y||x>y))
+FC(__fcmp_ule,!(x>y)) FC(__fcmp_ult,!(x>=y)) FC(__fcmp_uno,x!=x||y!=y) FC(__fcmp_ord,x==x&&y==y) FC(__fcmp_oeq,x==y) FC(__fcmp_une,!(x==y)) FC(__fcmp_olt,x<y) FC(__fcmp_ole,x<=y) FC(__fcmp_ogt,x>y) FC(__fcmp_oge,x>=y) FC(__fcmp_one,x<y||x>y) FC(__fcmp_ueq,!(x<y||x>y))
+#define __double_bits(x) ((uint64_t)(x))
+#define __float_bits(x) ((uint32_t)(x))
 #define __seg_fs(o) ((uint64_t)bh_fs+(uint64_t)(o))
 static inline uint64_t __max(int64_t a,int64_t b){return a>b?a:b;} static inline uint64_t __min(int64_t a,int64_t b){return a<b?a:b;}
 static inline uint64_t __umax(uint64_t a,uint64_t b){return a>b?a:b;} static inline uint64_t __umin(uint64_t a,uint64_t b){return a<b?a:b;}
