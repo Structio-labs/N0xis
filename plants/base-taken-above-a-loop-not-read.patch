@@ -1,9 +1,9 @@
 diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
-index b4f2b0c..16213f4 100644
+index c87711b..fde6835 100644
 --- a/crates/n0xis-core/src/switch.rs
 +++ b/crates/n0xis-core/src/switch.rs
-@@ -491,8 +491,8 @@ impl<'a> Ways<'a> {
-         let head = *way.first()?;
+@@ -529,8 +529,8 @@ impl<'a> Ways<'a> {
+         }
          let mut way: Vec<DecodedInsn> = way.into_iter().map(|i| self.insns[i].clone()).collect();
          let found = Dispatch::read(self.ctx, &way, block_start)?;
 -        if found.says_all() {
