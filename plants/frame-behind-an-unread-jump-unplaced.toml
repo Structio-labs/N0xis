@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "frame::tests::code_behind_an_unread_jump_reads_the_frame_of_the_jump"
 message = "the slot has lost its name behind the jump"
-breaks = ["crates/n0xis-core/src/frame.rs: Places::with_unled_blocks"]
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::of"]

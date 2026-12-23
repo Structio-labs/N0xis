@@ -1,6 +1,6 @@
 why = "A slot written before a jump nothing resolved, and read by no block the engine has, goes as dead, though the code the jump leads to runs on the same frame and reads it."
 package = "n0xis-core"
 target = "lib"
-test = "frame::tests::code_behind_an_unread_jump_reads_the_frame_of_the_jump"
+test = "frame::tests::a_store_before_an_unread_jump_is_kept"
 message = "a store what is jumped to may read is gone"
 breaks = ["crates/n0xis-core/src/optimize.rs: escape_info"]

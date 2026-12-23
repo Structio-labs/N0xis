@@ -1329,8 +1329,20 @@ mod tests {
     #[test]
     fn code_behind_an_unread_jump_reads_the_frame_of_the_jump() {
         let text = behind_an_unread_jump(false).pseudo.join("\n");
-        assert!(text.contains("local_10 = rsi.0;"), "a store what is jumped to may read is gone: {text}");
-        assert!(text.contains(" = local_10;"), "the slot has lost its name behind the jump: {text}");
+        assert!(text.contains("local_10 = rsi.0;") && text.contains(" = local_10;"), "the slot has lost its name behind the jump: {text}");
+    }
+
+    /// `mov [rsp+0x10],rdx; jmp rax`, and nothing behind it: what the jump leads to is not
+    /// in the text, and runs on this frame. The store went as one nothing reads.
+    #[test]
+    fn a_store_before_an_unread_jump_is_kept() {
+        let code = vec![
+            0x48, 0x83, 0xec, 0x28, // sub rsp,0x28
+            0x48, 0x89, 0x54, 0x24, 0x10, // mov [rsp+0x10],rdx
+            0xff, 0xe0, // jmp rax
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains("local_10 = rdx"), "a store what is jumped to may read is gone: {text}");
     }
 
     /// With two such jumps at two depths nothing says which one leads there. What it
