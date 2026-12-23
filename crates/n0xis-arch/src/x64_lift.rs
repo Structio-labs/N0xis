@@ -17,7 +17,7 @@
 //! [`FLAGS_VAR`], which is what makes SSA construction able to detect a stale
 //! compare instead of silently reusing one (see `microir.rs` module docs).
 
-use iced_x86::{CodeSize, Decoder, DecoderOptions, EncodingKind, Instruction, MemorySize, Mnemonic, OpKind, Register};
+use iced_x86::{CodeSize, Decoder, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::insn::DecodedInsn;
 use crate::microir::{
@@ -443,8 +443,13 @@ fn bmi_shift(instr: &Instruction, op: BinOp, out: &mut Vec<MicroStmt>) {
 /// counting operand 0 as a source would invent a dependency on whatever the
 /// destination register held before. `EncodingKind` says which, exactly, rather
 /// than guessing from the operand count (`pinsrq` is legacy and takes three).
+///
+/// A legacy form that only writes its destination — `pshufd xmm1, xmm0, 0x44`,
+/// `pextrd eax, xmm0, 1` — is told by the decoder's own account of the operand:
+/// counted as a source, the register a hash spread its seed into was a parameter.
 fn vec_sources(instr: &Instruction) -> Vec<MicroExpr> {
-    let first = u32::from(instr.encoding() != EncodingKind::Legacy);
+    let writes_only = || InstructionInfoFactory::new().info(instr).op0_access() == OpAccess::Write;
+    let first = u32::from(instr.encoding() != EncodingKind::Legacy || writes_only());
     (first..instr.op_count()).map(|i| smart_read(instr, i)).collect()
 }
 
@@ -452,10 +457,35 @@ fn vec_sources(instr: &Instruction) -> Vec<MicroExpr> {
 /// `pxor xmm0,xmm0`, `vpxor xmm1,xmm2,xmm2`.
 fn sources_are_one_register(instr: &Instruction) -> bool {
     let first = u32::from(instr.encoding() != EncodingKind::Legacy);
-    let regs: Vec<Option<Register>> = (first..instr.op_count())
-        .map(|i| (instr.op_kind(i) == OpKind::Register).then(|| instr.op_register(i)))
-        .collect();
-    regs.len() >= 2 && regs.iter().all(|r| r.is_some() && *r == regs[0])
+    let count = instr.op_count().saturating_sub(first);
+    count >= 2 && (first..instr.op_count()).all(|i| instr.op_kind(i) == OpKind::Register && instr.op_register(i) == instr.op_register(first))
+}
+
+/// What an instruction over one register writes whatever the register held:
+/// `xor r,r`, `pxor x,x`, `psubd x,x` and `pcmpgtd x,x` give zero, `pcmpeqd x,x`
+/// gives all ones. `None` for every other instruction, and for these over two
+/// registers — `xor al, ah` names one container and two values.
+///
+/// The one place that says so. Read as an operation on the register, the value it
+/// held at entry was used, and a function that only cleared or filled an
+/// accumulator took a parameter it was never passed. `sbb r,r` is not one of these:
+/// it reads the carry. Neither is a float compare or subtraction of a register with
+/// itself, whose answer a NaN changes.
+fn whatever_it_held(instr: &Instruction) -> Option<i128> {
+    use Mnemonic as M;
+    let value = match instr.mnemonic() {
+        M::Xor | M::Sub => 0,
+        M::Pxor | M::Xorps | M::Xorpd | M::Vpxor | M::Vpxord | M::Vpxorq | M::Vxorps | M::Vxorpd => 0,
+        M::Pandn | M::Andnps | M::Andnpd | M::Vpandn | M::Vpandnd | M::Vpandnq | M::Vandnps | M::Vandnpd => 0,
+        M::Psubb | M::Psubw | M::Psubd | M::Psubq | M::Vpsubb | M::Vpsubw | M::Vpsubd | M::Vpsubq => 0,
+        M::Pcmpgtb | M::Pcmpgtw | M::Pcmpgtd | M::Pcmpgtq => 0,
+        M::Vpcmpgtb | M::Vpcmpgtw | M::Vpcmpgtd | M::Vpcmpgtq => 0,
+        M::Pcmpeqb | M::Pcmpeqw | M::Pcmpeqd | M::Pcmpeqq => -1,
+        // The EVEX form writes a mask register: a bit a lane, not the whole of it.
+        M::Vpcmpeqb | M::Vpcmpeqw | M::Vpcmpeqd | M::Vpcmpeqq if is_vector_reg(instr.op0_register()) => -1,
+        _ => return None,
+    };
+    (instr.op_mask() == Register::None && sources_are_one_register(instr)).then_some(value)
 }
 
 /// `dst = name(sources…)` for an ALU-shaped vector instruction.
@@ -1093,7 +1123,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
                 read_operand(&instr, 0),
                 read_operand(&instr, 1),
             ));
-            binary_rmw(&instr, BinOp::Sub, &mut out);
+            match whatever_it_held(&instr) {
+                Some(value) => write_operand(&instr, 0, MicroExpr::constant(value, op_bits(&instr, 0)), &mut out),
+                None => binary_rmw(&instr, BinOp::Sub, &mut out),
+            }
         }
         // `adc`/`sbb` read the **carry**, and dropping it is not a rounding
         // error: `sbb rax,rax` is the canonical "materialize CF" idiom, and as
@@ -1120,16 +1153,9 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             result_flags(&instr, mn, &mut out);
         }
         Mnemonic::Xor => {
-            // `xor reg, reg` zeroing idiom — the value is exactly 0 even
-            // though we still don't model the flags precisely.
-            if instr.op0_kind() == OpKind::Register
-                && instr.op1_kind() == OpKind::Register
-                && instr.op0_register().full_register() == instr.op1_register().full_register()
-            {
-                let bits = op_bits(&instr, 0);
-                write_operand(&instr, 0, MicroExpr::constant(0, bits), &mut out);
-            } else {
-                binary_rmw(&instr, BinOp::Xor, &mut out);
+            match whatever_it_held(&instr) {
+                Some(value) => write_operand(&instr, 0, MicroExpr::constant(value, op_bits(&instr, 0)), &mut out),
+                None => binary_rmw(&instr, BinOp::Xor, &mut out),
             }
             result_flags(&instr, mn, &mut out);
         }
@@ -1395,6 +1421,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let src = smart_read(&instr, 0);
             smart_write(&instr, 0, MicroExpr::intrinsic("__bswap", vec![src]), &mut out);
         }
+        _ if is_vector_reg(instr.op0_register()) && whatever_it_held(&instr).is_some() => {
+            let value = whatever_it_held(&instr).unwrap_or_default();
+            smart_write(&instr, 0, MicroExpr::constant(value, op_bits(&instr, 0)), &mut out);
+        }
         // Vector *bitwise* ops are exact bit-operations (no intrinsic), in both
         // the legacy and the VEX/EVEX spelling. A **masked** EVEX form is
         // excluded throughout this group: with a `{k}` operand the operation is
@@ -1410,14 +1440,7 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         | Mnemonic::Vxorpd
             if instr.op_mask() == Register::None =>
         {
-            if sources_are_one_register(&instr) {
-                // `pxor xmm0,xmm0`: zero, whatever the register held. Read as `xmm0 ^ xmm0`,
-                // the register's value at entry was used, and a function that zeroes its
-                // accumulator took a `double` parameter it was never passed.
-                smart_write(&instr, 0, MicroExpr::constant(0, op_bits(&instr, 0)), &mut out);
-            } else {
-                vec_binop(&instr, BinOp::Xor, &mut out)
-            }
+            vec_binop(&instr, BinOp::Xor, &mut out)
         }
         Mnemonic::Por
         | Mnemonic::Orps
@@ -3032,6 +3055,44 @@ mod tests {
             "{stmts:?}"
         );
         assert!(!format!("{stmts:?}").contains("xmm2"), "{stmts:?}");
+    }
+
+    /// The rest of the instructions whose answer over one register is known. Read as
+    /// `__pcmpeqd(xmm1, xmm1)`, a register filled with ones was a parameter.
+    #[test]
+    fn an_operation_on_one_register_that_ignores_it_is_a_constant() {
+        let written = |code: &[u8]| match lift_one(code).iter().rev().find(|s| !matches!(s, MicroStmt::Assign { dst, .. } if dst == FLAGS_VAR)) {
+            Some(MicroStmt::Assign { value, .. }) => value.clone(),
+            other => panic!("{other:?}"),
+        };
+        let ones = MicroExpr::constant(-1, 128);
+        let zero = MicroExpr::constant(0, 128);
+        assert_eq!(written(&[0x66, 0x0F, 0x76, 0xC9]), ones, "pcmpeqd xmm1, xmm1");
+        assert_eq!(written(&[0x66, 0x0F, 0x38, 0x29, 0xC9]), ones, "pcmpeqq xmm1, xmm1");
+        assert_eq!(written(&[0xC5, 0xF1, 0x76, 0xC1]), ones, "vpcmpeqd xmm0, xmm1, xmm1");
+        assert_eq!(written(&[0x66, 0x0F, 0xFA, 0xC9]), zero, "psubd xmm1, xmm1");
+        assert_eq!(written(&[0x66, 0x0F, 0x66, 0xC9]), zero, "pcmpgtd xmm1, xmm1");
+        // Two registers, or an answer that a carry or a NaN decides: not constants.
+        for (code, reads) in [
+            (&[0x66, 0x0F, 0x76, 0xCA][..], "xmm2"), // pcmpeqd xmm1, xmm2
+            (&[0x0F, 0xC2, 0xC9, 0x00][..], "xmm1"), // cmpeqps xmm1, xmm1
+            (&[0x0F, 0x5C, 0xC9][..], "xmm1"),       // subps xmm1, xmm1
+            (&[0x30, 0xE0][..], "rax"),              // xor al, ah
+            (&[0x48, 0x19, 0xC0][..], "setcc"),      // sbb rax, rax
+        ] {
+            assert!(format!("{:?}", lift_one(code)).contains(reads), "{code:x?}: {:?}", lift_one(code));
+        }
+        // xor al, ah = 30 E0: `al` is what the two differ in, not zero.
+        assert!(format!("{:?}", written(&[0x30, 0xE0])).contains("Xor"), "{:?}", written(&[0x30, 0xE0]));
+        // A legacy form that only writes its destination reads only the rest.
+        for code in [&[0x66, 0x0F, 0x70, 0xC8, 0x44][..], &[0x66, 0x0F, 0x3A, 0x16, 0xC1, 0x01][..]] {
+            // pshufd xmm1, xmm0, 0x44 ; pextrd ecx, xmm0, 1
+            let text = format!("{:?}", written(code));
+            assert!(text.contains("xmm0") && !text.contains("xmm1") && !text.contains("rcx"), "the destination is only written: {text}");
+        }
+        assert!(format!("{:?}", written(&[0x0F, 0x16, 0xC8])).contains("xmm1"), "movlhps xmm1, xmm0 keeps the low half");
+        // sub ecx, ecx = 29 C9
+        assert_eq!(written(&[0x29, 0xC9]), MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(MicroExpr::constant(0, 32)) });
     }
 
     /// `(int)d` is `cvttsd2si eax`, whose out-of-range answer is `0x80000000`; the
