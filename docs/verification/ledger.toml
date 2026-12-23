@@ -65,15 +65,18 @@ measured = "2026-11-14, a89d061."
 [[claim]]
 id = "decomp.tail-call-through-pointer"
 layer = "the decompiled body"
-says = "A jump through a register or memory with the stack pointer back at its entry value, not read out of a table and not a constant, prints as `return (*target)(args);`."
-oracle = "planted bytes whose answer is known before the question; gcc and clang builds read by hand against the source"
+says = "A jump through a register or memory with the stack pointer back at its entry value prints as `return (*target)(args);` where no address it can take is a place in the function: a value it was given or read; a constant in another function; one of several, or an entry of a table of the image or the stack, where each is the start of a function. In a function that names a place of its own, by address or in data it points to, a target read from memory is said as not followed."
+oracle = "the processor running the printed bodies of oracle/tail_through.c, built by gcc and clang, beside the originals; planted bytes whose answer is known before the question; gcc and clang builds read by hand against the source"
 test = [
   "a_jump_through_a_slot_with_the_frame_given_back_is_a_tail_call",
   "a_jump_with_the_frame_still_up_is_not_a_tail_call",
   "a_jump_through_a_table_with_no_frame_is_not_a_tail_call",
+  "a_jump_through_a_table_is_a_tail_call_where_the_table_holds_functions",
+  "a_jump_through_a_slot_is_no_tail_call_in_a_function_that_names_its_labels",
+  "a_printed_tail_call_goes_where_the_processor_goes",
 ]
 status = "verified"
-measured = "2026-11-14, bc901d4: a function-pointer and a method-slot tail call, gcc and clang -O2, print the source's call; 0.3.9 printed `// indirect jump (unrecovered)` with `void` at quality 1.0."
+measured = "2026-11-14, bc901d4: a function-pointer and a method-slot tail call, gcc and clang -O2, print the source's call; 0.3.9 printed `// indirect jump (unrecovered)` with `void` at quality 1.0. 2026-12-23, against cf1372c: the functions with an indirect jump of the public decompiler test set's gcc and clang builds at -O0, -O2 and -O3 (57), jumps unread 20 -> 6, the six computed gotos; 250 of the 410 functions with one of a program rustc built, unread 14 -> 5, all of the nine ending in a call after one that may throw; 250 functions of a gcc C++ library, 225 of four Windows libraries: no call lost."
 
 [[claim]]
 id = "decomp.condition-after-arithmetic"
@@ -306,10 +309,19 @@ measured = "2026-12-09, 41fc5e8 against 074d487 on a 73 MB .NET 10 NativeAOT ima
 id = "decomp.image-relative-table"
 layer = "control flow"
 says = "A jump through a table of 32-bit offsets from an x86-64 PE's image base (`mov eE,[rB+rI*4+table]; add rE,rB; jmp rE`), its entry picked by the index or by a byte of a second table, goes to base + word for each value the guard admits, in the graph, the printed body and `xref from`. The base may be set anywhere before the jump, provided every way to it carries the same address. It is kept only when every target is an instruction start of the function; otherwise it is refused with its reason. The table's bytes are not decoded as code by the graph or the reference index, nor listed as a function."
-oracle = "the processor running oracle/base_switch.S (one table, two tables, the base's own register as the target, code of the function after its table, a loop above which the base is taken); objdump and the tables' words read by a separate script for real images"
+oracle = "the processor running oracle/base_switch.S (one table, two tables, the base's own register as the target, code of the function after its table, a loop above which the base is taken, a switch in a case of another over the same value); objdump and the tables' words read by a separate script for real images"
 status = "verified"
 test = ["an_image_relative_table_dispatches_where_the_processor_dispatches"]
-measured = "2026-12-23, against 5a20009, functions with an unwind entry: a 170 MB PE an MSVC build made (private), one table 23 -> 2 072 of 2 128, two tables 0 -> 528 of 533, wrong 0; five Windows libraries and a second program, one table 1 -> 204 of 214, two tables 0 -> 56 of 56, wrong 0; a 4.7 MB library not used while writing it, 0 -> 87 of 98, wrong 0, and by a second reader (N=200, seed 20261223) 0 -> 80 of the 94 it could judge, 9 in functions with no unwind entry, 5 refused. Starts listed inside a table on the first image 118 -> 0. Lists and manifests of two gcc ELF, a rustc ELF and a rustc PE unchanged."
+measured = "2026-12-23, against 5a20009, functions with an unwind entry: a 170 MB PE an MSVC build made (private), one table 23 -> 2 072 of 2 128, two tables 0 -> 528 of 533, wrong 0; five Windows libraries and a second program, one table 1 -> 204 of 214, two tables 0 -> 56 of 56, wrong 0; a 4.7 MB library not used while writing it, 0 -> 87 of 98, wrong 0, and by a second reader (N=200, seed 20261223) 0 -> 80 of the 94 it could judge, 9 in functions with no unwind entry, 5 refused. Starts listed inside a table on the first image 118 -> 0. Lists and manifests of two gcc ELF, a rustc ELF and a rustc PE unchanged. 2026-12-23, against cf1372c: a PE with 29 MB of code (private), one table 750 -> 854 of 936 and two tables 192 -> 193 of 197 (of these 1 133, 22 are not the form), wrong 0; by the second reader (N=200, seed 20261223) 146 -> 165 of the 172 it could judge, wrong 0; the 170 MB PE above, one table 2 072 -> 2 077 of 2 128 and two tables 528 -> 529 of 533, wrong 0, and its list of functions (372 390) unchanged."
+
+[[claim]]
+id = "decomp.switch-selects-its-index"
+layer = "the decompiled body"
+says = "The value a printed `switch` selects on is the index its table is read by, held by the name printed at that line; where the engine cannot show that, the operand says what the register holds instead."
+oracle = "the processor running the printed bodies of oracle/o0_switch.c (gcc and clang -O0) and oracle/base_switch.S beside the originals"
+status = "verified"
+test = ["a_printed_switch_selects_what_the_processor_selects"]
+measured = "2026-12-23, against cf1372c: the gcc -O0 table switches of the public decompiler test set selecting on the address 2 -> 0, its clang -O0 switches said to have no guard 4 -> 0; a 4.7 MB library an MSVC build made, 105 switches, those naming no value 5 -> 1, those selecting on an overwritten name with no word of it 2 -> 0; another Windows library, 71 switches, 1 -> 0. The public behaviour measurement (365 functions) unchanged."
 
 [[claim]]
 id = "decomp.no-phantom-copies"
