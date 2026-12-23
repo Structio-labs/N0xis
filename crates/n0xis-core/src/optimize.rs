@@ -1085,7 +1085,7 @@ fn escape_info(blocks: &[SsaBlock], view: &Rc<FrameView>, roles: &Rc<SlotRoles>,
         }
     }
     // What a jump nothing resolved leads to is this function's code, with its frame.
-    let jumps_unread = blocks.iter().any(|b| b.terminator == "ijmp" && !b.successors.iter().any(|s| s.kind == "switch-case"));
+    let jumps_unread = blocks.iter().any(crate::frame::ends_in_unread_jump);
     esc.frame |= anything_read || jumps_unread;
     for s in blocks.iter().flat_map(|b| &b.stmts) {
         if let MicroStmt::Store { addr, .. } = &s.stmt {

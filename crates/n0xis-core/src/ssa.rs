@@ -878,7 +878,7 @@ fn copied_var(e: &MicroExpr) -> Option<&str> {
 }
 
 /// Reads [`RawFlow`] off the blocks as they are before propagation.
-pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&str>, word_bytes: Option<u8>) -> RawFlow {
+pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&'static str>, word_bytes: Option<u8>) -> RawFlow {
     // Where each value goes by copy or merge. A name is defined once.
     let mut goes_to: HashMap<&str, Vec<&str>> = HashMap::new();
     for b in blocks {
@@ -1311,18 +1311,23 @@ impl<'b> Moves<'b> {
 
     /// The offset of every version `root` leads to, by the rules of [`Frame`].
     pub(crate) fn offsets_from(&self, root: &str) -> Frame {
+        self.offsets_from_all(&[(root, 0)])
+    }
+
+    /// The same from several versions, each at the offset it is taken to be at.
+    pub(crate) fn offsets_from_all(&self, roots: &[(&str, i128)]) -> Frame {
         #[derive(Clone, Copy, PartialEq)]
         enum Place {
             At(i128),
             NotFrame,
         }
-        // What `root` may lead to. A version that is not among these is not the frame,
+        // What the roots may lead to. A version that is not among these is not the frame,
         // whatever it is.
         let mut led: BTreeSet<usize> = BTreeSet::new();
         let mut undecided: HashSet<&str> = HashSet::new();
-        let mut work: Vec<&str> = vec![root];
+        let mut work: Vec<&str> = roots.iter().map(|(root, _)| *root).collect();
         while let Some(v) = work.pop() {
-            for i in self.readers.get(v).into_iter().flatten().filter(|i| self.steps[**i].0 != root) {
+            for i in self.readers.get(v).into_iter().flatten().filter(|i| !roots.iter().any(|(root, _)| self.steps[**i].0 == *root)) {
                 if led.insert(*i) {
                     undecided.insert(self.steps[*i].0);
                     work.push(self.steps[*i].0);
@@ -1330,7 +1335,7 @@ impl<'b> Moves<'b> {
             }
         }
         let frame = Frame { at: HashMap::new(), word_bits: self.word_bits };
-        let mut at: HashMap<&str, Place> = HashMap::from([(root, Place::At(0))]);
+        let mut at: HashMap<&str, Place> = roots.iter().map(|(root, off)| (*root, Place::At(*off))).collect();
         loop {
             let mut changed = false;
             for (dst, step) in led.iter().map(|i| &self.steps[*i]) {

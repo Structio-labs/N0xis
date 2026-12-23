@@ -150,6 +150,84 @@ impl Places {
         places
     }
 
+    /// The same, with the blocks no branch the engine read leads to. What comes there is
+    /// a jump that was not read, or an unwinder out of a call, and both leave the stack
+    /// pointer where it stood. So take it to be, in all of them, where the function's
+    /// first such jump or call has it: if then every one has it there, those blocks'
+    /// own among them, no way in leaves it elsewhere. For names only: no store is
+    /// dropped on the word of this.
+    fn with_unled_blocks(self, blocks: &[SsaBlock], sp: &'static str, word_bytes: Option<u8>) -> Places {
+        let led: HashSet<u64> = blocks.iter().flat_map(|b| &b.successors).map(|s| s.to.0).collect();
+        if blocks.iter().skip(1).all(|b| led.contains(&b.start.0)) {
+            return self;
+        }
+        let mut unset: HashSet<&str> = HashSet::new();
+        for b in blocks {
+            for s in &b.stmts {
+                crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| crate::optimize::walk_expr_vars(e, &mut |v| _ = unset.insert(v)));
+            }
+            b.condition.iter().for_each(|c| crate::optimize::walk_expr_vars(c, &mut |v| _ = unset.insert(v)));
+            unset.extend(b.phis.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
+        }
+        let entry = format!("{sp}.0");
+        unset.retain(|v| root(v) == sp && **v != entry);
+        for v in definitions(blocks) {
+            unset.remove(v);
+        }
+        if unset.is_empty() {
+            return self;
+        }
+        let Some((base, depth)) = self.at_ways_out(blocks, sp, None).into_iter().flatten().next().or_else(|| self.after(blocks.first()?, sp)) else {
+            return self;
+        };
+        let from = match &base {
+            Base::Var(name) => name.clone(),
+            _ => entry,
+        };
+        let roots: Vec<(&str, i128)> = std::iter::once((from.as_str(), 0)).chain(unset.into_iter().map(|v| (v, depth))).collect();
+        let led = Moves::of(blocks, word_bytes).offsets_from_all(&roots);
+        let mut taken = self.clone();
+        if base == Base::Frame {
+            taken.entry = led;
+        } else {
+            taken.lost.extend(led.iter().map(|(name, off)| (name.clone(), (base.clone(), *off))));
+        }
+        let there = Some((base, depth));
+        let ways = taken.at_ways_out(blocks, sp, there.clone());
+        if !ways.is_empty() && ways.iter().all(|w| *w == there) { taken } else { self }
+    }
+
+    /// Where the stack pointer stands at each call and each jump that was not read, with
+    /// `unled` for where it stands on entry to a block nothing leads to.
+    fn at_ways_out(&self, blocks: &[SsaBlock], sp: &'static str, unled: Option<(Base, i128)>) -> Vec<Option<(Base, i128)>> {
+        let view = FrameView { sp: Some(sp), places: self.clone(), ..FrameView::default() };
+        let mut ways = Vec::new();
+        for (b, mut here) in blocks.iter().zip(view.stack_pointer_at_entries(blocks, sp, unled)) {
+            for s in &b.stmts {
+                if let Some(moved) = view.moves_stack_pointer(&s.stmt) {
+                    here = moved;
+                }
+                let called = matches!(&s.stmt, MicroStmt::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)));
+                if called && b.terminator != "tail-call" {
+                    ways.push(here.clone());
+                }
+            }
+            if ends_in_unread_jump(b) {
+                ways.push(here);
+            }
+        }
+        ways
+    }
+
+    /// Where a block leaves the stack pointer, if it moves it.
+    fn after(&self, b: &SsaBlock, sp: &str) -> Option<(Base, i128)> {
+        let last = b.stmts.iter().rev().find_map(|s| match &s.stmt {
+            MicroStmt::Assign { dst, .. } if root(dst) == sp => Some(dst.as_str()),
+            _ => None,
+        });
+        self.of_name(last?)
+    }
+
     fn of_name(&self, name: &str) -> Option<(Base, i128)> {
         self.entry.get(name).map(|off| (Base::Frame, off)).or_else(|| self.lost.get(name).cloned())
     }
@@ -158,6 +236,11 @@ impl Places {
         let (name, c) = self.entry.split(e)?;
         self.of_name(name).map(|(base, off)| (base, self.entry.wrap(off + c)))
     }
+}
+
+/// Does control leave this block by an indirect jump whose targets were not read?
+pub(crate) fn ends_in_unread_jump(b: &SsaBlock) -> bool {
+    b.terminator == "ijmp" && !b.successors.iter().any(|s| s.kind == "switch-case")
 }
 
 /// Every name a merge or an assignment defines.
@@ -186,7 +269,7 @@ impl FrameView {
         let Some(sp) = target.sp else { return FrameView::default() };
         let places = Places::of(blocks, sp, target.word_bytes);
         let mut view = FrameView { sp: Some(sp), places, derived: derived_names(blocks, sp), sp_in: Vec::new() };
-        view.sp_in = view.stack_pointer_at_entries(blocks, sp);
+        view.sp_in = view.stack_pointer_at_entries(blocks, sp, None);
         view
     }
 
@@ -256,7 +339,7 @@ impl FrameView {
         }
     }
 
-    fn stack_pointer_at_entries(&self, blocks: &[SsaBlock], sp: &str) -> Vec<Option<(Base, i128)>> {
+    fn stack_pointer_at_entries(&self, blocks: &[SsaBlock], sp: &str, unled: Option<(Base, i128)>) -> Vec<Option<(Base, i128)>> {
         let index: HashMap<u64, usize> = blocks.iter().enumerate().map(|(i, b)| (b.start.0, i)).collect();
         // Not seen, or seen and what is known of it.
         let mut at: Vec<Option<Option<(Base, i128)>>> = vec![None; blocks.len()];
@@ -265,14 +348,15 @@ impl FrameView {
             at[0] = Some(Some((Base::Frame, 0)));
             work.push(0);
         }
-        // A block no edge leads to is entered from somewhere nothing here knows.
+        // A block no edge leads to is entered from somewhere nothing here knows, unless
+        // the caller takes it to be somewhere.
         let mut entered = vec![false; blocks.len()];
         for t in blocks.iter().flat_map(|b| &b.successors).filter_map(|s| index.get(&s.to.0)) {
             entered[*t] = true;
         }
         for i in 1..blocks.len() {
             if !entered[i] {
-                at[i] = Some(None);
+                at[i] = Some(unled.clone());
                 work.push(i);
             }
         }
@@ -532,8 +616,8 @@ pub(crate) struct SlotNames {
 impl SlotNames {
     /// Read off the blocks before propagation, so that every form of the function
     /// that is printed calls a slot the same.
-    pub(crate) fn of(blocks: &[SsaBlock], sp: &str, word_bytes: Option<u8>) -> SlotNames {
-        let places = Places::of(blocks, sp, word_bytes);
+    pub(crate) fn of(blocks: &[SsaBlock], sp: &'static str, word_bytes: Option<u8>) -> SlotNames {
+        let places = Places::of(blocks, sp, word_bytes).with_unled_blocks(blocks, sp, word_bytes);
         // A stack pointer aligned (`and rsp,-32`), or moved by what a call returned (the
         // probe before a frame of a page or more: `call; sub rsp,rax`), is no known
         // distance from entry, and is one address all the same: moved once, before
@@ -1219,12 +1303,10 @@ mod tests {
         assert!(!text.contains("&local_0 = "), "an address is assigned to: {text}");
     }
 
-    /// A block no branch the engine read leads to is entered with the stack pointer at no
-    /// known depth. What it reads there was `local_10`, another slot's name in the same
-    /// text; it is an offset from a value nothing on the page gives, and is counted so.
-    #[test]
-    fn a_stack_pointer_nothing_gives_is_said_to_be_that() {
-        let code = vec![
+    /// The slot read in a block only an unread `jmp rax` leads to, from a frame of 0x28
+    /// bytes, or, with `deeper`, of 0x28 on one way to such a jump and 0x30 on the other.
+    fn behind_an_unread_jump(deeper: bool) -> crate::PseudoFunction {
+        let mut code = vec![
             0x48, 0x83, 0xec, 0x28, // sub rsp,0x28
             0x48, 0x89, 0x74, 0x24, 0x10, // mov [rsp+0x10],rsi
             0x83, 0xff, 0x0a, // cmp edi,0xa
@@ -1233,15 +1315,34 @@ mod tests {
             0x48, 0x8b, 0x44, 0x24, 0x10, // mov rax,[rsp+0x10]
             0x48, 0x83, 0xc4, 0x28, // add rsp,0x28
             0xc3, // ret
-            0x48, 0x83, 0xc4, 0x28, // add rsp,0x28
-            0xc3, // ret
         ];
-        let f = decompiled(code, DecompStyle::Ssa);
+        code.extend_from_slice(if deeper {
+            &[0x56, 0xff, 0xe2] // push rsi; jmp rdx
+        } else {
+            &[0x48, 0x83, 0xc4, 0x28, 0xc3] // add rsp,0x28; ret
+        });
+        decompiled(code, DecompStyle::Ssa)
+    }
+
+    /// The jump leaves the stack pointer where it stood, so what is read behind it is
+    /// the slot written before it, and the store has a reader.
+    #[test]
+    fn code_behind_an_unread_jump_reads_the_frame_of_the_jump() {
+        let text = behind_an_unread_jump(false).pseudo.join("\n");
+        assert!(text.contains("local_10 = rsi.0;"), "a store what is jumped to may read is gone: {text}");
+        assert!(text.contains(" = local_10;"), "the slot has lost its name behind the jump: {text}");
+    }
+
+    /// With two such jumps at two depths nothing says which one leads there. What it
+    /// reads was `local_10`, a slot it may not be; it is an offset from a value nothing
+    /// on the page gives, and is counted so.
+    #[test]
+    fn a_stack_pointer_nothing_gives_is_said_to_be_that() {
+        let f = behind_an_unread_jump(true);
         let text = f.pseudo.join("\n");
         assert!(text.contains("(rsp.") && !text.contains("= local_10"), "a slot at no known depth is named: {text}");
-        assert!(text.contains("local_10 = rsi.0;"), "a store what is jumped to may read is gone: {text}");
-        // Ten instructions: the jump is one mark, and this value another.
-        assert!(f.quality < 0.85, "the text does not count a value nothing gives: {}: {text}", f.quality);
+        // Ten instructions: the two jumps are a mark each, and this value another.
+        assert!(f.quality < 0.75, "the text does not count a value nothing gives: {}: {text}", f.quality);
     }
 
     /// `and rsp,-32`: the frame is no known distance from entry, and its slots have one

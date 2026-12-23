@@ -1,0 +1,6 @@
+why = "What an unread jump leads to is placed by the first such jump alone, so where two stand at two depths a slot is named that the code may not read."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_stack_pointer_nothing_gives_is_said_to_be_that"
+message = "a slot at no known depth is named"
+breaks = ["crates/n0xis-core/src/frame.rs: Places::with_unled_blocks"]

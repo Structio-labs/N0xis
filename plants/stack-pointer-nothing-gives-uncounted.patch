@@ -1,7 +1,7 @@
 diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
 --- a/crates/n0xis-core/src/decomp.rs
 +++ b/crates/n0xis-core/src/decomp.rs
-@@ -808,7 +808,7 @@
+@@ -822,7 +822,7 @@
          crate::ssa::collect_expr_vars(e, &mut read);
          for v in read {
              let entry = v.ends_with(".0");

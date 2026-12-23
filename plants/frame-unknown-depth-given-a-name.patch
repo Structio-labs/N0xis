@@ -1,7 +1,7 @@
 diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
 --- a/crates/n0xis-core/src/frame.rs
 +++ b/crates/n0xis-core/src/frame.rs
-@@ -598,7 +598,7 @@
+@@ -682,7 +682,7 @@
      /// address prints as the value it is.
      pub(crate) fn offset(&self, base: &str, off: i64) -> Option<i64> {
          let Some((part, origin)) = &self.origin else { return Some(off) };

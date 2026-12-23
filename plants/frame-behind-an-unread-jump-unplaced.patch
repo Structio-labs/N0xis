@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -617,7 +617,7 @@
+     /// Read off the blocks before propagation, so that every form of the function
+     /// that is printed calls a slot the same.
+     pub(crate) fn of(blocks: &[SsaBlock], sp: &'static str, word_bytes: Option<u8>) -> SlotNames {
+-        let places = Places::of(blocks, sp, word_bytes).with_unled_blocks(blocks, sp, word_bytes);
++        let places = Places::of(blocks, sp, word_bytes);
+         // A stack pointer aligned (`and rsp,-32`), or moved by what a call returned (the
+         // probe before a frame of a page or more: `call; sub rsp,rax`), is no known
+         // distance from entry, and is one address all the same: moved once, before

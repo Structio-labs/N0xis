@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -194,7 +194,7 @@
+         }
+         let there = Some((base, depth));
+         let ways = taken.at_ways_out(blocks, sp, there.clone());
+-        if !ways.is_empty() && ways.iter().all(|w| *w == there) { taken } else { self }
++        if !ways.is_empty() { taken } else { self }
+     }
+ 
+     /// Where the stack pointer stands at each call and each jump that was not read, with

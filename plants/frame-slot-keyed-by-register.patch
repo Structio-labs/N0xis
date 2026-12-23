@@ -1,7 +1,7 @@
 diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
 --- a/crates/n0xis-core/src/frame.rs
 +++ b/crates/n0xis-core/src/frame.rs
-@@ -196,7 +196,7 @@
+@@ -279,7 +279,7 @@
  
      /// The one answer to where an address points, for every memory rule.
      pub(crate) fn place(&self, addr: &MicroExpr) -> Place {
