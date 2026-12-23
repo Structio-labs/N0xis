@@ -928,7 +928,7 @@ pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&str>, word_by
     let (saved, stored_at) = saved_entries(blocks, stack_pointer, word_bytes);
     let at = stack_pointer.map(|sp| frame_offsets(blocks, sp, word_bytes)).unwrap_or_default();
     let frame = FrameAccess { loaded: crate::stack_args::loaded_offsets(blocks, &at), stored: crate::stack_args::stored_offsets(blocks, &at) };
-    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame, slots: SlotNames::of(blocks, at, stack_pointer) }
+    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame, slots: stack_pointer.map(|sp| SlotNames::of(blocks, sp, word_bytes)).unwrap_or_default() }
 }
 
 /// See [`ReturnEvidence`]. `ret_reg` is the convention's integer return register: its

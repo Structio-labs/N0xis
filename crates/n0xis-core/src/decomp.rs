@@ -307,7 +307,11 @@ impl Pass for DecompPass {
             .with_register_spelling(ctx.arch.display_reg_map())
             .with_word_bits(ctx.arch.pointer_size().map(|bytes| u32::from(bytes) * 8))
             .with_frame_versions(crate::typeinfer::frame_versions(&ssa.blocks))
-            .with_slot_names(ssa.raw_flow.slots.clone())
+            .with_slot_names(match ctx.arch.stack_pointer() {
+                // On the ARM targets a frame prints as plain memory, and no slot has a name.
+                Some(sp @ "rsp") => ssa.raw_flow.slots.clone().said_in(if matches!(input.style, DecompStyle::Ssa) { &opt.blocks } else { &ssa.blocks }, sp),
+                _ => ssa.raw_flow.slots.clone(),
+            })
             .with_types(&types);
         // A devirtualized callee is not in `cfg.callsites` (the CFG saw an
         // indirect branch), so its name has to be injected here or the call
@@ -448,19 +452,19 @@ impl Pass for DecompPass {
         let marked = from_caller.len();
         let names = names.with_from_caller(from_caller);
 
-        let (pseudo, has_loop, fallback_count, delta, printed, unsaid) = match shown {
+        let (pseudo, has_loop, fallback_count, delta, (printed, named_slots), unsaid) = match shown {
             // (the arms below produce `pseudo`; block-label stripping is applied
             // to it after the match, gated on `input.strip_block_labels`)
             Shown::Goto => {
                 let names = names.without_local_declarations();
                 let lines = render_goto(&cfg, &ssa.blocks, &names);
                 let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
-                (lines, false, 0, Vec::new(), names.printed_vars(), unsaid)
+                (lines, false, 0, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
             Shown::Structured => {
                 let out = structure(&cfg, &ssa.blocks, &names);
                 let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
-                (out.lines, out.has_loop, out.fallback_count, Vec::new(), names.printed_vars(), unsaid)
+                (out.lines, out.has_loop, out.fallback_count, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
             Shown::Left { var_names, cfg: dcfg, blocks: dblocks } => {
                 let names = names.with_coalescing(var_names);
@@ -469,7 +473,7 @@ impl Pass for DecompPass {
                 // A phi the coalescing merged prints as nothing, and of a web whose
                 // other members are clobbers no line says a thing.
                 let unsaid = unsaid_in_body(&dblocks, &names, PhiGivesValue::No);
-                (out.lines, out.has_loop, out.fallback_count, delta, names.printed_vars(), unsaid)
+                (out.lines, out.has_loop, out.fallback_count, delta, (names.printed_vars(), names.named_slots()), unsaid)
             }
         };
 
@@ -523,7 +527,7 @@ impl Pass for DecompPass {
         // by the optimizer is not declared as if it were used). `goto` stays a
         // flat instruction listing with no preamble.
         let decls = match input.style {
-            DecompStyle::Structured | DecompStyle::Ssa => local_decls(&types, &pseudo),
+            DecompStyle::Structured | DecompStyle::Ssa => local_decls(&types, &named_slots, &pseudo),
             DecompStyle::Goto => Vec::new(),
         };
         let preamble = if decls.is_empty() {
@@ -702,17 +706,26 @@ fn struct_name_of(ty: &str) -> String {
     ty.trim().trim_end_matches('*').trim().to_string()
 }
 
-fn local_decls(types: &TypeArtifact, body: &[String]) -> Vec<String> {
+///
+/// A slot the body names and no access of a known width reaches is declared too, a
+/// byte, and the line says that its address is all there is of it: the names are
+/// distances, and one that is not declared leaves the reader to guess which.
+fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, String>, body: &[String]) -> Vec<String> {
     let joined = body.join("\n");
     let mut locals: Vec<&crate::typeinfer::LocalVar> = types.locals.iter().filter(|l| joined.contains(&l.name)).collect();
     locals.sort_by_key(|l| l.offset);
-    locals
+    let mut lines: std::collections::BTreeMap<i64, String> = locals
         .iter()
         .map(|l| {
             let ty = l.type_override.clone().unwrap_or_else(|| c_type(l.size_bits, l.signed).to_string());
-            format!("    {ty} {};", l.name)
+            (l.offset, format!("    {ty} {};", l.name))
         })
-        .collect()
+        .collect();
+    let words: std::collections::HashSet<&str> = joined.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+    for (offset, name) in named.iter().filter(|(_, name)| words.contains(name.as_str())) {
+        lines.entry(*offset).or_insert_with(|| format!("    uint8_t {name};    // only its address is used"));
+    }
+    lines.into_values().collect()
 }
 
 /// Turn each `// block_N: …` anchor into what the reader needs: a **real

@@ -20,7 +20,7 @@
 //! * where the stack pointer stands when a block is entered, which is what says
 //!   which slots a call writes over by position.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
@@ -124,14 +124,57 @@ pub(crate) fn overlap(a_off: i128, a_bytes: i128, b_off: i128, b_bytes: i128) ->
     a_off < b_off + b_bytes && b_off < a_off + a_bytes
 }
 
-/// The frame of one state of a function's blocks. See the module's text.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct FrameView {
-    sp: Option<&'static str>,
+/// Where the names that hold an address of the frame lead: from the stack pointer at
+/// entry, and where that is lost, from the version that lost it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Places {
     entry: Frame,
     /// What has no place from entry and is a constant away from a version of the stack
     /// pointer that lost its own: which one, and how far.
     lost: HashMap<String, (Base, i128)>,
+}
+
+impl Places {
+    fn of(blocks: &[SsaBlock], sp: &str, word_bytes: Option<u8>) -> Places {
+        let moves = Moves::of(blocks, word_bytes);
+        let mut places = Places { entry: moves.offsets_from(&format!("{sp}.0")), lost: HashMap::new() };
+        for name in definitions(blocks).filter(|n| root(n) == sp) {
+            if places.of_name(name).is_none() {
+                let from = moves.root(name);
+                let base = Base::Var(from.to_string());
+                for (led, off) in moves.offsets_from(from).iter() {
+                    places.lost.entry(led.clone()).or_insert_with(|| (base.clone(), *off));
+                }
+            }
+        }
+        places
+    }
+
+    fn of_name(&self, name: &str) -> Option<(Base, i128)> {
+        self.entry.get(name).map(|off| (Base::Frame, off)).or_else(|| self.lost.get(name).cloned())
+    }
+
+    fn of_expr(&self, e: &MicroExpr) -> Option<(Base, i128)> {
+        let (name, c) = self.entry.split(e)?;
+        self.of_name(name).map(|(base, off)| (base, self.entry.wrap(off + c)))
+    }
+}
+
+/// Every name a merge or an assignment defines.
+fn definitions(blocks: &[SsaBlock]) -> impl Iterator<Item = &str> {
+    blocks.iter().flat_map(|b| {
+        b.phis.iter().map(|p| p.dst.as_str()).chain(b.stmts.iter().filter_map(|s| match &s.stmt {
+            MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
+            _ => None,
+        }))
+    })
+}
+
+/// The frame of one state of a function's blocks. See the module's text.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FrameView {
+    sp: Option<&'static str>,
+    places: Places,
     /// Every name whose value is formed from the stack pointer, placed or not.
     derived: HashSet<String>,
     /// Where the stack pointer stands at each block's entry.
@@ -141,41 +184,19 @@ pub(crate) struct FrameView {
 impl FrameView {
     pub(crate) fn of(blocks: &[SsaBlock], target: &FrameTarget) -> FrameView {
         let Some(sp) = target.sp else { return FrameView::default() };
-        let moves = Moves::of(blocks, target.word_bytes);
-        let entry = moves.offsets_from(&format!("{sp}.0"));
-        let derived = derived_names(blocks, sp);
-        let mut view = FrameView { sp: Some(sp), entry, lost: HashMap::new(), derived, sp_in: Vec::new() };
-        let unplaced = blocks.iter().flat_map(|b| {
-            b.phis.iter().map(|p| p.dst.as_str()).chain(b.stmts.iter().filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
-                _ => None,
-            }))
-        });
-        for name in unplaced.filter(|n| root(n) == sp) {
-            if view.place_name(name).is_none() {
-                let from = moves.root(name);
-                let base = Base::Var(from.to_string());
-                for (led, off) in moves.offsets_from(from).iter() {
-                    view.lost.entry(led.clone()).or_insert_with(|| (base.clone(), *off));
-                }
-            }
-        }
+        let places = Places::of(blocks, sp, target.word_bytes);
+        let mut view = FrameView { sp: Some(sp), places, derived: derived_names(blocks, sp), sp_in: Vec::new() };
         view.sp_in = view.stack_pointer_at_entries(blocks, sp);
         view
     }
 
     fn place_name(&self, name: &str) -> Option<(Base, i128)> {
-        self.entry.get(name).map(|off| (Base::Frame, off)).or_else(|| self.lost.get(name).cloned())
-    }
-
-    fn place_in_frame(&self, e: &MicroExpr) -> Option<(Base, i128)> {
-        let (name, c) = self.entry.split(e)?;
-        self.place_name(name).map(|(base, off)| (base, self.entry.wrap(off + c)))
+        self.places.of_name(name)
     }
 
     /// The one answer to where an address points, for every memory rule.
     pub(crate) fn place(&self, addr: &MicroExpr) -> Place {
-        if let Some((base, off)) = self.place_in_frame(addr) {
+        if let Some((base, off)) = self.places.of_expr(addr) {
             return Place::At(base, off);
         }
         match simple_address(addr) {
@@ -483,48 +504,68 @@ fn names_read(blocks: &[SsaBlock]) -> (HashSet<&str>, HashSet<&str>) {
     (read, computed_with)
 }
 
-/// The offset each slot of the frame is named by. A slot's name is the offset its
-/// address was formed with ([`crate::typeinfer::stack_local_name`]), and a slot two
-/// registers reach had two: `one_slot` wrote `local_50`, returned `local_10`, and
-/// nothing said they were one. The name is the frame pointer's where it reaches the
-/// slot, since that register stays where it is through the body, and else the first
-/// the instructions use; of several, one no other slot has.
+/// What the slots of the frame are called: each by its distance from one origin, and by
+/// nothing else, so two names are as far apart as their slots whichever registers reach
+/// them. A name used to be the offset its address was formed with: a slot two registers
+/// reach had two, two slots reached at different depths shared one, and the frame
+/// pointer's own place, named by its distance from entry among slots named by theirs
+/// from it, read as 8 bytes below where it is.
+///
+/// The origin is where the register most slots are addressed from points, the frame
+/// pointer before the stack pointer, so most names are the offset the instructions have.
+///
+/// A stack pointer at no known distance from the origin (moved in a loop, or by a value)
+/// leads to no slot that could be named: it is a variable of the text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SlotNames {
-    at: Frame,
-    /// By offset from the stack pointer at entry.
-    named: BTreeMap<i128, i64>,
-    /// Every offset a slot is named by, and those of slots reached from a stack pointer
-    /// at no known place, which are named as they are spelled.
-    taken: HashSet<i64>,
-    /// The versions of the stack pointer the text gives as a variable: one at no known
-    /// place that is not the stack pointer moved by a constant, `rsp.2 = (rsp.1 -
-    /// rax.2)`, and what a merge joins with one.
-    shown: HashSet<String>,
+    places: Places,
+    /// `None` for a renderer given no function: a name is then the offset as written.
+    origin: Option<(Base, i128)>,
+    /// The versions of the stack pointer the text gives as variables, for something
+    /// printed reads them ([`Self::said_in`]).
+    said: HashSet<String>,
+    /// Versions at a known place that a merge joins into one of those. Where the merge
+    /// has one name with them, what they are is what it starts from.
+    joined: HashSet<String>,
 }
 
 impl SlotNames {
     /// Read off the blocks before propagation, so that every form of the function
     /// that is printed calls a slot the same.
-    pub(crate) fn of(blocks: &[SsaBlock], at: Frame, sp: Option<&str>) -> SlotNames {
-        // The offsets each slot is formed with, the frame pointer's first.
-        let mut spelled: BTreeMap<i128, Vec<i64>> = BTreeMap::new();
-        let mut taken: HashSet<i64> = HashSet::new();
+    pub(crate) fn of(blocks: &[SsaBlock], sp: &str, word_bytes: Option<u8>) -> SlotNames {
+        let places = Places::of(blocks, sp, word_bytes);
+        // An aligned stack pointer (`and rsp,-32`) is no known distance from entry, and
+        // is one address all the same: moved once, before anything repeats. The slots
+        // of such a function are counted from there.
+        let once = blocks.first().filter(|b| !blocks.iter().flat_map(|b| &b.successors).any(|s| s.to == b.start));
+        let aligned: HashSet<&str> = once
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => Some(dst.as_str()),
+                _ => None,
+            })
+            .collect();
+        let one_address = |base: &Base| match base {
+            Base::Frame => true,
+            Base::Absolute => false,
+            Base::Var(name) => aligned.contains(name.as_str()),
+        };
+        // How many slots are addressed from each place: from the frame pointer, from the
+        // stack pointer, and those the stack pointer comes to point at. The last are what
+        // a `push` saves and a `pop` gives back: above an aligned frame, they say nothing
+        // of where it is.
+        let pointed_at: HashSet<(Base, i128)> = definitions(blocks).filter(|n| root(n) == sp).filter_map(|n| places.of_name(n)).collect();
+        let mut from: HashMap<(Base, i128), [usize; 3]> = HashMap::new();
         let mut note = |addr: &MicroExpr| {
-            let Some((Base::Var(base), off)) = simple_address(addr) else { return };
-            let Ok(off) = i64::try_from(off) else { return };
-            let Some(from) = at.get(&base) else {
-                if sp == Some(root(&base)) {
-                    taken.insert(off);
-                }
-                return;
-            };
-            let offsets = spelled.entry(from + i128::from(off)).or_default();
-            match root(&base) {
-                _ if offsets.contains(&off) => {}
-                "rbp" => offsets.insert(0, off),
-                "rsp" => offsets.push(off),
-                _ => {}
+            let Some((Base::Var(name), off)) = simple_address(addr) else { return };
+            let by_frame_pointer = root(&name) == "rbp";
+            if (by_frame_pointer || root(&name) == sp)
+                && let Some(place) = places.of_name(&name).filter(|(base, _)| one_address(base))
+            {
+                let slot = (place.0.clone(), place.1 + off);
+                let how = if by_frame_pointer { 0 } else if pointed_at.contains(&slot) { 2 } else { 1 };
+                from.entry(place).or_default()[how] += 1;
             }
         };
         for b in blocks {
@@ -538,75 +579,92 @@ impl SlotNames {
                 each_address(c, &mut note);
             }
         }
-        let mut named: BTreeMap<i128, i64> = BTreeMap::new();
-        // The frame pointer's own place is its offset 0, where no other slot is called
-        // that: what is read beside it is written `rbp.1->field_neg_0x30`, and after
-        // `rbp.1 = &local_neg_8` that read as a slot 8 bytes below the one it is.
-        let own: BTreeSet<i128> = blocks
-            .iter()
-            .flat_map(|b| &b.stmts)
-            .filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, .. } if root(dst) == "rbp" => at.get(dst),
-                _ => None,
-            })
-            .collect();
-        for (slot, offsets) in spelled.iter().filter(|(slot, o)| o.len() == 1 && !own.contains(slot)) {
-            named.insert(*slot, offsets[0]);
-            taken.insert(offsets[0]);
+        // The part of the frame most of them are in, then the place in it.
+        let mut parts: HashMap<&Base, usize> = HashMap::new();
+        for ((base, _), [by_fp, by_sp, _]) in &from {
+            *parts.entry(base).or_default() += by_fp + by_sp;
         }
-        for slot in own {
-            if taken.insert(0) {
-                named.insert(slot, 0);
-            }
-        }
-        for (slot, offsets) in &spelled {
-            // One only some other register reaches is not spelled by its place at all.
-            let (false, Some(first)) = (named.contains_key(slot), offsets.first()) else { continue };
-            let offset = offsets.iter().find(|o| !taken.contains(o)).unwrap_or(first);
-            named.insert(*slot, *offset);
-            taken.insert(*offset);
-        }
-        let mut shown: HashSet<String> = blocks
-            .iter()
-            .flat_map(|b| &b.stmts)
-            .filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, value } => sp.filter(|sp| root(dst) == *sp && at.get(dst).is_none() && !is_bookkeeping(value, sp)).map(|_| dst.clone()),
-                _ => None,
-            })
-            .collect();
-        loop {
-            let before = shown.len();
-            for p in blocks.iter().flat_map(|b| &b.phis).filter(|p| sp == Some(p.var.as_str())) {
-                if shown.contains(&p.dst) || p.inputs.iter().any(|i| shown.contains(&i.value)) {
-                    shown.insert(p.dst.clone());
-                    shown.extend(p.inputs.iter().map(|i| i.value.clone()));
-                }
-            }
-            if shown.len() == before {
-                break;
-            }
-        }
-        SlotNames { at, named, taken, shown }
+        let part = parts.into_iter().max_by_key(|(base, n)| (*n, **base == Base::Frame)).map_or(Base::Frame, |(base, _)| base.clone());
+        let most = from.iter().filter(|((base, _), _)| *base == part).max_by_key(|((_, off), seen)| (**seen, -off));
+        // With no slot addressed, the lowest the stack pointer goes.
+        let lowest = || definitions(blocks).filter(|n| root(n) == sp).filter_map(|n| places.entry.get(n)).min().unwrap_or(0);
+        let origin = (part.clone(), most.map_or_else(lowest, |((_, off), _)| *off));
+        SlotNames { places, origin: Some(origin), ..SlotNames::default() }
     }
 
-    /// The offset the slot at `base + off` is named by: `off` itself where the slot
-    /// is reached one way, or where `base` is at no known place in the frame. A slot no
-    /// instruction spells, the sum of two that do, does not take another slot's name.
-    pub(crate) fn offset(&self, base: &str, off: i64) -> i64 {
-        let Some(slot) = self.at.get(base).map(|from| from + i128::from(off)) else { return off };
-        let free = |o: &i64| !self.taken.contains(o);
-        self.named.get(&slot).copied().unwrap_or_else(|| [off, slot as i64].into_iter().find(free).unwrap_or(off))
+    /// The offset the slot at `base + off` is named by, or `None` where that address is
+    /// at no known distance from the others: there is no name to give then, and the
+    /// address prints as the value it is.
+    pub(crate) fn offset(&self, base: &str, off: i64) -> Option<i64> {
+        let Some((part, origin)) = &self.origin else { return Some(off) };
+        let (_, place) = self.places.of_name(base).filter(|(base, _)| base == part)?;
+        i64::try_from(self.places.entry.wrap(place + i128::from(off) - origin)).ok()
     }
 
     /// `e` as a name and a constant away from it, as [`Frame`] reads one.
     pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
-        self.at.split(e)
+        self.places.entry.split(e)
     }
 
-    /// Does the text give this version of the stack pointer as a variable? Its moves by
-    /// a constant are not shown, so a version they lead to is an address and no name.
-    pub(crate) fn is_shown(&self, sp_version: &str) -> bool {
-        self.shown.contains(sp_version)
+    /// The same names for the blocks that are printed, knowing which versions of the
+    /// stack pointer they read and cannot call an address.
+    pub(crate) fn said_in(mut self, blocks: &[SsaBlock], sp: &str) -> SlotNames {
+        if self.origin.is_none() {
+            return self;
+        }
+        let mut defs: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut merges: HashSet<&str> = HashSet::new();
+        let mut work: Vec<&str> = Vec::new();
+        for b in blocks {
+            for p in b.phis.iter().filter(|p| root(&p.dst) == sp) {
+                merges.insert(&p.dst);
+                defs.entry(&p.dst).or_default().extend(p.inputs.iter().map(|i| i.value.as_str()));
+            }
+            // A merge into another register reads what it merges.
+            work.extend(b.phis.iter().filter(|p| root(&p.dst) != sp).flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
+            for s in &b.stmts {
+                let to = match &s.stmt {
+                    MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => Some(dst),
+                    _ => None,
+                };
+                for e in crate::optimize::stmt_read_exprs(&s.stmt) {
+                    crate::optimize::walk_expr_vars(e, &mut |v| match to {
+                        Some(dst) => defs.entry(dst).or_default().push(v),
+                        None => work.push(v),
+                    });
+                }
+                if let MicroStmt::Unlifted { reads, .. } = &s.stmt {
+                    work.extend(reads.regs().iter().map(String::as_str));
+                }
+            }
+            if let Some(c) = &b.condition {
+                crate::optimize::walk_expr_vars(c, &mut |v| work.push(v));
+            }
+        }
+        let (mut said, mut joined): (HashSet<String>, HashSet<String>) = Default::default();
+        while let Some(v) = work.pop() {
+            if root(v) == sp && self.offset(v, 0).is_none() && said.insert(v.to_string()) {
+                let from = defs.get(v).into_iter().flatten().copied();
+                if merges.contains(v) {
+                    joined.extend(from.clone().filter(|v| self.offset(v, 0).is_some()).map(str::to_string));
+                }
+                work.extend(from);
+            }
+        }
+        self.said = said;
+        self.joined = joined;
+        self
+    }
+
+    /// Does the text give this version of the stack pointer as a variable? The others
+    /// are addresses, and their moves by a constant are not shown.
+    pub(crate) fn is_said(&self, sp_version: &str) -> bool {
+        self.said.contains(sp_version)
+    }
+
+    /// Is this what a variable of the text starts from, where the two have one name?
+    pub(crate) fn is_joined(&self, sp_version: &str) -> bool {
+        self.joined.contains(sp_version)
     }
 }
 
@@ -770,10 +828,13 @@ fn derived_names(blocks: &[SsaBlock], sp: &str) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
-    use n0xis_arch::{MicroExpr, MicroStmt, X64};
+    use std::collections::HashMap;
+
+    use n0xis_arch::{BinOp, MicroExpr, MicroStmt, X64};
     use n0xis_contracts::Va;
     use n0xis_sources::Snapshot;
 
+    use super::root;
     use crate::{CfgInput, CfgPass, Ctx, DecompInput, DecompPass, DecompStyle, OptArtifact, OptimizePass, Pass, SsaPass};
 
     /// The bytes in a process whose convention is Windows', which is where these
@@ -789,6 +850,7 @@ mod tests {
     }
 
     fn printed(code: Vec<u8>, style: DecompStyle) -> String {
+        names_are_distances(&code);
         let size = code.len();
         let snap = Snapshot::builder().region(Va(0x1000), code).build();
         let arch = X64::new();
@@ -796,6 +858,48 @@ mod tests {
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), size)).unwrap();
         let input = DecompInput { cfg, style, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
         DecompPass.run(&ctx, input).unwrap().pseudo.join("\n")
+    }
+
+    /// Any two slots a function names are as far apart as their addresses. The
+    /// addresses are worked out here from the lift alone, on a stack pointer of a given
+    /// value, and not by what gives the names; a version a merge defines has none.
+    fn names_are_distances(code: &[u8]) {
+        fn value(e: &MicroExpr, defs: &HashMap<&str, &MicroExpr>) -> Option<i128> {
+            match e {
+                MicroExpr::Const { value, .. } => Some(*value),
+                MicroExpr::Var(v) if v == "rsp.0" => Some(0x7fff_f008),
+                MicroExpr::Var(v) => value(defs.get(v.as_str())?, defs),
+                MicroExpr::AddrOf(x) | MicroExpr::Cast { bits: 64, expr: x, .. } => value(x, defs),
+                MicroExpr::Binary(BinOp::Add, l, r) => Some(value(l, defs)? + value(r, defs)?),
+                MicroExpr::Binary(BinOp::Sub, l, r) => Some(value(l, defs)? - value(r, defs)?),
+                MicroExpr::Binary(BinOp::And, l, r) => Some(value(l, defs)? & value(r, defs)?),
+                _ => None,
+            }
+        }
+        let snap = Snapshot::builder().region(Va(0x1000), code.to_vec()).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        let ssa = SsaPass.run(&ctx, CfgPass.run(&ctx, CfgInput::new(Va(0x1000), code.len())).unwrap()).unwrap();
+        let slots = &ssa.raw_flow.slots;
+        let defs: HashMap<&str, &MicroExpr> = ssa
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value } => Some((dst.as_str(), value)),
+                _ => None,
+            })
+            .collect();
+        let named: Vec<(&str, i128, i128)> = std::iter::once("rsp.0")
+            .chain(defs.keys().copied())
+            .filter(|v| matches!(root(v), "rsp" | "rbp"))
+            .filter_map(|v| Some((v, i128::from(slots.offset(v, 0)?), value(&MicroExpr::var(v), &defs)?)))
+            .collect();
+        for (a, name, at) in &named {
+            for (b, other, there) in &named {
+                assert_eq!(name - other, at - there, "{a} and {b} are not as far apart as their names say");
+            }
+        }
     }
 
     /// The registers the caller put a value in, `rcx`, `rdx` and `r8`, whose value
@@ -966,7 +1070,7 @@ mod tests {
         ];
         for style in [DecompStyle::Ssa, DecompStyle::Goto] {
             let text = printed(code.clone(), style);
-            assert!(text.contains(" = &local_neg_68;") && !text.contains("rsp."), "the object handed over is not named: {text}");
+            assert!(text.contains(" = &local_neg_20;") && !text.contains("rsp."), "the object handed over is not named: {text}");
         }
     }
 
@@ -1017,6 +1121,95 @@ mod tests {
         ];
         let text = printed(code, DecompStyle::Ssa);
         assert!(text.contains("return rcx;"), "the value stored there is lost: {text}");
+    }
+
+    /// `push rax; lea rdx,[rsp+4]; mov rcx,rsp`: two slots four bytes apart, one by an
+    /// offset the instruction has and one by none. They were `local_4` and `local_neg_8`.
+    #[test]
+    fn two_slots_are_as_far_apart_as_their_names() {
+        let code = vec![
+            0x50, // push rax
+            0x48, 0x8d, 0x54, 0x24, 0x04, // lea rdx,[rsp+4]
+            0x48, 0x89, 0xe1, // mov rcx,rsp
+            0x48, 0x89, 0x17, // mov [rdi],rdx
+            0x48, 0x89, 0x4f, 0x08, // mov [rdi+8],rcx
+            0x58, // pop rax
+            0xc3, // ret
+        ];
+        for style in [DecompStyle::Ssa, DecompStyle::Goto] {
+            let text = printed(code.clone(), style);
+            assert!(text.contains("&local_4;") && text.contains("&local_0;") && !text.contains("local_neg"), "two names tell another distance than their slots have: {text}");
+        }
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains(" local_4;") && text.contains(" local_0;"), "a slot the body names is not declared: {text}");
+    }
+
+    /// `mov [rbp+rax*4-0x30],edx` beside `[rbp-0x34]`: the array is written from the
+    /// frame pointer, and the slots are named from it. Written from `&local_neg_8`, which
+    /// is where the frame pointer is by its distance from entry, it was 8 bytes off.
+    #[test]
+    fn an_array_and_the_slots_beside_it_have_one_origin() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0xc7, 0x45, 0xcc, 0x01, 0x00, 0x00, 0x00, // mov dword [rbp-0x34],1
+            0x48, 0x63, 0xc6, // movsxd rax,esi
+            0x89, 0x54, 0x85, 0xd0, // mov [rbp+rax*4-0x30],edx
+            0x8b, 0x45, 0xd4, // mov eax,[rbp-0x2c]
+            0x03, 0x45, 0xcc, // add eax,[rbp-0x34]
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains("&local_0 + ") && text.contains("-0x30") && text.contains("local_neg_34 = "), "the array is not where its slots are: {text}");
+    }
+
+    /// The probe loop of a variable-length array: `sub rsp,0x1000; or qword [rsp+0xff8],0`
+    /// until the stack pointer is where it goes. At the loop's head it is one of many
+    /// addresses, so it is a variable, given before the loop and in it, and what is
+    /// written beside it is no slot. The text compared `&local_0`, and wrote `local_ff8`.
+    #[test]
+    fn a_stack_pointer_of_no_known_depth_leads_to_no_slot() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0x48, 0x89, 0xe1, // mov rcx,rsp
+            0x48, 0x29, 0xf1, // sub rcx,rsi
+            0x48, 0x39, 0xcc, // cmp rsp,rcx
+            0x74, 0x12, // je 0x21
+            0x48, 0x81, 0xec, 0x00, 0x10, 0x00, 0x00, // sub rsp,0x1000
+            0x48, 0x83, 0x8c, 0x24, 0xf8, 0x0f, 0x00, 0x00, 0x00, // or qword [rsp+0xff8],0
+            0xeb, 0xe9, // jmp 0xa
+            0x48, 0x89, 0x27, // mov [rdi],rsp
+            0xc9, // leave
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let stored = lines.iter().find_map(|l| l.strip_prefix("*(uint64_t*)rdi.0 = ")?.strip_suffix(';')).unwrap_or_else(|| panic!("nothing is stored: {text}"));
+        let given: Vec<&&str> = lines.iter().filter(|l| l.starts_with(&format!("{stored} = "))).collect();
+        assert!(!stored.contains("local") && given.len() == 2 && given[0].ends_with("= &local_0;"), "the stack pointer is not a variable given on both ways in: {text}");
+        assert!(!text.contains("local_ff8"), "a slot at no known depth is named: {text}");
+    }
+
+    /// `and rsp,-32`: the frame is no known distance from entry, and its slots have one
+    /// all the same from each other. Its slots are named; the save above it is not.
+    #[test]
+    fn an_aligned_frames_slots_are_named_from_where_it_is() {
+        let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp,rsp
+            0x48, 0x83, 0xe4, 0xe0, // and rsp,-32
+            0x48, 0x83, 0xec, 0x40, // sub rsp,0x40
+            0x48, 0x89, 0x74, 0x24, 0x10, // mov [rsp+0x10],rsi
+            0x48, 0x8d, 0x44, 0x24, 0x10, // lea rax,[rsp+0x10]
+            0x48, 0x89, 0x07, // mov [rdi],rax
+            0x48, 0x89, 0x67, 0x08, // mov [rdi+8],rsp
+            0xc9, // leave
+            0xc3, // ret
+        ];
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(text.contains("local_10 = rsi.0;") && text.contains("= &local_10;") && text.contains("= &local_0;"), "the aligned frame has lost its names: {text}");
     }
 
     /// `sub rsp,rcx` is shown, and what is handed over is what it made.

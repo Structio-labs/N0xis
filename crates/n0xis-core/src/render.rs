@@ -50,6 +50,8 @@ pub struct RenderNames {
     /// What each slot is called where two registers reach it: the declarations'
     /// own answer, [`crate::ssa::RawFlow::slots`].
     slots: crate::frame::SlotNames,
+    /// Every slot named so far, by the offset it is named by.
+    named_slots: std::cell::RefCell<std::collections::BTreeMap<i64, String>>,
     /// Base SSA var name → (field offset → field name). An empty inner map means a
     /// recovered but un-named struct (renders `field_0x{off}`); a populated one
     /// comes from a user/RTTI struct definition bound to this base (renders the
@@ -225,6 +227,7 @@ impl RenderNames {
             local_decls: None,
             frames: None,
             slots: crate::frame::SlotNames::default(),
+            named_slots: Default::default(),
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
@@ -286,6 +289,11 @@ impl RenderNames {
         let shown = self.user_override(display.clone());
         self.printed.borrow_mut().insert(PrintedVar { shown: shown.clone(), key: display, stack_local });
         shown
+    }
+
+    /// Every slot of the frame named so far, by the offset it is named by.
+    pub(crate) fn named_slots(&self) -> std::collections::BTreeMap<i64, String> {
+        self.named_slots.borrow().clone()
     }
 
     /// Every variable printed so far, in name order.
@@ -350,8 +358,8 @@ impl RenderNames {
     /// the object the next lines read.
     fn unsaid_frame_address(&self, e: &MicroExpr) -> Option<String> {
         let (base, offset) = self.slots.split(e)?;
-        let unsaid = self.is_stack_variable(base) && self.is_stack_address_base(base) && !self.slots.is_shown(base);
-        unsaid.then(|| format!("&{}", Place::local(base, offset, self).bare()))
+        let unsaid = self.is_stack_variable(base) && self.is_stack_address_base(base);
+        unsaid.then(|| Place::local(base, offset, self))?.map(|place| format!("&{}", place.bare()))
     }
 
     /// Does this address name a slot of this function's frame?
@@ -667,7 +675,8 @@ impl RenderNames {
         fn base_of(n: &str) -> &str {
             n.split('.').next().unwrap_or(n)
         }
-        if base_of(dst) != sp || self.slots.is_shown(dst) {
+        let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
+        if base_of(dst) != sp || self.slots.is_said(dst) || started {
             return false;
         }
         crate::frame::is_bookkeeping(value, sp)
@@ -717,7 +726,7 @@ impl Place {
     fn of(addr: &MicroExpr, names: &RenderNames) -> Option<Place> {
         let (base, offset) = as_base_offset(addr)?;
         if names.is_stack_address_base(base) {
-            return Some(Place::local(base, offset, names));
+            return Place::local(base, offset, names);
         }
         let fieldmap = names.structs.get(base)?;
         let based = names.display_var(base);
@@ -732,11 +741,14 @@ impl Place {
         })
     }
 
-    /// The slot `offset` bytes from a register that points into the frame.
-    fn local(base: &str, offset: i128, names: &RenderNames) -> Place {
-        let offset = i128::from(names.slots.offset(base, offset as i64));
-        let name = names.locals.get(&(offset as i64)).cloned().unwrap_or_else(|| stack_local_name(offset as i64));
-        Place::Local { offset, name: names.shown(name, true) }
+    /// The slot `offset` bytes from a register that points into the frame, if it is
+    /// one that has a name ([`crate::frame::SlotNames::offset`]).
+    fn local(base: &str, offset: i128, names: &RenderNames) -> Option<Place> {
+        let slot = names.slots.offset(base, offset as i64)?;
+        let name = names.locals.get(&slot).cloned().unwrap_or_else(|| stack_local_name(slot));
+        let name = names.shown(name, true);
+        names.named_slots.borrow_mut().insert(slot, name.clone());
+        Some(Place::Local { offset: i128::from(slot), name })
     }
 
     /// The place by itself, as `&` takes it and as a call goes through it: neither

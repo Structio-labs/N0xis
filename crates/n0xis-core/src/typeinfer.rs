@@ -523,8 +523,9 @@ fn harvest_stack_loads(e: &MicroExpr, frames: &BTreeSet<String>, slots: &SlotNam
     if let MicroExpr::Load { addr, .. } = e
         && let Some((base, off)) = as_base_offset(addr)
         && is_stack_base(&base, frames)
+        && let Some(slot) = slots.offset(&base, off)
     {
-        out.insert(slots.offset(&base, off));
+        out.insert(slot);
     }
     for child in expr_children(e) {
         harvest_stack_loads(child, frames, slots, out);
@@ -1643,12 +1644,17 @@ fn infer_with(
     flow: &crate::ssa::RawFlow,
 ) -> TypeArtifact {
     let mut accesses = collect_mem_accesses(blocks);
-    // One declaration for one slot, whichever register each access names it by.
-    for a in &mut accesses {
-        a.offset = flow.slots.offset(&a.base, a.offset);
-    }
     let signed_use = collect_signed_uses(blocks, &flow.slots);
     let frames = frame_versions(blocks);
+    // One declaration for one slot, whichever register each access reaches it by, and
+    // none for an access that names no slot.
+    accesses.retain_mut(|a| {
+        let slot = if is_stack_base(&a.base, &frames) { flow.slots.offset(&a.base, a.offset) } else { Some(a.offset) };
+        slot.is_some_and(|offset| {
+            a.offset = offset;
+            true
+        })
+    });
     let locals = recover_locals(&accesses, &signed_use, &frames);
     let structs = recover_structs(&accesses, &frames);
 
