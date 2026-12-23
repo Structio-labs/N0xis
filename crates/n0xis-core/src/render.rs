@@ -543,6 +543,12 @@ pub(crate) fn render_callee_name(name: &str) -> String {
     if demangled != *bare {
         return demangled;
     }
+    // A name that comes qualified — a PDB procedure's, a recovered class's method —
+    // is what demangling the other names gives. Made an identifier, one output named
+    // `core::str::len` and `core__str__iter__impl_0__advance_by` side by side.
+    if !name.contains('!') && name.contains("::") {
+        return name.to_string();
+    }
     mangle_call_name(name)
 }
 
@@ -1626,6 +1632,14 @@ mod tests {
         assert!(!n.contains("MSVCP140") && !n.contains("QEAAHD"), "no module prefix, no prototype: {n}");
         // A plain C import keeps the identifier-safe module-qualified form.
         assert_eq!(render_callee_name("kernel32!CloseHandle"), "kernel32__CloseHandle");
+    }
+
+    #[test]
+    fn a_qualified_name_prints_as_a_demangled_one_does() {
+        assert_eq!(render_callee_name("core::str::iter::impl$0::advance_by"), "core::str::iter::impl$0::advance_by", "as the PDB writes it");
+        assert_eq!(render_callee_name("_ZN4core3str4iter10advance_by17h0123456789abcdefE"), "core::str::iter::advance_by");
+        assert_eq!(render_callee_name("KERNEL32.dll!CloseHandle"), "KERNEL32_dll__CloseHandle");
+        assert_eq!(render_callee_name("foo.cold"), "foo_cold");
     }
 
     #[test]
