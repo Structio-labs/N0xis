@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index ddbf796..8be061e 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -270,7 +270,7 @@ impl X64 {
+             return None;
+         }
+         let table_reg = reg_name(load.memory_base());
+-        if table_reg == label_reg && load.memory_displacement64() == 0 {
++        if table_reg == label_reg {
+             return None;
+         }
+         // An entry is 4 bytes, so a table read with any other step is not one

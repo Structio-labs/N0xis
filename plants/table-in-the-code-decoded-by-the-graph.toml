@@ -1,0 +1,6 @@
+why = "MSVC puts a jump table in the code, inside the extent the unwind entry states: its words were decoded as instructions of the function, some of them branches into its middle"
+package = "n0xis-core"
+target = "lib"
+test = "ir::tests::a_jump_table_in_the_code_is_no_code_of_the_graph"
+message = "read out of the table"
+breaks = ["crates/n0xis-core/src/ir.rs: read_tables"]

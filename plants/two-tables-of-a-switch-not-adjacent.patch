@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b4f2b0c..79537c8 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -826,7 +826,7 @@ fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option
+             // wrong, which would take the bytes after the indexes for more of them,
+             // breaks it.
+             let entries = picks.iter().max().map_or(0, |m| m + 1) as u64;
+-            if table.0.checked_add(entries * step) != Some(first.table.0) {
++            if false && table.0.checked_add(entries * step) != Some(first.table.0) {
+                 return Err("the table's entries do not end where the table of its indexes begins");
+             }
+             Some(picks)

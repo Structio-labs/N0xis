@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index ddbf796..3b1a42a 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -788,7 +788,7 @@ impl HeldIndex {
+             && ins.memory_base() == sum.memory_base()
+             && ins.memory_index() == sum.memory_index()
+             && ins.memory_index_scale() == sum.memory_index_scale()
+-            && ins.memory_displacement64() == sum.memory_displacement64())
++            )
+     }
+ 
+     /// What held the index before `ins`, which writes the register holding it.

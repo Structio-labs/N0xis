@@ -1,0 +1,6 @@
+why = "a compiler that lays blocks out by how often they run puts a dispatch away from its guard: read as the code lies, 47 of the 165 dispatches of five Windows libraries lost their guard or their base"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_dispatch_moved_from_its_guard_is_read_by_the_only_way_to_it"
+message = "read: "
+breaks = ["crates/n0xis-core/src/switch.rs: Ways<'a>::only_way_to"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64.rs b/crates/n0xis-arch/src/x64.rs
+index ddbf796..4b995e7 100644
+--- a/crates/n0xis-arch/src/x64.rs
++++ b/crates/n0xis-arch/src/x64.rs
+@@ -887,7 +887,7 @@ impl X64 {
+                     // what the register held before.
+                     // Unless what it compared is the sum the index is worked out as, put
+                     // here where it was compared.
+-                    if held.is_worked_out_by(&ins)
++                    if false && held.is_worked_out_by(&ins)
+                         && let Some((_, limit)) = pending.iter().find(|(cmp, _)| cmp.op0_register() == ins.op0_register())
+                     {
+                         return Some(*limit);

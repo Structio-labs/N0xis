@@ -1,0 +1,6 @@
+why = "MSVC takes the image's base once at the top of a function: a dispatch inside a loop has nothing on the only way to it that says what the register holds, and was not read"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_base_taken_above_a_loop_is_read_by_every_way_to_the_dispatch"
+message = "the two dispatches in the loop"
+breaks = ["crates/n0xis-core/src/switch.rs: Ways<'a>::dispatch"]

@@ -1,0 +1,6 @@
+why = "read as code a jump table's words name addresses no code names: false references, and false bases that end another table short"
+package = "n0xis-core"
+target = "lib"
+test = "sweep::tests::a_sweep_passes_over_the_jump_tables_in_the_code"
+message = "read the tables as code"
+breaks = ["crates/n0xis-core/src/sweep.rs: TablesSeen::end_over"]

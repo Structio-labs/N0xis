@@ -1,0 +1,6 @@
+why = "an entry of a table of image offsets that is not where an instruction starts says the table or its count is wrong, and a wrong case is worse than none"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_table_past_its_base_is_refused_where_a_fact_is_missing"
+message = "refused"
+breaks = ["crates/n0xis-core/src/switch.rs: read_from_label"]

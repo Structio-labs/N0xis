@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b4f2b0c..7fb5552 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -415,7 +415,7 @@ pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&Tab
+         let ways = Ways::new(ctx, insns, found.iter().map(|f| f.0).zip(&switches));
+         let before = supposed.len();
+         let (holds, fails): (Vec<_>, Vec<_>) =
+-            supposed.into_iter().partition(|(n, _)| switches[*n].resolved && ways.dispatch(found[*n].0, true).is_some_and(|d| d.agrees_with(&found[*n].1)));
++            supposed.into_iter().partition(|(n, _)| switches[*n].resolved && ways.dispatch(found[*n].0, false).is_some_and(|d| d.agrees_with(&found[*n].1)));
+         supposed = holds;
+         for (n, as_it_lies) in fails {
+             found[n].1 = as_it_lies;

@@ -1,0 +1,6 @@
+why = "a call leaves anything in a register its convention does not keep: a base followed past one is a guess at what the register holds"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_base_lost_on_one_way_to_the_dispatch_is_not_read"
+message = "a call does not keep the register"
+breaks = ["crates/n0xis-core/src/switch.rs: Ways<'a>::holds"]

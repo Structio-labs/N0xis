@@ -1,0 +1,6 @@
+why = "a guard read wrong takes the filler after a switch's bytes for more of them, and gives values to cases they have not; that the two tables adjoin is what says so"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_table_of_bytes_says_which_entry_each_value_takes"
+message = "the two tables do not adjoin"
+breaks = ["crates/n0xis-core/src/switch.rs: read_from_label"]

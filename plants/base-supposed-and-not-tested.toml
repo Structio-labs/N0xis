@@ -1,0 +1,6 @@
+why = "a base register is followed first with the ways that are known; where a block nothing is known to go to leads to the dispatch, the register may hold anything there, and the table read by it is a guess"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_base_lost_on_one_way_to_the_dispatch_is_not_read"
+message = "nothing known goes to 0x1044"
+breaks = ["crates/n0xis-core/src/switch.rs: dispatches_of"]

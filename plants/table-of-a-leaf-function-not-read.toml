@@ -1,0 +1,6 @@
+why = "a function that calls nothing and saves nothing has no unwind entry on x64: about one dispatch in eight of a 170 MB PE an MSVC build made is in one"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_table_of_a_function_no_entry_states_is_checked_against_the_code_between_its_neighbours"
+message = "no function the image states holds the jump"
+breaks = ["crates/n0xis-core/src/switch.rs: CodeOf<'a>::jump"]

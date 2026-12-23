@@ -1,0 +1,6 @@
+why = "a compare of `rdi-1` does not bound `rdi-2`: read as its guard it gives the table one entry more or fewer than it has"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_guard_of_the_same_sum_is_the_guard_of_the_index"
+message = "lea edx, [rdi-2]"
+breaks = ["crates/n0xis-arch/src/x64.rs: HeldIndex::is_worked_out_by"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/discover.rs b/crates/n0xis-core/src/discover.rs
+index bdd11cd..f3fd05b 100644
+--- a/crates/n0xis-core/src/discover.rs
++++ b/crates/n0xis-core/src/discover.rs
+@@ -786,7 +786,7 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
+         // first of its words after the end its function's unwind entry states was
+         // listed as the next function's start.
+         let in_a_gap = tables.iter().filter(|(from, _)| !inside_a_declared_function(*from));
+-        let mut brackets: Vec<(u64, u64)> = declared.iter().chain(&parts).chain(in_a_gap).copied().collect();
++        let mut brackets: Vec<(u64, u64)> = declared.iter().chain(&parts).chain(in_a_gap.filter(|_| false)).copied().collect();
+         brackets.sort_unstable();
+         let in_a_table = |va: u64| {
+             let i = tables.partition_point(|(from, _)| *from <= va);

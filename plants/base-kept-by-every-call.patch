@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b4f2b0c..86a4e3e 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -564,7 +564,7 @@ impl<'a> Ways<'a> {
+                 }
+                 let insn = &self.insns[i];
+                 match self.ctx.arch.leaves_in(insn, reg) {
+-                    _ if insn.kind == InsnKind::Call && !kept_by_a_call => return None,
++                    _ if insn.kind == InsnKind::Call && !kept_by_a_call && false => return None,
+                     Leaves::AsItWas => back.push(i),
+                     Leaves::Address(a) if set.is_none_or(|(_, was)| was == a) => set = set.or(Some((i, a))),
+                     Leaves::Address(_) | Leaves::Other => return None,

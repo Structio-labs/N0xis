@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b3b0ef1..d5b9a7b 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -840,7 +840,7 @@ fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option
+     if targets.iter().any(|&t| !function.holds(t)) {
+         return Err("an entry leads out of the function the image states the jump is in");
+     }
+-    if !all_start_instructions(ctx, &function, &targets) {
++    if false && !all_start_instructions(ctx, &function, &targets) {
+         return Err("an entry is not where an instruction of its function starts");
+     }
+     let entries_read = targets.into_iter().enumerate().map(|(i, t)| (Va(table.0 + i as u64 * step), t)).collect();

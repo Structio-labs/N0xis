@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b3b0ef1..6170cb9 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -522,7 +522,7 @@ impl<'a> Ways<'a> {
+             if ends_block(self.insns[previous].kind) && block.is_none() {
+                 block = Some(way.len());
+             }
+-            if !passed.insert(previous) {
++            if !passed.insert(previous) || ends_block(self.insns[previous].kind) {
+                 break;
+             }
+             way.push(previous);

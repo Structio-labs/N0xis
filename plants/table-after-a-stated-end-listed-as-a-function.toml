@@ -1,0 +1,6 @@
+why = "MSVC's unwind entry often ends before the function's jump table: the table was read as the gap's code and its first bytes listed as the next function"
+package = "n0xis-core"
+target = "lib"
+test = "discover::tests::a_jump_table_after_a_declared_end_is_no_function"
+message = "the starts listed"
+breaks = ["crates/n0xis-core/src/discover.rs: discover_entries"]

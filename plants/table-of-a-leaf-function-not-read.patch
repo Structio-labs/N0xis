@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b3b0ef1..f1f08bb 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -861,7 +861,7 @@ impl<'a> CodeOf<'a> {
+     fn jump(ctx: &Ctx<'a>, at: Va) -> Option<Self> {
+         match crate::xref::stated_function(ctx, at) {
+             Some(f) => Some(CodeOf::Function(f)),
+-            None => ctx.between_functions(at).map(|(from, to)| CodeOf::Between { from, at, to }),
++            None => None,
+         }
+     }
+ 

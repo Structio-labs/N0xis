@@ -1,0 +1,15 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index b4f2b0c..16213f4 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -491,8 +491,8 @@ impl<'a> Ways<'a> {
+         let head = *way.first()?;
+         let mut way: Vec<DecodedInsn> = way.into_iter().map(|i| self.insns[i].clone()).collect();
+         let found = Dispatch::read(self.ctx, &way, block_start)?;
+-        if found.says_all() {
+-            return Some(found);
++        if found.says_all() || every || jump > 0 {
++            return Some(found).filter(Dispatch::says_all);
+         }
+         let mut held = std::collections::BTreeSet::new();
+         for reg in found.disp.base_reg.iter().chain(found.disp.label.as_ref().filter(|l| l.at.is_none()).map(|l| &l.reg)) {
