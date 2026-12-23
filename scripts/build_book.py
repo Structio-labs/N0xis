@@ -57,8 +57,8 @@ PAGES: tuple[Page, ...] = (
         "README.md",
         "index",
         "Introduction",
-        "N0xis is a reverse-engineering and live-memory toolkit for Windows and "
-        "Linux: one analysis pipeline over static PE/ELF files and live processes.",
+        "N0xis is a decompiler for native code: C-like output from PE and ELF files "
+        "and running processes, on Linux and Windows, with JSON answers.",
     ),
     Page(
         "docs/CLI_COMMANDS.md",
@@ -66,6 +66,20 @@ PAGES: tuple[Page, ...] = (
         "CLI Reference",
         "Every n0xis command: arguments, target selection, and the versioned "
         "JSON schema each one returns.",
+    ),
+    Page(
+        "docs/SUPPORT.md",
+        "support",
+        "What runs where",
+        "Formats and processors N0xis reads, what works on each, and what is "
+        "known to come out wrong.",
+    ),
+    Page(
+        "docs/UPDATES.md",
+        "updates",
+        "Updates and feedback",
+        "How N0xis finds and installs a newer release, how to turn the check "
+        "off, and what a feedback report holds.",
     ),
     Page(
         "CONCEPT.md",

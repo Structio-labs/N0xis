@@ -3,8 +3,8 @@
 The one place the numbers live: **what has been checked, against what, on how many
 cases, and what is still open**, so a proven claim, a wrong answer, an open gap and a
 thing never claimed are all visible together. [README.md](../README.md) states the
-support tables and three of these numbers; each is here with its method and its date.
-Where the README and this file disagree, this file is the measurement and the README
+numbers of the next section and [SUPPORT.md](SUPPORT.md) the support tables; each is here with its method and its
+date. Where one of them and this file disagree, this file is the measurement and the other
 sentence is the one to fix. `ROADMAP.md` keeps the history of how each number was
 reached, so a figure there older than the date beside it here is history, not the
 current state. The discipline behind it is in [oracle/README.md](../oracle/README.md).
@@ -28,9 +28,43 @@ closed) · **NOT CLAIMED** (needs an input or a platform not available here).
 
 ---
 
+## December 2026: the numbers in the README
+
+The decompiler's text on x86-64 ELF, measured on 2026-12-23 on `cf1372c`. [ledger: decomp.open-set-behaviour]
+[ledger: decomp.large-cxx-sample]
+
+**The open set.** CodeFuse-DeBench, commit `c956988f`: 8 C and C++ programs, built by its authors with GCC 11.4 and
+clang 14, without debug information and with their symbols. Not the set's own score: each printed function is compiled
+alone with one fixed prelude (nothing is repaired by hand or by a model) and run beside the original machine code on up
+to 250 inputs, seeded random and edges. Compared: the return value, the buffers passed in, the program's data, what is
+printed, the heap. Of 2 246 functions x builds at `-O0`, `-O2` and `-O3`, 448 cannot be called alone and 17 ran on no
+input; the other 1 781 are scored.
+
+| Builds | Behave like the original | Taken to the letter |
+| --- | --- | --- |
+| `-O0`, `-O2`, `-O3` | 1 680 of 1 781 (94.3 %) | 1 598 |
+| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 113 of 1 190 (93.5 %) | 1 059 |
+
+- The first column is an upper bound. Where the text leaves the width of a value unsaid, a fixed list of alternatives is
+  tried and the best counts; the second column tries none.
+- Of the 101 that differ, crash or do not compile, the text marks a gap in 68; 33 are silent.
+- Calibration: the source itself taken the same way is right on 1 678 of the 1 781 (static storage, undefined behaviour
+  and the like account for the rest), and 1 600 of 1 677 bodies with one planted mistake are caught; 65 of the 77 missed
+  sit in code that never runs here, 12 are a gap of the inputs.
+
+**One large C++ program.** 150 functions of its own code, 50 small (24 to 255 bytes), 50 medium (to 1 023) and 50
+large (to 6 144), from an optimised build (clang 22, link-time optimisation), judged against its symbols and its code
+as `objdump` reads it (its DWARF states no parameters). 65 have at least one wrong answer that nothing in the text
+marks: floating-point arguments and results of calls, arguments invented or left out, small numbers printed as text,
+negated floating-point comparisons, and rarer ones. Integer code held: 3 065 of 3 065 branch relations, 2 016 of 2 016
+stores through a pointer. Counted apart from the 65: gaps the text shows, and facts left unsaid without a false
+statement, chiefly the size argument of `operator delete` (78 functions) and a `this` the method never reads (49).
+
+The scorers are not in the repository yet, so these rows cannot be re-run from a clone.
+
 ## October 2026: the support tables
 
-The tables in the README, cell by cell, with their sources and counts.
+The tables in [SUPPORT.md](SUPPORT.md), cell by cell, with their sources and counts.
 
 **How it was measured.** 2026-10-20 and 21, on the code of 0.3.5 (`e8e67b8`; that
 commit changes only the version and the changelog, and the copy measured, built just
@@ -280,7 +314,7 @@ The count in the README: of these 27 rows, 2 were not measured, and 2 were check
 only against what n0xis itself wrote, `table add`/`show` (its store) and
 `patch list`/`show` (its journal), which is not evidence; that leaves 23. 19 matched
 their source, and 4 did not: `scan aob` on the default region set, `scan dissect`, the
-`provenance trace` context, and the `table pin` refusal. The README's live entry names
+`provenance trace` context, and the `table pin` refusal. The live entry of SUPPORT.md names
 these four and one more, the loop head `provenance trace` gives as the function on some
 builds, which was measured on `examples/config-demo` (below), not among the 23. The
 second pass re-measured 17 on its own target and refuted none; it pinned the provenance

@@ -86,6 +86,8 @@ Of the 68 capabilities registered, **67 are dispatched by the CLI**; `function.d
 | [CONCEPT.md](CONCEPT.md) — [[CONCEPT]] | Vision & design philosophy (positioning, contract-first stance, GUI stance) | dev, reviewer, agent |
 | [ROADMAP.md](ROADMAP.md) — [[ROADMAP]] | Phase-by-phase plan + live status (legend 🎯✅⏳⬜⚠️) | dev, agent |
 | [docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md) — [[CLI_COMMANDS]] | **Current** command reference — every leaf command, args, schemas | agent, dev, user |
+| [docs/SUPPORT.md](docs/SUPPORT.md) | Formats and processors: what works on each, and what is known to be wrong | everyone |
+| [docs/UPDATES.md](docs/UPDATES.md) | How a newer release is found and installed, and what a feedback report holds | user |
 | [docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md) — [[PRODUCT_POLICY]] | Positioning, scope, and ethics — RE/dynamic-analysis | contributor, user |
 | [docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md) — [[COMMUNITY_ROADMAP]] | Community/backlog items and how contributions slot in | contributor |
 | [docs/PHASE9_UI_LOCATE_BRIEF.md](docs/PHASE9_UI_LOCATE_BRIEF.md) — [[docs/PHASE9_UI_LOCATE_BRIEF\|Phase 9 brief]] | Phase 9 design + definition-of-done (incl. the live §9.3 test still owed) | dev, agent |

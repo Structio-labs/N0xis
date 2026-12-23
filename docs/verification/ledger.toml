@@ -374,3 +374,27 @@ oracle = "binutils' strings for the ASCII runs of the system's images; text plan
 status = "verified"
 test = ["a_table_of_small_numbers_is_not_wide_text", "wide_text_in_any_language_read_is_found_whole", "text_beside_a_table_is_found_without_it", "a_shorter_wide_string_is_found_when_asked_for", "strings_agree_with_binutils_on_the_systems_images"]
 measured = "2026-12-21, fd3df37 against main: python3.14 wide strings 847 -> 456 (binutils 480); planted messages in 38 languages 135 657 of 135 845 whole, 64 cut, 124 lost; 25 689 non-ASCII strings of 87 Windows string tables all kept; 13 texts in ten languages compiled into an ELF and a PE 13 of 13 in both; non-ASCII wide strings of 500 images not used for tuning 39 843 -> 2 470; no ASCII string binutils finds in two libraries is lost."
+
+[[claim]]
+id = "decomp.open-set-behaviour"
+layer = "the decompiled body"
+says = "On an open set of 8 programs (x86-64 ELF, gcc and clang), 1 680 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 113 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 598 and 1 059 taken to the letter."
+oracle = "the processor: each printed body compiled alone and run beside the original machine code on the same inputs"
+status = "measured-private"
+measured = "2026-12-23, cf1372c. CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. Of 101 misses the text marks a gap in 68, 33 are silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
+
+[[claim]]
+id = "decomp.large-cxx-sample"
+layer = "the decompiled body"
+says = "Of 150 functions sampled from one large optimised C++ program, 85 hold no wrong answer the text does not mark, and 65 hold at least one."
+oracle = "the program's own symbols, and objdump of its code"
+status = "measured-private"
+measured = "2026-12-23, cf1372c, a private image (x86-64 ELF, clang 22, link-time optimisation). Classes counted: floating arguments and results of calls, arguments the callee neither declares nor reads, arguments it reads left out, small numbers printed as text, `~` on a negated comparison, a narrow store named vftable, a constructor returning a value, undeclared parameters. The scorer is private for now."
+
+[[claim]]
+id = "decomp.typed-pointer-steps"
+layer = "the decompiled body"
+says = "Arithmetic on a pointer the user gave a type steps by whole elements, as C reads it."
+oracle = "objdump: `add rdi,0x10` on a pointer to a 16-byte struct"
+status = "false"
+measured = "2026-12-23, cf1372c: with a 16-byte `Item` and `rdi` typed `Item *`, `add rdi,0x10` prints `items = (items + 0x10)`, which in C is 0x100 bytes; `items->id` beside it reads as C."

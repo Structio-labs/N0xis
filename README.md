@@ -1,84 +1,112 @@
 # N0xis
 
-A reverse-engineering toolkit: disassembler, SSA decompiler, C++ class recovery and live-process
-analysis for PE and ELF. Static files and running processes go through one pipeline, and every
-answer is JSON a script can act on.
+A decompiler for native code. N0xis takes a compiled program, on disk or running, and prints its functions as
+C-like code, with the calls, strings, types and `switch` tables it recovers. It reads PE and ELF, runs on Linux and
+Windows, and answers every command in JSON, so a script can use what a person reads.
 
-Two front ends share that core: the CLI, where a command answers with one JSON object (a `serve` session with a ready envelope, then one per request); and a
-desktop GUI in its own repository, **[n0xis-gui](https://github.com/Structio-labs/n0xis-gui)**.
+It comes as a command-line tool, and as a desktop GUI in its own repository,
+**[n0xis-gui](https://github.com/Structio-labs/n0xis-gui)**.
+
+## What it prints
+
+A small hash function:
+
+```c
+uint32_t checksum(const uint8_t *data, size_t len) {
+    uint32_t h = 0x811c9dc5;
+    for (size_t i = 0; i < len; i++) {
+        h ^= data[i];
+        h *= 0x01000193;
+    }
+    return h;
+}
+```
+
+built with `gcc -O2 -shared -fPIC -o libchecksum.so checksum.c`, comes back from the machine code as:
+
+```c
+uint32_t checksum(void *rdi, uint64_t rsi) {
+    if ((rsi == 0x0)) {
+        return 0x811c9dc5;
+    } else {
+        rsi.1 = (rsi + rdi);
+        v1 = 0x811c9dc5;
+        do {
+            rdx.2 = (uint32_t)*(uint8_t*)rdi;
+            rdi = (rdi + 0x1);
+            v1 = (uint32_t)((uint32_t)(uint32_t)((uint32_t)v1 ^ (uint32_t)rdx.2) * 0x1000193);
+        } while ((rsi.1 != rdi));
+        return v1;
+    }
+}
+```
+
+This is the output as it is. The loop, the constants and the result are recovered; the names of variables are not in
+the file, so they are the registers the values came from until you rename them.
+
+## How right it is
+
+In the first two rows each printed function is compiled and run beside the original machine code on the same inputs, and
+the results, the memory and the printed output are compared; the third is checked by reading. December 2026, x86-64:
+
+| What was measured | Result |
+| --- | --- |
+| [An open set](https://github.com/codefuse-ai/CodeFuse-DeBench) of 8 programs, gcc and clang at `-O0`, `-O2`, `-O3` | **1 680 of 1 781** functions behave like the original (94.3 %) |
+| The same programs at `-O1` and `-Os`, which nobody looked at while fixing defects | **1 113 of 1 190** (93.5 %) |
+| 150 functions of one large optimised C++ program, a third of them small, a third medium, a third large, checked against its symbols and machine code | **85 of 150** hold no silent mistake that the check found |
+
+The first two rows are an upper bound: where the text leaves a width unsaid, the check tries the possible ones. Taken
+to the letter, 1 598 of the 1 781 hold. The third row is the one to remember with a large C++ program: most of what
+is wrong there is in the arguments of calls, floating-point and stack ones above all.
+
+**The goal is that nothing is wrong in silence.** Where N0xis cannot recover something, the text should say so at that
+place (`(unrecovered)`, `// asm:`, `/*unknown*/`). In the open set it does for 68 of the 101 functions that
+came out wrong; the other 33 are the work in progress. Known wrong answers are listed in [docs/SUPPORT.md](docs/SUPPORT.md),
+and every measurement, with its source, in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+## What it does
+
+**Decompile**
+- Structured output (`if`, loops, `switch`) from an SSA form; `--explain` lists each rewrite and the pass that made it.
+- `switch` tables as GCC, Clang and MSVC write them for x86-64. A table whose size it cannot establish is not guessed.
+- Names from symbols, PDBs, imports and exports, C++ RTTI (MSVC and Itanium), .NET NativeAOT metadata, and signature
+  files you make from a library you have (`sig gen`, `--flirt`).
+- Your own names, types and comments: describe a `struct` once and its field names appear in the code.
+
+**Find your way in a file**
+- Disassembly, function discovery, cross-references, strings, imports and exports, and a `profile` that says what kind
+  of file it is and which commands will not help on it.
+- `n0xis why`: where each fact about a function came from. `n0xis contradictions`: where two sources in the file disagree.
+- Differences between two versions of a function, and results kept in a project folder.
+
+**Work on a running process**
+- Read, search and map memory; patch it through a journal that can undo each change.
+- Breakpoints, hardware watchpoints, and call stacks on Linux.
+- `provenance trace`: from an address in memory to the decompiled statement that wrote it, as below.
 
 ![A live run: find a program's decrypted settings in its memory, watch them with a hardware watchpoint, and get the decompiled loop that wrote them](docs/assets/live-loop.gif)
 
-<sub>A real run of [`examples/config-demo`](examples/config-demo): a program keeps its settings encrypted and decrypts them into memory; find the plaintext, arm a hardware watchpoint on it, and get the decompiled code that wrote it. Rerun it yourself with `demo.sh`.</sub>
+<sub>[`examples/config-demo`](examples/config-demo), on Linux: a program decrypts its settings into memory; N0xis finds the
+text, watches it, and prints the code that wrote it. Run it yourself with `demo.sh`.</sub>
 
-```console
-$ n0xis provenance trace --pid 181529 --addr 0x564e32cb7060 --kind write
-```
-```jsonc
-"instruction_va": "0x564e32cb4266",   // the byte store that wrote the watched address
-"function_va": "0x564e32cb4230",      // the function it sits in, on this build (see below)
-"decompiled_context": [
-  "rcx.3 = (uint32_t)((uint32_t)(uint32_t)*(uint8_t*)((rsi.1 + v2)) ^ (uint32_t)v1);",
-  "*(uint8_t*)((rdi.1 + v2)) = (uint8_t)rcx.3;",   // ← the write
-  "rcx.4 = (uint32_t)(v1 + (v1 * 0x2));",
-  "v2 = (v2 + 0x1);",
-  "v1 = (uint32_t)((v1 + (rcx.4 * 0x4)) + 0x7);"
-]
-```
+There is no machine-learned component in the core.
 
-In the source this is `config[i] = sealed[i] ^ key; key = key * 13 + 7;`: the two statements
-`rcx.4 = v1 + v1 * 2` and `v1 = v1 + rcx.4 * 4 + 7` together are `v1 * 13 + 7`. The answer gives
-addresses, not the names `config` and `decrypt_config`: names from the binary's symbols are not
-carried into it yet. This build is gcc `-O2`, where `function_va` is the function's start; on clang
-`-O2` and gcc `-O1` builds of the same source it is the loop head, answered `ok:true` with no note.
-This run is on Linux; the last Windows run of `provenance trace` is in the [ledger](docs/VERIFICATION.md).
+## What it reads
 
-## What runs where
-
-**yes**: every check agreed · **partial**: usable, with the gaps below · **wrong**: `ok:true` with wrong
-results on measured inputs · **refused**: a typed error · **not yet**: no code path. Measured in October
-2026 on programs built from known source, against the processor and independent tools.
-
-| Format | Static file | Live process |
-| --- | --- | --- |
-| PE32+, PE32 (x86-64, x86, ARM64) | partial: the gaps and wrong answers below | Windows: not measured for this table |
-| ELF64, ELF32 (x86-64, x86, AArch64, ARMv7) | partial: the gaps and wrong answers below; big-endian: decompile and RTTI refused | Linux x86-64: partial: the live entries below; other ISAs not measured |
-| Mach-O, thin and universal | refused (`load-failed`) | not yet |
-| WebAssembly | partial: the function list, disassembly, calls to and from a function, imports, exports, `profile` and `strings` (with each string's place in linear memory) agreed with `wasm-objdump` on every module measured; decompile, IR and the other commands that need the lift refused (`not-lifted`: the lift is stage 3) | not yet |
-| Raw bytes (`--bytes`) | disassemble, cross-references, strings with a range; discover and decompile partial; `profile` and `rtti scan` refused | — |
-
-| ISA | Disassemble | Discover functions | Decompile |
+| Processor | Disassembly | Function list | Decompiler |
 | --- | --- | --- | --- |
-| x86-64 | yes | yes with unwind tables; partial without | partial |
-| x86 (i386) | yes | partial: even with `.eh_frame`, GCC's padding and `.plt` listed as functions, dots in names rewritten, an end missing | partial |
-| AArch64, little- and big-endian | yes | yes with `.eh_frame`, little- and big-endian; partial without; on PE `--pdata` is wrong | partial; big-endian refused |
-| ARMv7 A32 | partial: no NEON, data in code decoded as code | partial | wrong: jump tables, tail calls |
-| ARMv7 Thumb-2 (`--arch thumb`) | wrong: branch targets, IT conditions | partial: no names or ends | wrong: an IT-predicated return ends the function |
-| WebAssembly | yes; a branch's target is a label depth, not given until stage 3 | yes: every body, its extent, index and name | refused (stage 3) |
+| x86-64 | yes | yes with unwind tables, partial without | the main target: the numbers above |
+| x86 (32-bit) | yes | partial | partial, loses some stack arguments |
+| AArch64 | yes | yes with `.eh_frame`, partial without | partial; big-endian refused |
+| ARMv7 (A32, Thumb-2) | partial; some Thumb-2 branch targets wrong | partial | early, with known wrong answers |
+| WebAssembly | yes | yes | not yet |
 
-- **Wrong with `ok:true`**: Itanium RTTI in a MinGW PE (reported absent), `--pdata` on ARM64 PE, long
-  MinGW section names in `profile` (`/4`), the export list of an ELF shared object and the
-  `.localalias` names it gives that object's functions, GCC's i386 padding and `.plt` block listed as
-  functions, dots in symbol names printed as underscores (`__x86_get_pc_thunk_bx` for
-  `__x86.get_pc_thunk.bx`), and big-endian AArch64 discovery missing functions its `.eh_frame` declares.
-  The decompiler drops pass-through arguments, can read a register it never assigns, on AArch64 can
-  name the wrong string, and on 32-bit x86 loses stack arguments and the high half of 64-bit results.
-  The countdown loop on A32 and AArch64 is printed in full now, which was checked on bytes and not yet on a processor.
-  Its `quality` field counts what a body leaves unsaid; 1.0 is not a statement that the body is right.
-  The full list, with counts, is in the [ledger](docs/VERIFICATION.md).
-- **Missed, answered `ok` with less**: without unwind tables, functions reached only through vtables,
-  the MSVC-ABI entry point and most of an ELF shared object; references held in absolute immediates,
-  AArch64 `adrp`+`add` or `adr`, or the i386 GOT; Itanium secondary vtables, and every Itanium class
-  of a stripped image; names that only the COFF symbol table holds. A PDB beside an x64 PE gave every
-  start, name and end on the two lld-link images measured (35 of 35, 18 of 18).
-- **Live** (Linux): `provenance trace` prints a written address as a string literal when the bytes
-  there happen to be printable, and on some builds names the loop head as the function (above);
-  `scan dissect` guesses field types; Windows-only commands refuse elsewhere.
+Files: PE, ELF and WebAssembly; Mach-O is refused. Running processes: Linux and Windows, measured mostly on Linux. Each
+cell in detail, with its gaps: [docs/SUPPORT.md](docs/SUPPORT.md).
 
 ## Install
 
-Prebuilt binaries for Linux and Windows and `sha256sums.txt`: **[latest release](https://github.com/Structio-labs/N0xis/releases/latest)**.
-Releases before 0.4.0 also carry `n0xis-mcp` — 27 tools over MCP: it is deprecated and leaves in 0.4.0, since the CLI answers every command with the same JSON and `n0xis serve` keeps one image loaded for many questions.
+Prebuilt binaries for Linux and Windows, with `sha256sums.txt`: **[latest release](https://github.com/Structio-labs/N0xis/releases/latest)**.
 
 ```sh
 curl -LO https://github.com/Structio-labs/N0xis/releases/latest/download/n0xis-linux-x86_64
@@ -87,84 +115,41 @@ sha256sum -c --ignore-missing sha256sums.txt
 chmod +x n0xis-linux-x86_64 && mv n0xis-linux-x86_64 n0xis && ./n0xis --version
 ```
 
-Or build it with stable Rust, on Linux or Windows: `cargo build --workspace --release`. `rust-toolchain.toml`
-pins the channel only, and says how to build on Windows without the MSVC Build Tools.
+Or build it with stable Rust: `cargo build --workspace --release` (`rust-toolchain.toml` says how to do it on Windows
+without the MSVC Build Tools). The numbers above are for the current source, which is ahead of the latest release.
 
-### Updates
-
-`n0x update` installs a newer release, `n0x update --check` only asks, and `n0x update --rollback` goes back for this binary. A
-download is checked against a signed manifest before anything moves.
-
-The tool never replaces itself unasked, and never prompts. In a terminal, at most once a day, it prints one line on
-standard error, such as `[n0x] 0.3.7 is available: n0x update`. **That daily check is the only request the tool makes
-on its own, and it carries nothing about what is being analysed.** It runs only when standard error is a terminal, so
-a script, a pipe, `2>&1`, CI and a scheduler make no request and get no line. `--quiet` silences the line anywhere.
-Turn the check off with `n0x config set update.check false` or `N0X_NO_UPDATE_CHECK=1`. To install without being
-asked, `n0x config set update.auto true`.
-
-`n0x feedback "what happened"` shows, as JSON, the report it would send, saves it, and prints an issue link and an
-address to write to; it sends only with `--send`. A report holds your text, the version, the OS family and architecture,
-and the PNG or JPEG files you attach, and nothing about what you analyse: [docs/FEEDBACK.md](docs/FEEDBACK.md).
+In a terminal, once a day at most, N0xis asks whether there is a newer version and prints one line if there is. That is
+the only request it makes on its own, and it carries nothing about what you analyse. It installs nothing unasked:
+[docs/UPDATES.md](docs/UPDATES.md) has `n0x update`, and how to turn the check off.
 
 ## Quickstart
 
-Every command prints **one** JSON object, argument errors included: `{"ok":true,"data":…,"meta":…}` or
-`{"ok":false,"error":…}`. The two session servers are the exception: `serve` prints one envelope per
-line, a ready envelope and then one for each request of its session, and `remote-serve` speaks its own line-by-line protocol to
-the `--remote-cmd` side. Add `--pretty` to read it; the exit code is non-zero on failure. Only `--help` and
-`--version` print plain text. The reference docs call the binary `n0x` (`ln -s n0xis n0x`).
-
 ```sh
-n0xis doctor                                         # environment check
-n0xis profile --file app.exe                         # triage: sections, exports, runtime hints
-n0xis function discover --file app.exe --pdata       # functions from the x64 unwind table
-n0xis decomp pseudo --file app.exe --addr 0x140012a00 --style ssa --pretty
-n0xis xref to --file app.exe --addr 0x140012a00      # what calls or references it
-n0xis rtti scan --file app.exe                       # C++ classes from RTTI
-n0xis provenance trace --pid 4821 --addr 0x1a2b3c40 --kind write --pretty   # live: what wrote it
+n0xis profile --file app.exe                          # what is this file, and what will work on it
+n0xis function discover --file app.exe --pdata        # its functions, from the unwind table
+n0xis decomp pseudo --file app.exe --addr 0x140012a00 | jq -r '.data.pseudo[]'    # one of them, as C
+n0xis xref to --file app.exe --addr 0x140012a00       # who calls it
+n0xis provenance trace --pid 4821 --addr 0x1a2b3c40 --kind write                  # what wrote this address
 ```
 
-A command names its target with `--file`, `--pid`, `--snapshot`, `--remote-cmd` or `--bytes`; its `--help`
-lists the ones it takes. Output is Unix plumbing: `n0xis function discover --file app.exe --pdata | jq -r '.data.functions[].va'`
-feeds the next command. `n0xis guide` lists all 125 commands, generated from the binary, and a test fails the
-build if this README, `MAP.md`, `CONCEPT.md` or `docs/CLI_COMMANDS.md` states another count. On Linux, with Yama `ptrace_scope=1`, reading another process needs
-root or `CAP_SYS_PTRACE` unless it allows tracing, as `config-demo` does.
+A command prints one JSON object, `{"ok":true,"data":…}` or `{"ok":false,"error":…}`, and exits non-zero on failure;
+`--pretty` makes it readable. `n0xis serve` keeps one file loaded and answers many questions. `n0xis guide` lists all 125
+commands with their arguments. The other documents call the binary `n0x` (`ln -s n0xis n0x`).
 
-## What it does
-
-- **Read an image**: disassembly, function discovery, cross-references, strings, section and export triage.
-- **Decompile**: SSA, structured C-like output; `--explain` lists the rewrites it records, each with the
-  pass that made it.
-- **Recover names**: C++ classes from MSVC and Itanium RTTI, PDBs, exports, ELF symbols, .NET NativeAOT method
-  maps, and a few runtime formats, LuaJIT 2.0 bytecode among them.
-- **Work on a running process**: read, write and map memory; search it for values, byte patterns, structures
-  and pointer paths, narrowing as values change; patch it through a journal that can undo each change.
-- **Watch and explain**: software and hardware breakpoints, a cross-process call stack (Linux), and
-  `provenance trace`, from a watchpoint hit to the statement that wrote the value.
-- **Keep the work**: `.n0xt` tables, versioned annotations, a content-addressed cache, function and version diffing.
-
-There is no machine-learned component in the core.
-
-## How answers are checked
-
-A claim counts only when a source outside N0xis agrees: a program built from known source and run on the
-processor, the image's own tables, or an independent tool such as `llvm-objdump`, `readelf` or `eu-stack`.
-[docs/VERIFICATION.md](docs/VERIFICATION.md) is the one place the numbers live, open gaps included. Three of
-them, from October 2026:
-- the decoder read 10 498 instructions on 10 PE and ELF images (x86-64, x86, AArch64) as `llvm-objdump` or GNU `objdump` does, every difference a documented alias;
-- on Linux, 19 of 23 live operations matched `/proc/<pid>/mem`, `/proc/<pid>/maps`, `nm`, `objdump`, `eu-stack` or the target's own printed values; the other four: the string literal in `provenance trace`, `scan aob` on its default regions (since fixed: it goes past a region that will not read and states it), `scan dissect`'s types and the Windows-only refusal (the loop head was measured on `config-demo`, not among the 23);
-- the decompiler's C, compiled beside its source and run on the same inputs, was right on 5 to 11 of 14 functions per image on 9 PE and ELF images, a first measurement: 33 of the 126 verdicts were not executed, because the output could not be run (24 read by hand, 9 judged incomplete from the placeholders the text holds), and a second pass did not reproduce the totals.
-- the decompiler's bodies, compiled and run against their source on 129 functions written by someone who had not seen the fixes, 387 bodies: 295 behave like the source and 26 differ (199 and 109 in 0.3.8), an upper bound, by `oracle/decomp-behaviour`
+On Linux, with Yama `ptrace_scope=1`, reading another process needs root or `CAP_SYS_PTRACE` unless that process allows it.
 
 ## Docs
 
-- **[docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md)** — every command and the schema each emits, generated from the
-  binary; arguments are in `n0xis guide` and `--help`, generated too.
-- **[docs/VERIFICATION.md](docs/VERIFICATION.md)** — every check, its source and case count: proven, open, not claimed.
-- **[oracle/README.md](oracle/README.md)** — targets whose answer is known before the question, and how to add one.
-- **[CONCEPT.md](CONCEPT.md)** (architecture) · **[ROADMAP.md](ROADMAP.md)** (history, what is missing) ·
-  **[MAP.md](MAP.md)** (the 20-crate layout) · **[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** ·
+- **[docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md)**: every command and the schema it answers with.
+- **[docs/SUPPORT.md](docs/SUPPORT.md)**: formats and processors, and what is known to be wrong on each.
+- **[docs/VERIFICATION.md](docs/VERIFICATION.md)**: every check, its source and its counts.
+- **[oracle/README.md](oracle/README.md)**: test programs whose answer is known beforehand, and how to add one.
+- **[CONCEPT.md](CONCEPT.md)** (architecture) · **[MAP.md](MAP.md)** (the 20-crate layout) · **[ROADMAP.md](ROADMAP.md)** ·
+  **[CHANGELOG.md](CHANGELOG.md)** · **[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** ·
   **[docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)**
+
+Releases before 0.4.0 also carry `n0xis-mcp` — 27 tools over MCP: it is deprecated and leaves in 0.4.0, since the CLI
+answers every command with the same JSON.
 
 ## License
 

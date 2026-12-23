@@ -1,6 +1,6 @@
 # config-demo
 
-The program and the script behind the animation at the top of the main README.
+The program and the script behind the animation in the main README.
 
 ```sh
 cc -O2 -g -o config_demo config_demo.c
@@ -14,6 +14,20 @@ decrypts them into a buffer at start and on every `SIGUSR1`, so the write the
 demo watches for happens on cue. It allows itself to be traced, so the default
 Yama `ptrace_scope=1` needs no change. Every command the script prints is the
 command it runs.
+
+The last answer of the run, shortened:
+
+```jsonc
+"instruction_va": "0x564e32cb4266",   // the byte store that wrote the watched address
+"function_va": "0x564e32cb4230",      // the function it sits in, on this build (see below)
+"decompiled_context": [
+  "rcx.3 = (uint32_t)((uint32_t)(uint32_t)*(uint8_t*)((rsi.1 + v2)) ^ (uint32_t)v1);",
+  "*(uint8_t*)((rdi.1 + v2)) = (uint8_t)rcx.3;",   // the write
+  "rcx.4 = (uint32_t)(v1 + (v1 * 0x2));",
+  "v2 = (v2 + 0x1);",
+  "v1 = (uint32_t)((v1 + (rcx.4 * 0x4)) + 0x7);"
+]
+```
 
 What the run shows, and how it was checked (2026-10-05, Linux, gcc `-O2 -g`):
 
