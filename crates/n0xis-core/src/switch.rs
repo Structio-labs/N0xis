@@ -1610,7 +1610,7 @@ mod tests {
         // value more takes the filler after the bytes for one.
         for patch in [&[(0x1081, &[0x01, 0x00, 0x01][..])][..], &[(0x1042, &[0x05])]] {
             let refused = read_in_code(patch, &function, 0x1062);
-            assert_eq!(refused.map(|r| r.1), Err("the table's entries do not end where the table of its indexes begins"));
+            assert_eq!(refused.map(|r| r.1), Err("the table's entries do not end where the table of its indexes begins"), "the two tables do not adjoin");
         }
     }
 
@@ -1652,7 +1652,7 @@ mod tests {
     /// and past a call included.
     #[test]
     fn a_base_taken_above_a_loop_is_read_by_every_way_to_the_dispatch() {
-        assert_eq!(read_in_loop(&[]), [vas(&[0x1028, 0x1031]), vas(&[0x1044, 0x1048])]);
+        assert_eq!(read_in_loop(&[]), [vas(&[0x1028, 0x1031]), vas(&[0x1044, 0x1048])], "the two dispatches in the loop");
     }
 
     /// One way back to the dispatch on which the register is something else, and the base
@@ -1663,7 +1663,7 @@ mod tests {
     fn a_base_lost_on_one_way_to_the_dispatch_is_not_read() {
         let none = [vec![], vec![]];
         // The second table's last case, `dec esi`, made `pop rbx; nop`.
-        assert_eq!(read_in_loop(&[(0x1048, &[0x5b, 0x90])]), none);
+        assert_eq!(read_in_loop(&[(0x1048, &[0x5b, 0x90])]), none, "a case writes the register");
         // The base in `rcx` for `rbx`, everywhere: `call` is in the first table's first case.
         let in_rcx: [(u64, &[u8]); 8] = [
             (0x1000, &[0x51]),
@@ -1675,12 +1675,12 @@ mod tests {
             (0x1041, &[0xc8]),
             (0x104c, &[0x59]),
         ];
-        assert_eq!(read_in_loop(&in_rcx), none);
+        assert_eq!(read_in_loop(&in_rcx), none, "a call does not keep the register");
         // The same without the call, five `nop`s for it, is read.
         let no_call: Vec<(u64, &[u8])> = in_rcx.into_iter().chain([(0x1028, &[0x90; 5][..])]).collect();
         assert_eq!(read_in_loop(&no_call), [vas(&[0x1028, 0x1031]), vas(&[0x1044, 0x1048])]);
         // The second table's first word names its last case: nothing goes to 0x1044.
-        assert_eq!(read_in_loop(&[(0x1058, &[0x48])]), none);
+        assert_eq!(read_in_loop(&[(0x1058, &[0x48])]), none, "nothing known goes to 0x1044");
     }
 
     /// The guard of an index worked out twice, `lea edx, [rdi-1]` for the `cmp` and again
@@ -1689,7 +1689,7 @@ mod tests {
     #[test]
     fn a_guard_of_the_same_sum_is_the_guard_of_the_index() {
         let first = |patches: &[(u64, &[u8])]| read_in_loop(patches)[0].len();
-        assert_eq!(first(&[]), 2);
+        assert_eq!(first(&[]), 2, "the guard of the same sum");
         assert_eq!(first(&[(0x1018, &[0xfe])]), 0, "`lea edx, [rdi-2]`");
         assert_eq!(first(&[(0x1012, &[0xf9])]), 0, "`cmp ecx, 1`");
     }
