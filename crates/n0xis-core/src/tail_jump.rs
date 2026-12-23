@@ -69,7 +69,11 @@ impl CfgArtifact {
                     return false;
                 };
                 let at = crate::callee::version_before(&ssa.blocks, &idom, id, si, sp).and_then(|v| address.frame.get(&v));
-                at == Some(0) && address.leaves(target, 0, &mut HashSet::new())
+                at == Some(0)
+                    && match address.constant(target) {
+                        Some(to) => address.is_elsewhere(to),
+                        None => address.leaves(target, 0, &mut HashSet::new()),
+                    }
             })
             .collect()
     }
@@ -268,6 +272,30 @@ impl Address<'_> {
             .take_while(|w| self.ctx.function_holding(Va(*w)).is_some())
     }
 
+    /// The one address `e` is, through the names it goes by.
+    fn constant<'e>(&'e self, mut e: &'e MicroExpr) -> Option<u64> {
+        for _ in 0..MAX_DEFS {
+            e = match e {
+                MicroExpr::Const { value, .. } => return Some(*value as u64),
+                MicroExpr::Cast { expr: x, .. } | MicroExpr::AddrOf(x) => x,
+                MicroExpr::Var(v) => match self.of.get(v.as_str())? {
+                    Def::Is(d) => d,
+                    Def::Either(_) => return None,
+                },
+                _ => return None,
+            };
+        }
+        None
+    }
+
+    /// Whether `at` is in another function the image states, or is this one's start: where
+    /// a `jmp` to it by name would be a tail call. One of several addresses has to be a
+    /// function's start ([`Self::is_a_function`]): a compiler lays a label's code apart from
+    /// its function where it seldom runs, and only a choice of labels is jumped to so.
+    fn is_elsewhere(&self, at: u64) -> bool {
+        self.is_a_function(at) || !self.is_inside(at) && self.ctx.function_holding(Va(at)).is_some()
+    }
+
     /// Whether a function the image states starts at `at`; this one's own start is one.
     fn is_a_function(&self, at: u64) -> bool {
         self.ctx.function_holding(Va(at)).is_some_and(|f| f.start.0 == at)
@@ -426,5 +454,35 @@ mod tests {
         assert_eq!(tails_among_functions(&member, &[]), 1);
         let scaled = [0x48, 0x89, 0xf0, 0xa8, 0x01, 0x74, 0x07, 0x48, 0x8b, 0x17, 0x48, 0x8b, 0x04, 0xc2, 0xff, 0xe0];
         assert_eq!(tails_among_functions(&scaled, &[]), 0);
+    }
+
+    /// A function that cleans up after a call that may throw: `push rbx; mov rbx,rsi; call
+    /// [rdi]; mov rax,rbx; pop rbx; jmp rax`, then the pad the unwinder enters, `ud2`. The
+    /// block that ends in the jump has the pad among its successors, and the jump is no
+    /// less one whose target the graph has not found.
+    #[test]
+    fn a_tail_call_after_a_call_that_may_throw_is_one() {
+        let code = vec![0x53, 0x48, 0x89, 0xf3, 0xff, 0x17, 0x48, 0x89, 0xd8, 0x5b, 0xff, 0xe0, 0x0f, 0x0b];
+        let snap = Snapshot::builder().region(Va(0x1000), code).build();
+        let arch = X64::new();
+        let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1006), landing_pad: Va(0x100c) }];
+        let ctx = Ctx::new(&snap, &arch).with_eh(&eh);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 14)).expect("cfg builds");
+        assert_eq!(cfg.blocks[0].successors.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["eh"]);
+        assert_eq!(cfg.tail_calls_through_pointers(&ctx).len(), 1, "{:?}", cfg.blocks);
+    }
+
+    /// `lea rdx,[address]; jmp rdx`: a call of what is there, in another function as at the
+    /// start of one, and a `goto` where it is in this one.
+    #[test]
+    fn a_jump_to_one_address_is_a_tail_call_where_it_is_in_another_function() {
+        let code = |to: u32| {
+            let mut c = vec![0x48, 0x8d, 0x15];
+            c.extend_from_slice(&to.wrapping_sub(0x1007).to_le_bytes());
+            c.extend_from_slice(&[0xff, 0xe2, 0x90, 0xc3]);
+            c
+        };
+        assert_eq!([0x1100, 0x1104, 0x1000].map(|to| tails_among_functions(&code(to), &[])), [1, 1, 1]);
+        assert_eq!([0x100a, 0x3000].map(|to| tails_among_functions(&code(to), &[])), [0, 0], "in this function, and where nothing is stated");
     }
 }

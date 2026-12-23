@@ -82,8 +82,12 @@ impl CfgArtifact {
 
     /// The blocks that end in such a jump. **The one test of it**: what a body prints
     /// there, and whether it is a tail call through a pointer, start from this list.
+    ///
+    /// Where the unwinder may take control from a call before the jump is not where the
+    /// jump goes: with that edge counted as one, a tail call at the end of a block that
+    /// calls was not seen at all in a function that cleans up after itself.
     pub fn unresolved_jumps(&self) -> impl Iterator<Item = &CfgBlock> {
-        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.is_empty())
+        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.iter().all(|s| s.kind == "eh"))
     }
 }
 
