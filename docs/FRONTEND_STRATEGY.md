@@ -1,7 +1,9 @@
 # N0xis GUI — Frontend Strategy
 
-> Status: design doc, `feat/frontend` branch. The GUI is developed in isolation
-> here until it is stable enough to merge. Nothing in the engine depends on it.
+> Status: design doc. The GUI lives in its own repository,
+> [n0xis-gui](https://github.com/Structio-labs/n0xis-gui), and is in development.
+> Nothing in the engine depends on it. Sections 4 to 11 say what the GUI is
+> meant to be, not what it already does.
 
 ## 0. First principles (non-negotiable)
 
@@ -30,54 +32,52 @@
 
 ## 1. Tech stack
 
+The first GUI was a web page in a Tauri v2 window. Since then the decision is to
+be Rust all the way: the front end being built is a native one on GPUI, and the
+first is kept as the reference for how it should look.
+
 | Layer | Choice | Why |
 | --- | --- | --- |
-| Shell | **Tauri v2** | Rust backend links the engine directly (in-process, no IPC serialization on the hot path); MIT/Apache; WebView2 on Windows (90% of users) is rock-solid. |
-| UI | Web (framework TBD — Solid/Svelte/React) | Richest ecosystem for the two hardest RE widgets. |
-| Code view | **Monaco** (or CodeMirror 6) | Syntax highlight, folding, minimap, find — free. The decompilation/disasm/hex star. |
-| Graph | **ELK / dagre + a canvas renderer** (or Cytoscape) | CFG / call-graph layout + pan/zoom. |
-| Docking | **Dockview** (or FlexLayout) | Split/join/tab/float, **serializable layouts** = workspaces as JSON. |
-| Theme | CSS design tokens (variables) | Live palette swap; Monaco themes for syntax. |
-| Transport | In-process Rust commands + **Tauri channels** for streams | Heavy/live data (memory, disasm) streams as binary, not JSON. |
+| Window, drawing, input | **GPUI** | Draws on the GPU itself, so there is no browser engine to ship or to depend on; Rust like the rest. |
+| Widgets and docking | **GPUI Kit**, with this project's own skin | Splits, tabs, drag and drop and layouts that save as JSON come from it; how a panel looks does not. |
+| Code view | the kit's editor, tree-sitter for the colours | Selection, find and folding without a second language runtime. |
+| Graph | this project's own layout and drawing | A control-flow graph is a view of the engine's answer, not of a general graph library. |
+| Themes | one palette file per theme, generated from the first GUI's stylesheet | Both front ends show the same colours. |
+| Engine | a child process, `n0xis serve`, one per open target | A crash in the engine does not take the window with it, and the answers are the ones the command line gives. |
 
-**Linux distribution** (the one real Tauri risk): ship a **Flatpak** with a
-bundled recent WebKitGTK + a launcher that sets the known NVIDIA/DMABUF
-workarounds, so Linux is consistent regardless of the user's distro. `.deb`/`.rpm`/
-AppImage secondary, declaring the `webkit2gtk-4.1` dependency. The multi-frontend
-seam keeps an Iced frontend as a fallback if Linux ever becomes untenable.
+GPUI and the kit are pinned to exact versions, because both change often.
 
 ## 2. Window shell — frameless, custom title bar
 
-Default OS title bar is **off** (`decorations: false`). A custom title bar gives a
-consistent, brandable, denser shell:
+The window draws its own title bar where the system lets it, for a consistent and
+denser shell:
 
 - **Custom controls**: min / max-restore / close, placed per-OS convention
-  (macOS left, Windows/Linux right). `tauri-plugin-decorum` or hand-rolled.
+  (macOS left, Windows/Linux right).
 - **Integrated menu bar** in the title bar (File / Edit / View / Analyze / Debug /
   Window / Help) — no separate strip.
 - **Draggable region** across the empty title-bar area; double-click to
   maximize; snap/aero-snap preserved.
-- **Resize handles** on all edges/corners (Tauri gives OS resize; verify on
-  frameless).
-- **Left of the menu**: target indicator (module name + `static` / `● live`
-  badge). **Right**: global search, command-palette button, settings gear.
+- **Resize handles** on all edges/corners.
+- **In the middle**: the open target (module name + `static` / `● live` badge),
+  with what can be done to it. **Right**: command palette, settings.
 
 ## 3. Zoom & scaling (out of the box)
 
 Two independent levels, both first-class:
 
 1. **Global UI scale** — one control scales *everything* (accessibility, HiDPI,
-   projector). Implement with a root `rem` scale + Tauri `scaleFactor` awareness.
+   projector): one base font size that every other size is a multiple of.
    `Ctrl` `+` / `-` / `0`, a View-menu slider, and a status-bar % indicator.
    Persisted per user.
 2. **Per-view zoom** — code font size (`Ctrl`+wheel over a code panel); **graph
    pan/zoom** (wheel = zoom, drag = pan, `F` = fit, `1:1` reset); hex column
    density. Independent of global scale.
 
-Rule: **nothing is a fixed pixel size that should scale** — use tokens/rem so a
-zoom change never breaks a layout.
+Rule: **nothing is a fixed pixel size that should scale** — sizes are
+multiples of the base font size, so a zoom change never breaks a layout.
 
-## 4. Layout system — Dockview + workspaces
+## 4. Layout system — docking + workspaces
 
 - **Docking engine**: split horizontally/vertically, tab-group any panels, float a
   panel into its own window, drag to rearrange. Every panel is closeable and
@@ -246,7 +246,7 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 - **Custom palette editor** — the theme is a set of **design tokens** (bg
   surfaces, text, accent, semantic colors, syntax roles). Edit live, save, export/
   import (JSON) and share.
-- **Syntax themes** for Monaco selectable independently of the app chrome theme.
+- **Syntax themes** selectable independently of the app chrome theme.
 - **Accent color** pickable separately (one knob most users want).
 
 ## 10. Command palette & discoverability
@@ -273,9 +273,9 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 - **Selection/context bus** — one shared `current = { target, function, address,
   line, selection }`. Panels read from it; any click updates it; every panel
   re-projects. This is the "everything is spliced together" behavior.
-- **Backing calls** — Tauri commands wrapping the engine in-process for
-  request/response; **channels** for streams (live memory, disasm paging, scan
-  progress) as binary payloads.
+- **Backing calls** — requests to the engine's long-running process, answered with
+  the same `ok/data/meta` as on the command line; a long list comes in pages, so
+  the window never waits for all of it.
 - **Persistence** — layouts, workspaces, settings, themes, keybindings, recent
   targets, per-target annotations → JSON on disk (same structured ethos as the
   rest of N0xis).
@@ -286,10 +286,10 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 
 1. **Shell + session**: frameless window, welcome/launcher, target binding,
    Output panel, command palette (guide-driven), global zoom, one theme.
-2. **MVP workspace** (`Decompile`): Functions list + Decompilation (Monaco) +
+2. **MVP workspace** (`Decompile`): Functions list + Decompilation +
    selection bus. Usable end-to-end for a first decompile.
 3. **Static depth**: Disassembly (synced) + Xrefs + Details/provenance + Hex.
-4. **Docking + workspaces**: Dockview, presets, save/reset, beginner/pro.
+4. **Docking + workspaces**: presets, save/reset, beginner/pro.
 5. **Themes**: palette presets + custom editor + syntax themes.
 6. **Graph**: CFG + call graph (pan/zoom).
 7. **Dynamic**: Process/Modules → attach → Registers/Stack → Memory Scanner +
@@ -298,6 +298,6 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 
 ## 14. Workflow note
 
-All frontend work stays on **`feat/frontend`** until it is stable and the engine
-contract it needs is frozen. The engine (`main`) never depends on the GUI. Merge
-when the MVP workspace (step 2–3) is solid.
+The GUI is developed in its own repository and speaks to a released engine. The
+engine never depends on the GUI. What the GUI needs and the engine does not
+answer yet is added to the engine first, where the command line gets it too.
