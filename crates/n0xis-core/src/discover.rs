@@ -341,9 +341,9 @@ fn sweep_declared_gaps(ctx: &Ctx, bytes: &[u8], start: Va, declared: &[(u64, u64
                     .iter()
                     .rposition(|i| matches!(i.kind, InsnKind::CondJump | InsnKind::Jump | InsnKind::Ret | InsnKind::Int | InsnKind::Call))
                     .map_or(0, |p| p + 1);
-                if let Some(dispatch) = ctx.arch.detect_switch_with_context(&walked, block_start) {
-                    let bases = crate::switch::TableBases::for_graph(ctx, &walked, [&dispatch]);
-                    let switch = crate::switch::resolve_switch(ctx, &walked, &dispatch, &bases);
+                if let Some(dispatch) = crate::switch::Dispatch::at(ctx, &walked, block_start, || crate::xref::function_code(ctx, ins.va)) {
+                    let bases = crate::switch::TableBases::for_graph(ctx, &walked, [&dispatch.disp]);
+                    let switch = dispatch.resolve(ctx, &bases);
                     let whole = switch.bound().is_some_and(|b| switch.cases.len() as u64 == b + 1);
                     if switch.resolved && whole && !switch.cases.iter().any(|c| calls.contains_key(&c.0)) {
                         for case in &switch.cases {
@@ -456,8 +456,8 @@ fn enters_mid_function(ctx: &Ctx, bytes: &[u8], lo: u64, hi: u64, va: u64) -> bo
 /// the image this was measured against, the sweep produced no target that was
 /// not a function entry.
 ///
-/// Decoded in windows rather than all at once: a 10 MB code section is millions
-/// of instructions, and only the handful of call targets is kept.
+/// Swept ([`crate::sweep`]) rather than decoded all at once: a 10 MB code section is
+/// millions of instructions, and only the handful of call targets is kept.
 ///
 /// The same sweep answers, for each address in `candidates`, whether the
 /// instruction that ends there runs on into it ([`runs_on`]), which only a
@@ -465,34 +465,28 @@ fn enters_mid_function(ctx: &Ctx, bytes: &[u8], lo: u64, hi: u64, va: u64) -> bo
 /// candidates. Fixed-width code answers exactly; on x86 it is the sweep's
 /// reading, and where the sweep has no instruction ending at a candidate it
 /// says nothing.
-fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: &BTreeSet<u64>) -> (BTreeMap<u64, Va>, BTreeSet<u64>) {
-    const WINDOW_INSNS: usize = 8192;
+///
+/// The third is the jump tables it passed over, `(from, to)` in address order: MSVC
+/// puts one after its function's last instruction, and often after the end its unwind
+/// entry states, where the next function was looked for.
+fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: &BTreeSet<u64>) -> (BTreeMap<u64, Va>, BTreeSet<u64>, Vec<(u64, u64)>) {
     let mut out = BTreeMap::new();
     let mut fallen_into = BTreeSet::new();
-    let mut at = 0usize;
-    while at < bytes.len() {
-        let base = start.0.saturating_add(at as u64);
-        let insns = ctx.arch.decode_range(&bytes[at..], Va(base), WINDOW_INSNS);
-        let Some(last) = insns.last() else { break };
-        let consumed = (last.va.0 + u64::from(last.len)).saturating_sub(base) as usize;
-        for ins in &insns {
-            if ins.kind == n0xis_arch::InsnKind::Call
-                && let Some(t) = ins.target
-                && !reads_its_own_address(ctx, bytes, start, ins, t)
-            {
-                out.entry(t.0).or_insert(ins.va);
-            }
-            let end = ins.va.0.saturating_add(u64::from(ins.len));
-            if candidates.contains(&end) && runs_on(ctx, ins) {
-                fallen_into.insert(end);
-            }
+    let tables = crate::sweep::sweep_code(ctx, start, bytes.len() as u64, crate::sweep::SWEEP_CHUNK, |ins| {
+        if ins.kind == n0xis_arch::InsnKind::Call
+            && let Some(t) = ins.target
+            && !reads_its_own_address(ctx, bytes, start, ins, t)
+        {
+            out.entry(t.0).or_insert(ins.va);
         }
-        if consumed == 0 {
-            break;
+        let end = ins.va.0.saturating_add(u64::from(ins.len));
+        if candidates.contains(&end) && runs_on(ctx, ins) {
+            fallen_into.insert(end);
         }
-        at += consumed;
-    }
-    (out, fallen_into)
+        std::ops::ControlFlow::Continue(())
+    });
+    // Only the first read of a sweep can fail, and `bytes` is what that one gives.
+    (out, fallen_into, tables.unwrap_or_default())
 }
 
 /// Whether control certainly goes on to the next address after `ins`: an
@@ -712,12 +706,6 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         }
         declared.sort_unstable();
         parts.sort_unstable();
-        // What brackets a gap: a declared function's range, and a part of one.
-        // The instruction after a part's end begins whatever comes next, as
-        // after a function's.
-        let mut brackets: Vec<(u64, u64)> = declared.iter().chain(&parts).copied().collect();
-        brackets.sort_unstable();
-
         // Where the image declares every function it has, with its extent (a
         // WebAssembly module: one body per defined function, and between the
         // bodies only their sizes), the declarations are the answer. Every rule
@@ -773,6 +761,37 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
             (at == va).then_some(last == Some(InsnKind::Call))
         };
 
+        // The scan's matches, and the one sweep of the code: its call targets, which of
+        // the matches the code before runs on into, and its jump tables.
+        let align = ctx.arch.entry_alignment().max(1);
+        let markers = ctx.arch.entry_markers();
+        let max_pat = prologues.iter().map(|p| p.len()).max().unwrap_or(0);
+        let mut matches: Vec<(u64, bool)> = Vec::new();
+        let mut i = 0usize;
+        while i + max_pat <= bytes.len() {
+            if prologues.iter().any(|p| bytes[i..].starts_with(p)) {
+                matches.push((input.start.0 + i as u64, markers.iter().any(|p| bytes[i..].starts_with(p))));
+                // Skip ahead so overlapping patterns in one prologue count once.
+                i += 8;
+                continue;
+            }
+            i += 1;
+        }
+        let weak: BTreeSet<u64> =
+            matches.iter().filter(|(va, marker)| !marker && va.is_multiple_of(align) && !inside_a_declared_function(*va)).map(|(va, _)| *va).collect();
+        let (call_targets, fallen_into, tables) = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
+        // What brackets a gap: a declared function's range, a part of one, and a
+        // jump table that lies in neither. The instruction after the end of any of
+        // them begins whatever comes next. A table was read as code before: the
+        // first of its words after the end its function's unwind entry states was
+        // listed as the next function's start.
+        let in_a_gap = tables.iter().filter(|(from, _)| !inside_a_declared_function(*from));
+        let mut brackets: Vec<(u64, u64)> = declared.iter().chain(&parts).chain(in_a_gap).copied().collect();
+        brackets.sort_unstable();
+        let in_a_table = |va: u64| {
+            let i = tables.partition_point(|(from, _)| *from <= va);
+            i > 0 && va < tables[i - 1].1
+        };
         // The code that begins where a known function ends.
         //
         // A compiler emits functions back to back with alignment padding
@@ -788,7 +807,7 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         // *declared* functions: a start with no stated length says nothing
         // about where the next one begins.
         for va in after_declared_ends(ctx, &bytes, input.start, &brackets) {
-            if range.contains(&va) && !inside_a_declared_function(va) {
+            if range.contains(&va) && !inside_a_declared_function(va) && !in_a_table(va) {
                 record(&mut found, va, StartSource::AfterDeclaredEnd);
             }
         }
@@ -818,23 +837,6 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         // each of them: the matches at an entry-aligned address with no
         // declared extent around them, and only the patterns that are no
         // marker (an architecture-required landing pad is its own evidence).
-        let align = ctx.arch.entry_alignment().max(1);
-        let markers = ctx.arch.entry_markers();
-        let max_pat = prologues.iter().map(|p| p.len()).max().unwrap_or(0);
-        let mut matches: Vec<(u64, bool)> = Vec::new();
-        let mut i = 0usize;
-        while i + max_pat <= bytes.len() {
-            if prologues.iter().any(|p| bytes[i..].starts_with(p)) {
-                matches.push((input.start.0 + i as u64, markers.iter().any(|p| bytes[i..].starts_with(p))));
-                // Skip ahead so overlapping patterns in one prologue count once.
-                i += 8;
-                continue;
-            }
-            i += 1;
-        }
-        let weak: BTreeSet<u64> =
-            matches.iter().filter(|(va, marker)| !marker && va.is_multiple_of(align) && !inside_a_declared_function(*va)).map(|(va, _)| *va).collect();
-        let (call_targets, fallen_into) = sweep_calls_and_fallthroughs(ctx, &bytes, input.start, &weak);
         for va in sweep_declared_gaps(ctx, &bytes, input.start, &brackets, &call_targets) {
             if range.contains(&va) && !inside_a_declared_function(va) {
                 record(&mut found, va, StartSource::GapSweep);
@@ -856,7 +858,7 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         // A declared extent still wins: an address a function table places
         // *inside* a function is not a second function, whatever branches at it.
         for (va, from) in call_targets {
-            if range.contains(&va) && !inside_a_declared_function(va) {
+            if range.contains(&va) && !inside_a_declared_function(va) && !in_a_table(va) {
                 record(&mut found, va, StartSource::CallTarget { from });
             }
         }
@@ -876,6 +878,7 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
         // computed address ([`jumps_through_a_computed_address`]), each decoded
         // once.
         let mut computed: BTreeMap<(u64, u64), bool> = BTreeMap::new();
+        matches.retain(|(va, _)| !in_a_table(*va));
         for &(va, marker) in &matches {
             if let Some(range) = part_around(va).or_else(|| declared_around(va)).filter(|_| marker) {
                 computed.entry(range).or_insert_with(|| jumps_through_a_computed_address(ctx, &bytes, input.start, range));
@@ -1522,5 +1525,20 @@ mod tests {
         assert_eq!(page2.count, 1);
         assert_eq!(page2.functions[0].va, Va(0x1020));
         assert!(!page2.truncated, "the range ended; nothing was withheld");
+    }
+
+    /// A function whose unwind entry ends before its jump table: the table is not the
+    /// next function, and what follows it is looked at as what follows a function.
+    #[test]
+    fn a_jump_table_after_a_declared_end_is_no_function() {
+        use crate::switch::planted_in_code;
+        // After the second function's table, `cc` to 0x1090 and then `xor eax,eax; ret`,
+        // which nothing declares.
+        let (snap, arch) = (planted_in_code::image(&[(0x1090, &[0x31, 0xc0, 0xc3])]), X64::new());
+        let stated = planted_in_code::stated(&[(0x1000, 0x103c), (0x1040, 0x1074), (0x10c0, 0x10f8)]);
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let found = discover_entries(&ctx, Va(0x1000), 0x100).unwrap();
+        let starts: Vec<u64> = found.entries.iter().map(|e| e.va.0).collect();
+        assert_eq!(starts, [0x1000, 0x1040, 0x1090, 0x10c0], "the starts listed: {starts:x?}");
     }
 }

@@ -52,6 +52,19 @@
 //!   changes none, and no test can tell it is there). The first read is made
 //!   even for an empty range, so an unmapped start is the same error it was.
 //!
+//! ## A jump table is not code
+//!
+//! One thing is not handed out: the bytes of a jump table the code before them
+//! dispatches through, where its reader knows the whole of it
+//! ([`ResolvedSwitch::table_bytes`](crate::ResolvedSwitch::table_bytes)). MSVC puts
+//! every x64 table in the code, after its function. Read as code its words name
+//! addresses nothing refers to, half of them short branches into the table itself,
+//! where the next table was then thought to begin. The sweep goes on at the table's
+//! end, and is in step again within a few instructions. The table is known when its
+//! jump is reached, and every one found lies after it (3 335 of 3 335 on seven
+//! images); whether an instruction is a dispatch is asked of its function's code
+//! and not of the window's, so the window still decides nothing.
+//!
 //! One field is not window-stable: [`DecodedInsn::cond`] on Thumb, where the
 //! decoder carries `IT`-block state from one instruction to the next and a
 //! window begins with none, as `decode_range` already does after each
@@ -63,6 +76,40 @@ use n0xis_arch::{BareInsn, DecodedInsn};
 use n0xis_contracts::Va;
 
 use crate::{CoreError, Ctx};
+
+/// The tables of the dispatches a sweep has passed, ahead of it or behind.
+#[derive(Default)]
+struct TablesSeen {
+    /// `from → to`.
+    tables: std::collections::BTreeMap<u64, u64>,
+    /// Where the last instructions handed out start, the newest last: enough of them to
+    /// ask whether a jump has the shape of a table's dispatch.
+    near: std::collections::VecDeque<u64>,
+}
+
+impl TablesSeen {
+    /// Where the code goes on, if the instruction of `len` bytes at `va` is read out of
+    /// a table's.
+    fn end_over(&self, va: Va, len: u32) -> Option<u64> {
+        let (_, &to) = self.tables.range(..va.0 + u64::from(len)).next_back()?;
+        (to > va.0).then_some(to)
+    }
+
+    fn passed(&mut self, ctx: &Ctx, ins: &BareInsn) {
+        if self.near.len() == crate::xref::DISPATCH_WITHIN {
+            self.near.pop_front();
+        }
+        self.near.push_back(ins.va.0);
+        if crate::xref::is_indirect_jump(ins) {
+            // Fewer than those the shape is read from: the sweep has just begun, or gone
+            // past a table, and the function's own code is asked.
+            let near = (self.near.len() == crate::xref::DISPATCH_WITHIN).then(|| Va(self.near[0]));
+            if let Some((from, to)) = crate::xref::table_bytes_of(ctx, near, ins.va) {
+                self.tables.insert(from, to);
+            }
+        }
+    }
+}
 
 /// Bytes of code decoded per window (1 MiB). What one window's instructions
 /// cost is the sweep's whole cost, at about 100 MiB of RSS per MiB of code,
@@ -86,7 +133,7 @@ thread_local!(pub(crate) static WITH_TEXT: std::cell::Cell<usize> = const { std:
 /// `visit` answers [`ControlFlow::Break`] to stop the sweep early (a pass that
 /// has its `limit`). `Err` only when a read fails: the first one, for a range
 /// whose start is not mapped, or a later one on a source that changed under
-/// the sweep.
+/// the sweep. `Ok` is every jump table passed over, `(from, to)` in address order.
 ///
 /// Each instruction comes with its text. A pass that reads none takes
 /// [`sweep_bare`], which makes none.
@@ -96,15 +143,47 @@ pub(crate) fn sweep_code(
     size: u64,
     chunk: u64,
     mut visit: impl FnMut(&DecodedInsn) -> ControlFlow<()>,
-) -> Result<(), CoreError> {
+) -> Result<Vec<(u64, u64)>, CoreError> {
     sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
         #[cfg(test)]
         WITH_TEXT.with(|n| n.set(n.get() + 1));
-        for ins in &ctx.arch.decode_range(bytes, from, bytes.len()) {
-            match window.place(ins.va) {
+        /// How many instructions past a table are read to be in step with the window's
+        /// again; where they are not, the window's rest is decoded from the table's end.
+        const IN_STEP_WITHIN: usize = 64;
+        let mut insns = ctx.arch.decode_range(bytes, from, bytes.len());
+        let mut i = 0;
+        // Instructions read again from a table's end, up to one of the window's.
+        let mut again: Vec<DecodedInsn> = Vec::new();
+        let mut again_at = 0;
+        loop {
+            let reread = again_at < again.len();
+            let Some(ins) = (if reread { again.get(again_at) } else { insns.get(i) }) else { break };
+            match window.place(ctx, &ins.bare()) {
                 Place::Past => break,
                 Place::Handed => {}
                 Place::New => visit(ins)?,
+                Place::InATable(to) => {
+                    (again, again_at, i) = (Vec::new(), 0, insns.partition_point(|x| x.va.0 < to));
+                    let Some(rest) = bytes.get((to - from.0) as usize..) else { break };
+                    if insns.get(i).is_some_and(|x| x.va.0 == to) {
+                        continue;
+                    }
+                    again = ctx.arch.decode_range(rest, Va(to), IN_STEP_WITHIN);
+                    let met = again.iter().enumerate().find_map(|(n, x)| insns.binary_search_by_key(&x.va.0, |y| y.va.0).ok().map(|at| (n, at)));
+                    if let Some((n, at)) = met {
+                        again.truncate(n);
+                        i = at;
+                    } else {
+                        (again, i) = (Vec::new(), 0);
+                        insns = ctx.arch.decode_range(rest, Va(to), rest.len());
+                    }
+                    continue;
+                }
+            }
+            if reread {
+                again_at += 1;
+            } else {
+                i += 1;
             }
         }
         ControlFlow::Continue(())
@@ -119,17 +198,26 @@ pub(crate) fn sweep_bare(
     size: u64,
     chunk: u64,
     mut visit: impl FnMut(&BareInsn) -> ControlFlow<()>,
-) -> Result<(), CoreError> {
+) -> Result<Vec<(u64, u64)>, CoreError> {
     sweep_windows(ctx, start, size, chunk, |bytes, from, window| {
         let mut asked = ControlFlow::Continue(());
-        ctx.arch.visit_range(bytes, from, &mut |ins| match window.place(ins.va) {
-            Place::Past => ControlFlow::Break(()),
-            Place::Handed => ControlFlow::Continue(()),
-            Place::New => {
-                asked = visit(ins);
-                asked
-            }
-        });
+        // Where the window is decoded from: its start, then the end of each table.
+        let mut at = Some(from);
+        while let Some(start) = at.take() {
+            let Some(rest) = bytes.get((start.0 - from.0) as usize..) else { break };
+            ctx.arch.visit_range(rest, start, &mut |ins| match window.place(ctx, ins) {
+                Place::Past => ControlFlow::Break(()),
+                Place::Handed => ControlFlow::Continue(()),
+                Place::New => {
+                    asked = visit(ins);
+                    asked
+                }
+                Place::InATable(to) => {
+                    at = Some(Va(to));
+                    ControlFlow::Break(())
+                }
+            });
+        }
         asked
     })
 }
@@ -140,27 +228,42 @@ enum Place {
     Past,
     /// Handed out by the window before.
     Handed,
+    /// Read out of the bytes of a jump table: the code goes on where that ends.
+    InATable(u64),
     New,
 }
 
 /// One window of a sweep: which of its instructions are its own to hand out.
-struct Window {
+struct Window<'t> {
     keep_to: u64,
     /// The address of the last instruction handed out before this window; it and
     /// everything before it are not handed out again.
     handed: Option<u64>,
-    newest: Option<u64>,
+    /// Where the next window begins, and what of it is handed out by then: at the last
+    /// instruction handed out, or past the table read over since.
+    next: Option<(u64, u64)>,
+    /// `None` where the instruction set has no table to look for.
+    seen: Option<&'t mut TablesSeen>,
 }
 
-impl Window {
-    fn place(&mut self, va: Va) -> Place {
+impl Window<'_> {
+    fn place(&mut self, ctx: &Ctx, ins: &BareInsn) -> Place {
+        let va = ins.va;
         if va.0 >= self.keep_to {
             return Place::Past;
         }
         if self.handed.is_some_and(|h| va.0 <= h) {
             return Place::Handed;
         }
-        self.newest = Some(va.0);
+        if let Some(seen) = &mut self.seen {
+            if let Some(to) = seen.end_over(va, ins.len) {
+                seen.near.clear();
+                self.next = Some((to, to - 1));
+                return Place::InATable(to);
+            }
+            seen.passed(ctx, ins);
+        }
+        self.next = Some((va.0, va.0));
         Place::New
     }
 }
@@ -174,7 +277,9 @@ fn sweep_windows(
     size: u64,
     chunk: u64,
     mut decode: impl FnMut(&[u8], Va, &mut Window) -> ControlFlow<()>,
-) -> Result<(), CoreError> {
+) -> Result<Vec<(u64, u64)>, CoreError> {
+    let mut seen = TablesSeen::default();
+    let recognizes = ctx.arch.recognizes_jump_tables();
     let chunk = chunk.max(1);
     let mut end = start.0.saturating_add(size);
     // Where the next window decodes from: the range's start, then the start of
@@ -192,17 +297,16 @@ fn sweep_windows(
             end = from + got;
             keep_to = keep_to.min(end);
         }
-        let mut window = Window { keep_to, handed, newest: None };
-        if decode(&bytes, Va(from), &mut window).is_break() {
-            return Ok(());
+        let mut window = Window { keep_to, handed, next: None, seen: recognizes.then_some(&mut seen) };
+        let stopped = decode(&bytes, Va(from), &mut window).is_break();
+        let next = window.next;
+        if stopped || keep_to >= end || next.is_some_and(|(at, _)| at >= end) {
+            return Ok(seen.tables.into_iter().collect());
         }
-        if keep_to >= end {
-            return Ok(());
-        }
-        match window.newest {
-            Some(va) => {
-                handed = Some(va);
-                from = va;
+        match next {
+            Some((at, by_then)) => {
+                handed = Some(by_then);
+                from = at;
                 span = chunk;
             }
             None => span = span.saturating_mul(2),
@@ -667,5 +771,32 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, 20);
+    }
+
+    /// Three functions with their tables in the code: the sweep hands out what each
+    /// function's own decode has before and after its table, and nothing of the tables,
+    /// whatever its window. Read through, the first table's last bytes took the `lea`
+    /// after it into an `add`.
+    #[test]
+    fn a_sweep_passes_over_the_jump_tables_in_the_code() {
+        use crate::switch::planted_in_code;
+        let (snap, arch) = (planted_in_code::image(&[]), X64::new());
+        let stated = planted_in_code::stated(&[(0x1000, 0x103c), (0x1040, 0x1085), (0x10c0, 0x10f8)]);
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let tables = vec![(0x102c, 0x1038), (0x1074, 0x1085), (0x10f0, 0x10f8)];
+        for chunk in (1..=70).chain([97, SWEEP_CHUNK]) {
+            let mut starts = Vec::new();
+            let seen = sweep_code(&ctx, Va(0x1000), 0x100, chunk, |i| {
+                starts.push(i.va.0);
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+            assert_eq!(seen, tables, "a {chunk}-byte window");
+            let read_as_code: Vec<u64> = starts.iter().copied().filter(|a| tables.iter().any(|(from, to)| (from..to).contains(&a))).collect();
+            assert!(read_as_code.is_empty(), "a {chunk}-byte window read the tables as code: {read_as_code:x?}");
+            let after: Vec<u64> = starts.iter().copied().filter(|a| (0x1026..0x103d).contains(a)).collect();
+            assert_eq!(after, [0x1026, 0x102b, 0x1038, 0x103b, 0x103c], "a {chunk}-byte window, around the first table");
+            assert!(starts.is_sorted_by(|a, b| a < b), "a {chunk}-byte window handed one out twice");
+        }
     }
 }

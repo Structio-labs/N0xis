@@ -22,7 +22,7 @@ use n0xis_arch::{DecodedInsn, FrameInfo, InsnKind};
 use n0xis_contracts::{SymKind, Va};
 use serde::{Deserialize, Serialize};
 
-use crate::switch::{ResolvedSwitch, SWITCH_CASE_CONFIDENCE, TableBases, resolve_switch};
+use crate::switch::{Dispatch, ResolvedSwitch, SWITCH_CASE_CONFIDENCE, TableBases};
 use crate::{Ctx, CoreError, Pass};
 
 /// Generous linear cap; `auto_end` normally stops well before this.
@@ -874,15 +874,15 @@ fn switch_case_reach(ctx: &Ctx, instrs: &[DecodedInsn], start: u64, end_cap: u64
             })
             .map(|p| p + 1)
             .unwrap_or(0);
-        if let Some(disp) = ctx.arch.detect_switch_with_context(&instrs[..=idx], block_start) {
-            dispatches.push((idx, disp));
+        if let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some((std::borrow::Cow::Borrowed(instrs), idx))) {
+            dispatches.push(d);
         }
     }
     // Where each table ends is where another the window takes begins.
-    let bases = TableBases::for_graph(ctx, instrs, dispatches.iter().map(|(_, d)| d));
+    let bases = TableBases::for_graph(ctx, instrs, dispatches.iter().map(|d| &d.disp));
     let mut furthest = start;
-    for (idx, disp) in &dispatches {
-        let r = resolve_switch(ctx, &instrs[..=*idx], disp, &bases);
+    for d in &dispatches {
+        let r = d.resolve(ctx, &bases);
         if !r.resolved || r.bound().is_none() {
             continue;
         }
@@ -1027,7 +1027,103 @@ fn edge_confidence(kind: &str) -> f32 {
     }
 }
 
+/// A function's instructions with its jump tables read ([`read_tables`]).
+struct Tabled<'a> {
+    /// Without the bytes of its tables.
+    instrs: std::borrow::Cow<'a, [DecodedInsn]>,
+    /// By the address of the dispatching jump.
+    switches_at: BTreeMap<u64, ResolvedSwitch>,
+    /// What was taken out, `[from, to)` each, in address order: a table's bytes, and
+    /// those of an instruction read from before it into it.
+    tables: Vec<(u64, u64)>,
+}
+
+/// Read the jump tables of a function, and take their bytes out of its code.
+///
+/// MSVC puts a table after its function's last instruction, inside the extent the
+/// unwind entry states, and a decode of that extent goes on into it: words like
+/// `4d 3e 2e 01` are a prefix and an `add`, others a branch into the middle of a
+/// case. Some of what follows a table was lost besides, since a decode ends at the
+/// first byte that is no instruction.
+fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn]) -> Tabled<'a> {
+    let mut instrs = std::borrow::Cow::Borrowed(decoded);
+    let mut tables: Vec<(u64, u64)> = Vec::new();
+    loop {
+        let mut dispatches = Vec::new();
+        let mut block_start = 0usize;
+        for (idx, ins) in instrs.iter().enumerate() {
+            if ins.kind == InsnKind::Jump
+                && ins.target.is_none()
+                && let Some(d) = Dispatch::at(ctx, &instrs[..=idx], block_start, || Some((std::borrow::Cow::Borrowed(&instrs), idx)))
+            {
+                dispatches.push((ins.va.0, d));
+            }
+            // A terminator ends the block, so the next instruction starts one —
+            // the same rule `compute_leaders` follows.
+            if ends_block(ins.kind) {
+                block_start = idx + 1;
+            }
+        }
+        if dispatches.is_empty() {
+            return Tabled { instrs, switches_at: BTreeMap::new(), tables };
+        }
+        // Where each table ends is where another the function takes begins.
+        let bases = TableBases::for_graph(ctx, &instrs, dispatches.iter().map(|(_, d)| &d.disp));
+        let switches_at: BTreeMap<u64, ResolvedSwitch> = dispatches.iter().map(|(at, d)| (*at, d.resolve(ctx, &bases))).collect();
+        let overlaps = |i: &DecodedInsn, from: u64, to: u64| i.va.0 < to && i.va.0 + u64::from(i.len) > from;
+        let mut decoded_as_code: Vec<(u64, u64)> =
+            switches_at.values().filter_map(ResolvedSwitch::table_bytes).filter(|&(from, to)| instrs.iter().any(|i| overlaps(i, from, to))).collect();
+        if decoded_as_code.is_empty() {
+            return Tabled { instrs, switches_at, tables };
+        }
+        // In address order, as the code after one table is often the next.
+        decoded_as_code.sort_unstable();
+        decoded_as_code.dedup();
+        let mut kept = instrs.into_owned();
+        for (from, to) in decoded_as_code {
+            let first = kept.iter().position(|i| overlaps(i, from, to));
+            let from = first.map_or(from, |f| from.min(kept[f].va.0));
+            let at = first.unwrap_or(kept.len());
+            kept.retain(|i| !overlaps(i, from, to));
+            let after = code_after_table(ctx, Va(from), Va(to), &kept[at..]);
+            // Whatever the decode through the table read before it was in step again.
+            let in_step = after.last().map_or(to, |l| l.va.0 + u64::from(l.len));
+            let stale = kept[at..].iter().take_while(|i| i.va.0 >= to && i.va.0 < in_step).count();
+            kept.splice(at..at + stale, after);
+            tables.push((from, to));
+        }
+        tables.sort_unstable();
+        instrs = std::borrow::Cow::Owned(kept);
+        // Around again: the code after a table may itself dispatch, and a jump read out
+        // of a table's bytes is gone. It ends, since each round takes a table out and
+        // what is taken out is not decoded again.
+    }
+}
+
+/// The instructions from a table's end, `to`, up to the first that `decoded`, which
+/// was read through the table, has too: that one and what follows it are right. Up to
+/// the end of the function's range the table is in where there is none.
+fn code_after_table(ctx: &Ctx, from: Va, to: Va, decoded: &[DecodedInsn]) -> Vec<DecodedInsn> {
+    // A few instructions are enough to be in step again; the rest of the function is
+    // read only where they are not.
+    const FEW: usize = 32;
+    let Some((_, end)) = ctx.function_holding(from).and_then(|f| f.range_holding(from)).filter(|r| r.1 > to) else { return Vec::new() };
+    let Ok(bytes) = ctx.source.read(to, (end.0 - to.0) as usize) else { return Vec::new() };
+    let starts: BTreeSet<u64> = decoded.iter().map(|i| i.va.0).collect();
+    let mut out = Vec::new();
+    for max in [FEW, bytes.len()] {
+        out = decode_stream(ctx, &bytes, to, max);
+        if let Some(met) = out.iter().position(|i| starts.contains(&i.va.0)) {
+            out.truncate(met);
+            break;
+        }
+    }
+    out
+}
+
 fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Result<CfgArtifact, CoreError> {
+    let Tabled { instrs, mut switches_at, tables } = read_tables(ctx, instrs);
+    let instrs = instrs.as_ref();
     let frame = ctx.arch.analyze_frame(instrs);
     // The function's nominal end is the end of the **primary** contiguous run
     // that begins at `start` — not `instrs.last()`, because a folded `.cold`
@@ -1037,12 +1133,16 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
     // cold partition is reached only through an intra-function edge, never by
     // being inside `[start, end)`.
     let mut end_ip = start.0;
+    // A jump table's bytes are the function's, and no gap in it.
+    let past_tables = |at: u64| tables.iter().fold(at, |at, &(from, to)| if from <= at && at < to { to } else { at });
     for ins in instrs {
+        end_ip = past_tables(end_ip);
         if ins.va.0 != end_ip {
             break; // the first address gap ends the primary run.
         }
         end_ip = ins.va.0 + ins.len as u64;
     }
+    end_ip = past_tables(end_ip);
     let valid: BTreeSet<u64> = instrs.iter().map(|i| i.va.0).collect();
     let mut leaders = compute_leaders(instrs, &valid);
     // A landing pad is entered by the unwinder, never by a branch, so nothing in
@@ -1055,38 +1155,14 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
         }
     }
 
-    // Resolve the jump tables **before** the blocks are cut, because a case
-    // target starts a block exactly the way a branch target does. Resolving
-    // them inside the block loop, as this used to, left every case pointing
-    // into the *middle* of whatever block happened to contain it — an edge no
-    // consumer can follow, and a malformed graph.
-    let mut resolved_switches: BTreeMap<u64, ResolvedSwitch> = BTreeMap::new();
-    {
-        let mut dispatches = Vec::new();
-        let mut block_start = 0usize;
-        for (idx, ins) in instrs.iter().enumerate() {
-            if ins.kind == InsnKind::Jump
-                && ins.target.is_none()
-                && let Some(disp) = ctx.arch.detect_switch_with_context(&instrs[..=idx], block_start)
-            {
-                dispatches.push((idx, disp));
-            }
-            // A terminator ends the block, so the next instruction starts one —
-            // the same rule `compute_leaders` follows.
-            if ends_block(ins.kind) {
-                block_start = idx + 1;
-            }
-        }
-        // Where each table ends is where another the function takes begins.
-        let bases = TableBases::for_graph(ctx, instrs, dispatches.iter().map(|(_, d)| d));
-        for (idx, disp) in &dispatches {
-            let r = resolve_switch(ctx, &instrs[..=*idx], disp, &bases);
-            for c in &r.cases {
-                if valid.contains(&c.0) {
-                    leaders.insert(c.0);
-                }
-            }
-            resolved_switches.insert(instrs[*idx].va.0, r);
+    // A case target starts a block exactly the way a branch target does, so the
+    // tables are read **before** the blocks are cut. Resolving them inside the block
+    // loop, as this used to, left every case pointing into the *middle* of whatever
+    // block happened to contain it — an edge no consumer can follow, and a malformed
+    // graph.
+    for c in switches_at.values().flat_map(|r| &r.cases) {
+        if valid.contains(&c.0) {
+            leaders.insert(c.0);
         }
     }
     let mut blocks: Vec<CfgBlock> = Vec::new();
@@ -1260,7 +1336,7 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
                         // function came out with 229 cases where the guard says
                         // 29. Every instruction decoded for this function so
                         // far is offered instead, so the guard is in view.
-                        if let Some(resolved) = resolved_switches.remove(&ins.va.0) {
+                        if let Some(resolved) = switches_at.remove(&ins.va.0) {
                             for case in &resolved.cases {
                                 // A case must land on an instruction boundary of
                                 // *this* function. A table entry that does not
@@ -2235,5 +2311,30 @@ mod tests {
         old.as_object_mut().unwrap().remove("end_by");
         assert!(serde_json::from_value::<CfgArtifact>(json).is_ok());
         assert!(serde_json::from_value::<CfgArtifact>(old).is_err());
+    }
+
+    /// A jump table inside its function's extent is no code of the graph: the case
+    /// after it starts where it does, the function still ends where the image says, and
+    /// each case is an edge.
+    #[test]
+    fn a_jump_table_in_the_code_is_no_code_of_the_graph() {
+        use crate::switch::planted_in_code;
+        let (snap, arch) = (planted_in_code::image(&[]), X64::new());
+        let stated = planted_in_code::stated(&[(0x1000, 0x103c), (0x1040, 0x1085), (0x10c0, 0x10f8)]);
+        let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let graph = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 4096)).expect("a graph");
+        let starts: Vec<u64> = graph.blocks.iter().flat_map(|b| &b.insns).map(|i| i.va.0).collect();
+        assert_eq!(starts.iter().filter(|a| (0x102c..0x1038).contains(*a)).count(), 0, "read out of the table: {starts:x?}");
+        assert!(starts.ends_with(&[0x102b, 0x1038, 0x103b]), "the code after the table: {starts:x?}");
+        assert_eq!((graph.end, graph.end_by), (Va(0x103c), GraphEnd::Stated));
+        let to = |kind: &str| graph.blocks.iter().flat_map(|b| &b.successors).filter(|s| s.kind == kind).map(|s| s.to.0).collect::<Vec<_>>();
+        assert_eq!(to("switch-case"), [0x101a, 0x1026, 0x1020]);
+        assert_eq!(to("cjmp-true"), [0x1038], "the guard's jump over the table");
+        // At the function's end, and past an exit: nothing but the table is lost.
+        for (start, end, last) in [(0x1040, 0x1085, 0x1073), (0x10c0, 0x10f8, 0x10ed)] {
+            let graph = CfgPass.run(&ctx, CfgInput::new(Va(start), 4096)).expect("a graph");
+            assert_eq!(graph.end, Va(end));
+            assert_eq!(graph.blocks.iter().flat_map(|b| &b.insns).map(|i| i.va.0).max(), Some(last), "the last instruction of {start:#x}");
+        }
     }
 }

@@ -17,7 +17,7 @@ use n0xis_contracts::Va;
 use n0xis_sources::{HeldBy, HeldWords, WordRule};
 use serde::{Deserialize, Serialize};
 
-use crate::switch::TableBases;
+use crate::switch::{Dispatch, TableBases};
 use crate::sweep::{SWEEP_CHUNK, sweep_bare, sweep_code};
 use crate::{Ctx, CoreError, Pass};
 
@@ -465,6 +465,23 @@ fn instructions_up_to(ctx: &Ctx, at: Va) -> Option<(Vec<n0xis_arch::DecodedInsn>
     Some((insns, block_start))
 }
 
+/// All the code of the function the image states `at` is in, its parts apart included,
+/// and where in it `at` is; between two stated functions, the code there. `None` where
+/// neither is stated, or no decode lands on `at`.
+pub(crate) fn function_code(ctx: &Ctx, at: Va) -> Option<(std::borrow::Cow<'static, [n0xis_arch::DecodedInsn]>, usize)> {
+    let stretches: Vec<(Va, Va)> = match stated_function(ctx, at) {
+        Some(f) => std::iter::once((f.start, f.end)).chain(f.detached().iter().map(|p| (p.start, p.end))).collect(),
+        None => vec![ctx.between_functions(at)?],
+    };
+    let mut code = Vec::new();
+    for (start, end) in stretches {
+        let bytes = ctx.source.read(start, end.0.saturating_sub(start.0).min(FUNCTION_LOOKBACK) as usize).ok()?;
+        code.extend(ctx.arch.decode_range(&bytes, start, bytes.len()));
+    }
+    let jump = code.iter().position(|i| i.va == at)?;
+    Some((code.into(), jump))
+}
+
 /// What the index keeps of one indirect jump. Stated from code alone, as the
 /// index's key is the code's bytes; the table is read when it is asked for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -489,12 +506,48 @@ pub struct IndexedDispatch {
     pub bound: Option<n0xis_arch::IndexBound>,
 }
 
+/// How many instructions, the jump the last of them, the shape of a dispatch is read
+/// from: the load of the entry, the `add`, and what a scheduler puts between them.
+pub(crate) const DISPATCH_WITHIN: usize = 32;
+
+/// The bytes of the jump table the indirect jump at `at` dispatches through, where they
+/// are known to be a table's and no code ([`crate::ResolvedSwitch::table_bytes`]). For a
+/// sweep, which knows of the code before the jump where the last [`DISPATCH_WITHIN`]
+/// instructions start, the first of them at `near`.
+///
+/// Whether the jump has the shape is asked of those first, since most jumps through a
+/// register do not, and the rest costs a decode of the function up to it. Without
+/// `near` the function's code is asked: the answer is the same wherever the sweep's
+/// window begins.
+pub(crate) fn table_bytes_of(ctx: &Ctx, near: Option<Va>, at: Va) -> Option<(u64, u64)> {
+    let has_the_shape = |insns: &[n0xis_arch::DecodedInsn]| {
+        let near = &insns[insns.len().saturating_sub(DISPATCH_WITHIN)..];
+        ctx.arch.detect_switch(near).is_some_and(|d| d.label.is_some())
+    };
+    if let Some(from) = near {
+        let bytes = ctx.source.read(from, (at.0 - from.0) as usize + MAX_INSN_BYTES).ok()?;
+        let mut insns = ctx.arch.decode_range(&bytes, from, DISPATCH_WITHIN);
+        insns.truncate(insns.iter().position(|i| i.va == at)? + 1);
+        if !has_the_shape(&insns) {
+            return None;
+        }
+    }
+    let (insns, block_start) = instructions_up_to(ctx, at)?;
+    if !has_the_shape(&insns) {
+        return None;
+    }
+    let dispatch = Dispatch::at(ctx, &insns, block_start, || function_code(ctx, at))?;
+    // No other table's base is known yet: the guard, the function's extent and its
+    // instructions say how long this one is, and it is refused where they do not.
+    dispatch.resolve(ctx, &TableBases::default()).table_bytes()
+}
+
 /// The dispatch of the indirect jump at `at`, from the instructions before it.
 /// `Err` is why there is none.
 fn dispatch_of(ctx: &Ctx, at: Va) -> Result<IndexedDispatch, &'static str> {
     let (insns, block_start) = instructions_up_to(ctx, at).ok_or("no decode from the start of its function lands on it")?;
-    let disp = ctx.arch.detect_switch_with_context(&insns, block_start).ok_or("no table's dispatch: a tail call through a pointer, or a table this does not recognize")?;
-    Ok(IndexedDispatch { table: disp.table.map(|t| t.0), entries: crate::switch::Entries::of(&disp).ok(), bound: ctx.arch.index_guard(&insns, &disp) })
+    let Dispatch { disp, index } = Dispatch::at(ctx, &insns, block_start, || function_code(ctx, at)).ok_or("no table's dispatch: a tail call through a pointer, or a table this does not recognize")?;
+    Ok(IndexedDispatch { table: disp.table.map(|t| t.0), entries: crate::switch::Entries::of(&disp).ok(), bound: index })
 }
 
 /// A dispatch's table, read from the image.
@@ -603,7 +656,7 @@ pub fn jump_table_references(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &
     JumpTableReferences { refs, searched: SearchedJumps::Read { resolved, not_resolved, not_resolved_at, no_table }, tables }
 }
 
-fn is_indirect_jump(ins: &n0xis_arch::BareInsn) -> bool {
+pub(crate) fn is_indirect_jump(ins: &n0xis_arch::BareInsn) -> bool {
     ins.kind == InsnKind::Jump && ins.target.is_none() && ins.rip_target.is_none()
 }
 

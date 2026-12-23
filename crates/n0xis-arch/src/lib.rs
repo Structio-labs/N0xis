@@ -35,7 +35,7 @@ pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
     MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,
 };
-pub use switch::{IndexBound, Label, SwitchDispatch, SwitchKind, Widened};
+pub use switch::{IndexBound, IndexTable, Label, SwitchDispatch, SwitchKind, Widened};
 pub use x64::{X64, x64reg};
 
 use std::num::NonZeroUsize;
@@ -633,7 +633,9 @@ pub trait Arch {
     fn pic_relative(&self, state: &mut PicState, insn: &BareInsn, read: &dyn Fn(Va, usize) -> Option<Vec<u8>>) -> Option<Va>;
 
     /// The largest index the guard of a dispatch's index lets through, where a
-    /// guard of *that index* can be read: `insns` end at the dispatching jump.
+    /// guard of *that index* can be read: `insns` end at the dispatching jump, and are
+    /// the code before it as it lies, or one way through the function to it, where an
+    /// instruction after a jump is the one it goes to.
     /// Where none is, the largest the index's width allows, where the index was
     /// widened with zeros from a narrower value on the way to the table
     /// ([`IndexBound::Width`]). `None` is "not known", and is the answer to

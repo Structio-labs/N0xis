@@ -661,6 +661,12 @@ fn switch_index(ctx: &Ctx, n: usize, sw: &crate::switch::ResolvedSwitch) -> Opti
         _ => None,
     });
     let found = target.and_then(|t| table_index_in(t, &defs, sw.scale, reg, MAX_DISPATCH_DEFS));
+    if let Some(first) = &sw.through {
+        // The table's index is an entry of the table before it, and the cases are that
+        // one's indexes: what is switched on is what it was read with.
+        let value = found.and_then(|entry| index_read_through(entry, &defs, first, MAX_DISPATCH_DEFS))?;
+        return Some(rebase(ctx, value, &defs));
+    }
     let value = found.cloned().or_else(|| reaching_version(ctx, n, reg).map(MicroExpr::Var))?;
     Some(rebase(ctx, value, &defs))
 }
@@ -677,6 +683,55 @@ fn table_index_in<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, sca
         }
         MicroExpr::Cast { expr: x, .. } | MicroExpr::Unary(_, x) | MicroExpr::AddrOf(x) => table_index_in(x, defs, scale, reg, depth),
         _ => None,
+    }
+}
+
+/// The index an entry of `first` was read with, from the entry: `e` is a load whose
+/// address is the table's and one operand more. The addresses in it must add up to the
+/// table's own, and there must be one other operand: a load of anything else, or an
+/// address folded into a shape this does not read, is no answer, and the caller says
+/// which register the index is in instead of printing the entry beside the cases.
+fn index_read_through(e: &MicroExpr, defs: &HashMap<&str, &MicroExpr>, first: &n0xis_arch::IndexTable, depth: usize) -> Option<MicroExpr> {
+    match e {
+        MicroExpr::Cast { expr, .. } => index_read_through(expr, defs, first, depth),
+        MicroExpr::Var(v) if depth > 0 => index_read_through(defs.get(v.as_str())?, defs, first, depth - 1),
+        MicroExpr::Load { addr, .. } => {
+            let mut fixed = 0u64;
+            let mut others = Vec::new();
+            address_operands(addr, defs, &mut fixed, &mut others);
+            let [index] = others.as_slice() else { return None };
+            if fixed != first.table.0 {
+                return None;
+            }
+            match index {
+                MicroExpr::Binary(BinOp::Mul, x, k) if first.entry_size > 1 => {
+                    matches!(k.as_ref(), MicroExpr::Const { value, .. } if *value == i128::from(first.entry_size)).then(|| x.as_ref().clone())
+                }
+                _ if first.entry_size == 1 => Some((*index).clone()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The operands of a sum: what is constant in it, added up, and the others. A name is
+/// a constant where its definition is.
+fn address_operands<'e>(e: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>, fixed: &mut u64, others: &mut Vec<&'e MicroExpr>) {
+    match e {
+        MicroExpr::Binary(BinOp::Add, l, r) => {
+            address_operands(l, defs, fixed, others);
+            address_operands(r, defs, fixed, others);
+        }
+        MicroExpr::Const { value, .. } => *fixed = fixed.wrapping_add(*value as u64),
+        // An address a `lea` states, as the value it is.
+        MicroExpr::AddrOf(at) => address_operands(at, defs, fixed, others),
+        MicroExpr::Var(v) => match defs.get(v.as_str()) {
+            Some(MicroExpr::Const { value, .. }) => *fixed = fixed.wrapping_add(*value as u64),
+            Some(MicroExpr::AddrOf(at)) if matches!(at.as_ref(), MicroExpr::Const { .. }) => address_operands(at, defs, fixed, others),
+            _ => others.push(e),
+        },
+        _ => others.push(e),
     }
 }
 

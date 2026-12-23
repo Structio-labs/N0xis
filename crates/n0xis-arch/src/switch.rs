@@ -81,7 +81,37 @@ pub struct SwitchDispatch {
     /// the label in code (the function's own start, often). Read as the table's
     /// own offsets, the entries named addresses in data, and 7 756 tables of one
     /// image were left unread.
+    ///
+    /// The label may also be the register the table is read through, the table
+    /// a displacement past it. MSVC writes every x64 table so, with the image's
+    /// own base in the register and the table in the code after its function:
+    /// `lea rdx,[image base]; mov ecx,[rdx+rbx*4+table_rva]; add rcx,rdx; jmp
+    /// rcx`. Its entries are image offsets. Read as the table's own offsets
+    /// they were read out of the image's header, and none of the 3 027 tables
+    /// of one image was.
     pub label: Option<Label>,
+    /// The table of small indexes the code reads first, where it reads one: its
+    /// entry, not [`Self::index_reg`], is what picks the entry of [`Self::table`],
+    /// and `index_reg` is the register this table is read with.
+    pub through: Option<IndexTable>,
+}
+
+/// The first of the two tables of a sparse `switch` ([`SwitchDispatch::through`]):
+/// one byte (or a 16-bit word, past 256 targets) per case value, naming the entry
+/// of the second that holds the case's target.
+///
+/// ```text
+/// movzx eax, byte [rdx+rbx+bytes_rva]
+/// mov   ecx, [rdx+rax*4+table_rva]
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IndexTable {
+    /// The instruction that reads it: the guard of the index is before this one,
+    /// and what the register it writes holds has no guard of its own.
+    pub at: Va,
+    pub table: Va,
+    /// Bytes per entry, 1 or 2.
+    pub entry_size: u8,
 }
 
 /// The address the entries of a label-relative table are offsets from

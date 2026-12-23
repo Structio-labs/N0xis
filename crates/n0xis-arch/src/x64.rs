@@ -15,7 +15,7 @@ use n0xis_contracts::{Reg, Va};
 
 use crate::frame::FrameInfo;
 use crate::insn::{DecodeError, DecodedInsn, InsnKind};
-use crate::switch::{IndexBound, Label, SwitchDispatch, SwitchKind, Widened};
+use crate::switch::{IndexBound, IndexTable, Label, SwitchDispatch, SwitchKind, Widened};
 use crate::{Arch, CallConv, MemEffect, RegAccess, RegDesc, RegisterFile, UnliftedReads};
 
 /// Interned register ids for x86-64. Passes refer to registers *only* through
@@ -214,11 +214,22 @@ impl X64 {
     /// jmp  rJ
     /// ```
     ///
+    /// or, with the label itself in the register the table is read through, and
+    /// the table a displacement past it (MSVC's, the label being the image base):
+    ///
+    /// ```text
+    /// lea  rB, [rip+label]
+    /// mov  eJ, dword [rB + rI*4 + table-label]
+    /// add  rJ, rB                   ; or `add rB, rJ`, and `jmp rB`
+    /// jmp  rJ
+    /// ```
+    ///
     /// Recognised by the registers, not by position: the last writer of the
-    /// jump's register is a full-width `add` of another register, the writer
-    /// before it a 32-bit load through a base register that is **not** the one
-    /// added. Where they are one register it is the table's own offsets, the
-    /// form [`Arch::detect_switch`] reads otherwise, and `None` is returned.
+    /// jump's register is a full-width `add` of two registers, and the writer of
+    /// one of them before it a 32-bit load through a base register. Where that
+    /// base is the other register of the `add` and the load has no displacement,
+    /// the entries are the table's own offsets, the form [`Arch::detect_switch`]
+    /// reads otherwise, and `None` is returned.
     ///
     /// Each address is the `lea` that last wrote its register before the
     /// instruction that reads it, and `None` where that writer is not one: the
@@ -238,8 +249,15 @@ impl X64 {
         if add.op0_register().size() != 8 || add.op1_register().size() != 8 || reg_name(add.op0_register()) != jump {
             return None;
         }
-        let label_reg = reg_name(add.op1_register());
-        let (load_at, load) = self.last_writer(&before[..add_at], jump)?;
+        // The entry is in the register added to, or in the one added.
+        let other = reg_name(add.op1_register());
+        self.label_form_of(before, at, add_at, jump, &other).or_else(|| self.label_form_of(before, at, add_at, &other, jump))
+    }
+
+    /// [`Self::label_form`] with the entry in `entry_reg` and the label in
+    /// `label_reg` where the `add` at `add_at` adds them.
+    fn label_form_of(&self, before: &[DecodedInsn], at: Va, add_at: usize, entry_reg: &str, label_reg: &str) -> Option<SwitchDispatch> {
+        let (load_at, load) = self.last_writer(&before[..add_at], entry_reg)?;
         let widened = match (load.mnemonic(), load.op0_register().size()) {
             (Mnemonic::Movsxd, 8) => Widened::Signed,
             (Mnemonic::Mov, 4) => Widened::Unsigned,
@@ -255,7 +273,7 @@ impl X64 {
             return None;
         }
         let table_reg = reg_name(load.memory_base());
-        if table_reg == label_reg {
+        if table_reg == label_reg && load.memory_displacement64() == 0 {
             return None;
         }
         // An entry is 4 bytes, so a table read with any other step is not one
@@ -265,18 +283,57 @@ impl X64 {
             .then(|| self.table_defined_before(&before[..load_at], &table_reg))
             .flatten()
             .map(|t| Va(t.0.wrapping_add(load.memory_displacement64())));
+        let index = reg_name(load.memory_index());
+        let (through, index) = match self.index_table_before(&before[..load_at], &index, &table_reg) {
+            Some((through, first)) => (Some(through), first),
+            None => (None, index),
+        };
         Some(SwitchDispatch {
             at,
             kind: SwitchKind::RegRel32,
             table,
-            index_reg: Some(reg_name(load.memory_index())),
+            index_reg: Some(index),
             scale,
             bound: None,
             // The hoisted search runs only where nothing here wrote the register:
             // a writer that is not the `lea` is an answer, and it is "not known".
             base_reg: self.last_writer(&before[..load_at], &table_reg).is_none().then_some(table_reg),
-            label: Some(Label { at: self.table_defined_before(&before[..add_at], &label_reg), reg: label_reg, widened }),
+            label: Some(Label { at: self.table_defined_before(&before[..add_at], label_reg), reg: label_reg.to_string(), widened }),
+            through,
         })
+    }
+
+    /// The table of small indexes `index` was read from, and the register it was
+    /// read with, where the code before the load of a table's entry is one
+    /// ([`SwitchDispatch::through`]): `movzx eax, byte [rB+rI+bytes-label]`,
+    /// through the same `rB` the entry is loaded through, with no jump between
+    /// the two.
+    ///
+    /// The same register, because a byte read through any other is data the
+    /// program indexes by (an opcode it fetches), and not a table of the
+    /// `switch`; and no jump, because one between them is a guard of the byte
+    /// itself, and the byte is then the index. Either operand may be `rB`: with
+    /// no scale an encoder is free to swap them, and MSVC does.
+    fn index_table_before(&self, before: &[DecodedInsn], index: &str, base: &str) -> Option<(IndexTable, String)> {
+        let (at, load) = self.last_writer(before, index)?;
+        let entry_size = load.memory_size().size();
+        if load.mnemonic() != Mnemonic::Movzx || load.op1_kind() != OpKind::Memory || !matches!(entry_size, 1 | 2) || segment_relative(&load) {
+            return None;
+        }
+        let (one, two) = (load.memory_base(), load.memory_index());
+        if one == Register::None || one == Register::RIP || two == Register::None || load.memory_index_scale() as usize != entry_size {
+            return None;
+        }
+        let first = match (reg_name(one) == base, reg_name(two) == base && entry_size == 1) {
+            (true, false) => reg_name(two),
+            (false, true) => reg_name(one),
+            _ => return None,
+        };
+        if before[at..].iter().any(|i| matches!(i.kind, InsnKind::Jump | InsnKind::CondJump | InsnKind::Ret | InsnKind::Int | InsnKind::Call)) {
+            return None;
+        }
+        let table = Va(self.table_defined_before(&before[..at], base)?.0.wrapping_add(load.memory_displacement64()));
+        Some((IndexTable { at: before[at].va, table, entry_size: entry_size as u8 }, first))
     }
 
     /// 32-bit (i386) mode — same register file and lift, decoder at 32-bit
@@ -724,6 +781,9 @@ impl HeldIndex {
                 OpKind::Memory => WrittenBy::Copy(HeldIndex::Memory(*ins)),
                 _ => WrittenBy::Other,
             },
+            // `cdqe` widens `eax` into `rax`: the same index, as `movsxd` leaves it. MSVC
+            // puts it between the guard and the table wherever the index is in `eax`.
+            Mnemonic::Cdqe => WrittenBy::Copy(*self),
             // A mask of a small constant bounds the index whatever it was. A larger
             // one is not how a table's index is guarded.
             Mnemonic::And => imm_op1(ins).filter(|&m| m < 0x10000).map_or(WrittenBy::Other, WrittenBy::Mask),
@@ -748,6 +808,13 @@ impl X64 {
         let jump_raw = decode_raw(jump, self.bitness)?;
         let (upto, index) = if jump_raw.op0_kind() == OpKind::Memory {
             (before.len(), jump_raw.memory_index().full_register())
+        } else if let Some(through) = &dispatch.through {
+            // The index is what the first table is read with. The second is read with
+            // the first's entry, often in the very register the index was in.
+            let at = before.iter().position(|di| di.va == through.at)?;
+            let load = decode_raw(&before[at], self.bitness)?;
+            let index = [load.memory_index(), load.memory_base()].into_iter().find(|r| reg_name(*r) == index_name)?;
+            (at, index.full_register())
         } else {
             let at = before.iter().rposition(|di| decode_raw(di, self.bitness).is_some_and(|i| reg_name(i.memory_index()) == index_name))?;
             (at, decode_raw(&before[at], self.bitness)?.memory_index().full_register())
@@ -763,11 +830,15 @@ impl X64 {
         let mut factory = InstructionInfoFactory::new();
         for (i, di) in scan.iter().enumerate().rev() {
             let ins = decode_raw(di, self.bitness)?;
+            // Whether this is a jump, and what follows it here is where it goes and not
+            // the code after it: the instructions are then a way through the function
+            // ([`Arch::index_guard`]), and the guard is what the jump taken says.
+            let taken = before.get(upto - scan.len() + i + 1).is_some_and(|n| di.target == Some(n.va) && n.va.0 != di.va.0 + u64::from(di.len));
             match di.kind {
                 InsnKind::CondJump => {
                     let cmp = i.checked_sub(1).and_then(|p| decode_raw(&scan[p], self.bitness))?;
                     if cmp.mnemonic() == Mnemonic::Cmp
-                        && let Some(limit) = upper_bound_of(&ins, &cmp)
+                        && let Some(limit) = upper_bound_of(&ins, &cmp, taken)
                     {
                         if held.is_compared_by(&cmp) {
                             return limit;
@@ -777,6 +848,7 @@ impl X64 {
                         }
                     }
                 }
+                InsnKind::Jump if taken => {}
                 InsnKind::Jump | InsnKind::Ret | InsnKind::Int => return None,
                 InsnKind::Call => {
                     // What a call leaves is only what the convention keeps.
@@ -831,12 +903,13 @@ impl X64 {
 /// The largest index `jcc` after `cmp` lets fall through to the table, where it is a
 /// jump past it on a value above a constant: `Some(None)` where that is no index at all
 /// (`cmp rax, 0; jae`), `None` where `jcc` bounds nothing from above (`cmp rax, 3; je`:
-/// the guard is further up).
-fn upper_bound_of(jcc: &Instruction, cmp: &Instruction) -> Option<Option<u64>> {
+/// the guard is further up). `taken`: the table is where it jumps to, and the bound is
+/// what the jump taken says, `cmp rax, 57; jbe`.
+fn upper_bound_of(jcc: &Instruction, cmp: &Instruction, taken: bool) -> Option<Option<u64>> {
     let limit = imm_op1(cmp)?;
-    match jcc.mnemonic() {
-        Mnemonic::Ja | Mnemonic::Jg => Some(Some(limit)),
-        Mnemonic::Jae | Mnemonic::Jge => Some(limit.checked_sub(1)),
+    match (jcc.mnemonic(), taken) {
+        (Mnemonic::Ja | Mnemonic::Jg, false) | (Mnemonic::Jbe | Mnemonic::Jle, true) => Some(Some(limit)),
+        (Mnemonic::Jae | Mnemonic::Jge, false) | (Mnemonic::Jb | Mnemonic::Jl, true) => Some(limit.checked_sub(1)),
         _ => None,
     }
 }
@@ -1282,9 +1355,7 @@ impl Arch for X64 {
             && let Some(term) = decode_raw(jump, self.bitness)
             && let Some(whole) = self.label_form(before, d.at, &reg_name(term.op0_register()))
         {
-            d.table = whole.table;
-            d.label = whole.label;
-            return Some(d);
+            return Some(SwitchDispatch { bound: d.bound, ..whole });
         }
         // The table base, when a loop hoisted its `lea` out of the dispatching
         // block. Searched **by register**, back to that register's most recent
@@ -1433,6 +1504,7 @@ impl Arch for X64 {
                 base_reg: (term.memory_base() != Register::None)
                     .then(|| reg_name(term.memory_base())),
                 label: None,
+                through: None,
             });
         }
 
@@ -1484,6 +1556,7 @@ impl Arch for X64 {
                     bound,
                     base_reg,
                     label: None,
+                    through: None,
                 });
             }
         }

@@ -914,7 +914,12 @@ fn render_goto(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> V
                     if let Some(note) = sw.and_then(crate::switch::ResolvedSwitch::unguarded_note) {
                         lines.push(format!("    {note}"));
                     }
-                    lines.push("    // switch dispatch:".to_string());
+                    // Through two tables, the statements above read an entry of the first
+                    // and index the second by it; the values below are the first's indexes.
+                    lines.push(match sw.and_then(|w| Some((w.through?, w.index_reg.as_deref()?))) {
+                        Some((first, reg)) => format!("    // switch dispatch, by what the table at {} is read with ({reg}):", first.table),
+                        None => "    // switch dispatch:".to_string(),
+                    });
                     // Each target once, under every index of the table that leads to it.
                     // The values are the table's indexes, which is what the statements
                     // above index it by: this style prints no switched expression, so

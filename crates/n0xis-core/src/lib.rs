@@ -435,6 +435,29 @@ impl<'a> Ctx<'a> {
         }
         None
     }
+    /// The code around `at` that no stated function holds: from the end of the nearest
+    /// before it to the start of the nearest after. A start stated with no extent (an
+    /// export's) ends it too, on either side. `None` where a function holds `at`, or
+    /// where none is stated on one of its sides.
+    pub fn between_functions(&self, at: n0xis_contracts::Va) -> Option<(n0xis_contracts::Va, n0xis_contracts::Va)> {
+        if self.function_holding(at).is_some() {
+            return None;
+        }
+        let f = self.functions?;
+        let i = f.extents.partition_point(|s| s.start.0 <= at.0);
+        let mut from = f.extents[..i].iter().rev().take(8).map(|s| s.start.0.max(s.end.0)).max()?;
+        let mut to = f.extents.get(i)?.start.0;
+        if f.any_detached {
+            for p in f.extents.iter().flat_map(|s| s.detached()) {
+                if p.start.0 > at.0 {
+                    to = to.min(p.start.0);
+                } else {
+                    from = from.max(p.end.0);
+                }
+            }
+        }
+        Some((n0xis_contracts::Va(from), n0xis_contracts::Va(to)))
+    }
     /// Attach the whole-program type store (see the field docs).
     pub fn with_type_flow(mut self, flow: &'a dyn crate::TypeFlowLookup) -> Self {
         self.type_flow = Some(flow);
