@@ -1,0 +1,6 @@
+why = "A pointer a function was given, read or got back is taken for its own as long as it does not pass it on, so a store through another pointer, or a call, is said not to change the place: `*a = 1; *b = 2; return *a;` returns 1."
+package = "n0xis-core"
+target = "lib"
+test = "optimize::tests::a_pointer_that_came_from_outside_is_read_again_after_a_store_through_another"
+message = "two parameters"
+breaks = ["crates/n0xis-core/src/optimize.rs: Escape::call_safe"]

@@ -1,0 +1,6 @@
+why = "A call's result is put into the expression that uses it beside a read of what the call may change: `v[1] * 100 + f(&v)`, whose operands C evaluates in any order, for a program that calls first."
+package = "n0xis-core"
+target = "lib"
+test = "optimize::tests::a_call_is_not_folded_where_its_place_in_the_order_is_lost"
+message = "a read before the call's result was folded"
+breaks = ["crates/n0xis-core/src/optimize.rs: order_is_lost"]

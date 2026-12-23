@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -922,7 +922,7 @@
+             return !self.reachable(base, off);
+         }
+         match base {
+-            Base::Var(name) => self.alloc_bases.contains(name) && !self.bases.contains(name) && !self.slots.contains(&(base.clone(), off)),
++            Base::Var(name) => !self.bases.contains(name) && !self.slots.contains(&(base.clone(), off)),
+             Base::Frame | Base::Absolute => false,
+         }
+     }

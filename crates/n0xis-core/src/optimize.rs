@@ -642,6 +642,10 @@ fn expr_prop_round(
                     continue 'stmts;
                 }
                 if expr_uses_var(stmt_read_exprs(&b.stmts[j].stmt), &dst) {
+                    if order_is_lost(&stmt_read_exprs(&b.stmts[j].stmt), &dst, &def_expr) {
+                        i += 1;
+                        continue 'stmts;
+                    }
                     let inlined = Some((dst.as_str(), expr_depth(&def_expr)));
                     let grown = stmt_read_exprs(&b.stmts[j].stmt).into_iter().map(|e| depth_with(e, inlined)).max();
                     if grown.is_some_and(|depth| depth > MAX_PROPAGATED_DEPTH) {
@@ -691,6 +695,24 @@ fn expr_prop_round(
         }
     }
     changed
+}
+
+/// Would `def`, put where a statement that reads `exprs` uses `dst`, no longer be
+/// known to come first? The operands of one expression have no order in C, so a call
+/// put beside a read it may change, or a read beside such a call, says nothing of which
+/// happens first: `f(&v); return v[1] * 100 + x;` with `x` the call's result printed
+/// `v[1] * 100 + f(&v)`. And a call put in an arm of a choice is made on one way only.
+/// What is computed *from* the definition does come after it: `*(f() + 8)`, `g(f())`.
+fn order_is_lost(exprs: &[&MicroExpr], dst: &str, def: &MicroExpr) -> bool {
+    fn has(e: &MicroExpr, what: &impl Fn(&MicroExpr) -> bool) -> bool {
+        what(e) || crate::typeinfer::expr_children(e).into_iter().any(|c| has(c, what))
+    }
+    let is_call = |e: &MicroExpr| matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)));
+    let is_load = |e: &MicroExpr| matches!(e, MicroExpr::Load { .. });
+    let (calls, loads) = (has(def, &is_call), has(def, &is_load));
+    let unordered = |e: &MicroExpr| (is_call(e) && (calls || loads) || is_load(e) && calls) && !expr_contains_var(e, dst);
+    let on_one_way = |e: &MicroExpr| calls && matches!(e, MicroExpr::Select { a, b, .. } if expr_contains_var(a, dst) || expr_contains_var(b, dst));
+    exprs.iter().any(|e| has(e, &unordered) || has(e, &on_one_way))
 }
 
 /// Statements that must not be crossed when sinking a definition forward:
@@ -2163,6 +2185,36 @@ mod tests {
         // mov [rdi], ecx ; mov [rsp-8], rdx ; mov eax, [rdi] ; ret: what came in was got before this frame was
         let art = optimize(vec![0x89, 0x0f, 0x48, 0x89, 0x54, 0x24, 0xf8, 0x8b, 0x07, 0xc3]);
         assert!(mem_forwarded(&art), "{:#?}", art.delta);
+    }
+
+    /// The operands of an expression have no order in C, and an arm of a choice may not be
+    /// computed at all: a call goes into neither beside what it may change.
+    #[test]
+    fn a_call_is_not_folded_where_its_place_in_the_order_is_lost() {
+        let var = |n: &str| MicroExpr::var(n);
+        let load = |e: MicroExpr| MicroExpr::Load { addr: Box::new(e), bits: 64, signed: false };
+        let call = MicroExpr::Call { target: CallTarget::Direct { va: Va(0x1000) }, args: vec![var("rdi.0")] };
+        let add = |a: MicroExpr, b: MicroExpr| MicroExpr::binary(BinOp::Add, a, b);
+        let choice = |a: MicroExpr, b: MicroExpr| MicroExpr::Select { cond: Box::new(var("c.1")), a: Box::new(a), b: Box::new(b) };
+        let lost = |e: MicroExpr, def: &MicroExpr| order_is_lost(&[&e], "rax.1", def);
+        for (case, e, def) in [
+            ("a read before the call's result", add(load(var("rsp.1")), var("rax.1")), &call),
+            ("a read after it", add(var("rax.1"), load(var("rsp.1"))), &call),
+            ("another call", add(var("rax.1"), call.clone()), &call),
+            ("a read put beside a call", add(call.clone(), var("rax.1")), &load(var("rsp.1"))),
+            ("a call in an arm", choice(var("rax.1"), var("rdx.1")), &call),
+        ] {
+            assert!(lost(e, def), "{case} was folded");
+        }
+        for (case, e, def) in [
+            ("a read through the call's result", load(add(var("rax.1"), var("rdx.1"))), &call),
+            ("an argument of a call", MicroExpr::Call { target: CallTarget::Direct { va: Va(0x2000) }, args: vec![var("rax.1")] }, &call),
+            ("arithmetic", add(var("rax.1"), var("rdx.1")), &call),
+            ("a value in an arm", choice(add(var("rax.1"), var("rdx.1")), var("rdx.1")), &add(var("rcx.1"), var("rdx.1"))),
+            ("two reads", add(var("rax.1"), load(var("rsp.1"))), &load(var("rsp.2"))),
+        ] {
+            assert!(!lost(e, def), "{case} was not folded");
+        }
     }
 
     #[test]

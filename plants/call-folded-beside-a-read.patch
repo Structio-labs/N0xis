@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -710,7 +710,7 @@
+     let is_call = |e: &MicroExpr| matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)));
+     let is_load = |e: &MicroExpr| matches!(e, MicroExpr::Load { .. });
+     let (calls, loads) = (has(def, &is_call), has(def, &is_load));
+-    let unordered = |e: &MicroExpr| (is_call(e) && (calls || loads) || is_load(e) && calls) && !expr_contains_var(e, dst);
++    let unordered = |e: &MicroExpr| (is_call(e) && loads) && !expr_contains_var(e, dst);
+     let on_one_way = |e: &MicroExpr| calls && matches!(e, MicroExpr::Select { a, b, .. } if expr_contains_var(a, dst) || expr_contains_var(b, dst));
+     exprs.iter().any(|e| has(e, &unordered) || has(e, &on_one_way))
+ }

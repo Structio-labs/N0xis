@@ -15,6 +15,10 @@
 //!   (`fs_rewritten(5,7)`: 5 for 7);
 //! * no store at all to fields the callee reads (`fs_dropped`, `fs_ended`).
 //!
+//! Two pointers a function is given may be one, and it took them for two: `fs_two(0,5,7)`
+//! gave the value from before the second store. The `fs_two…` functions hand one place
+//! over twice, to a store, a narrower store, a list, a global and a call.
+//!
 //! The IR of every function there is executed, as SSA construction leaves it and as
 //! the optimizer does, and both have to return what the processor did. A store wrongly
 //! removed shows as an unmapped read or a wrong sum, a value wrongly carried forward
@@ -125,7 +129,7 @@ fn the_ir_of_a_frame_returns_what_the_processor_does() {
             }
         }
     }
-    assert!(cases.len() >= 30, "only {} cases ran", cases.len());
+    assert!(cases.len() >= 42, "only {} cases ran", cases.len());
     assert!(before.is_empty(), "the lifted form is wrong before the optimizer:\n  {}", before.join("\n  "));
     assert!(after.is_empty(), "the optimized form of a frame computes something else:\n  {}", after.join("\n  "));
 }
