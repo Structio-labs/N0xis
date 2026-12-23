@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/tail_jump.rs b/crates/n0xis-core/src/tail_jump.rs
+index 7d7295d..e72b103 100644
+--- a/crates/n0xis-core/src/tail_jump.rs
++++ b/crates/n0xis-core/src/tail_jump.rs
+@@ -138,7 +138,7 @@ impl Address<'_> {
+                 Some(def) => !seen.insert(v.clone()) || def.values().iter().all(|d| self.leaves(d, depth + 1, seen)),
+                 None => true,
+             },
+-            MicroExpr::Select { a, b, .. } => self.leaves(a, depth + 1, seen) && self.leaves(b, depth + 1, seen),
++            MicroExpr::Select { a, b, .. } => self.leaves(a, depth + 1, seen) || self.leaves(b, depth + 1, seen),
+             // `lea`'s value is the address itself.
+             MicroExpr::Cast { expr: x, .. } | MicroExpr::AddrOf(x) => self.leaves(x, depth, seen),
+             MicroExpr::Load { addr, .. } => {

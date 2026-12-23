@@ -1,0 +1,6 @@
+why = "a jump through a table is a call only where the table is known to hold functions; anything else has to be said as not followed"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_jump_through_a_table_is_a_tail_call_where_the_table_holds_functions"
+message = "a place in another function"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::leaves"]

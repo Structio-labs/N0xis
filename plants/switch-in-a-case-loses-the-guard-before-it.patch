@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index c87711b..605934d 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -520,7 +520,7 @@ impl<'a> Ways<'a> {
+         // its own.
+         let mut i = 0;
+         while i + 1 < way.len() {
+-            if self.insns[way[i]].kind == InsnKind::Jump && self.insns[way[i]].target.is_none() {
++            if false && self.insns[way[i]].kind == InsnKind::Jump && self.insns[way[i]].target.is_none() {
+                 way.remove(i);
+                 block_start -= usize::from(i < block_start);
+             } else {

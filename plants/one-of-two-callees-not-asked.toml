@@ -1,0 +1,6 @@
+why = "a jump to one of two addresses leaves the function only where both do: with one asked, a goto to a label is printed as a call"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_jump_to_one_of_two_addresses_is_a_tail_call_where_both_are_functions"
+message = "a function and a label"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::leaves"]

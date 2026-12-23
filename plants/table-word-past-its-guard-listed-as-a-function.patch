@@ -1,13 +1,13 @@
-diff --git a/crates/n0xis-core/src/discover.rs b/crates/n0xis-core/src/discover.rs
-index e3b345f..bf6b82f 100644
---- a/crates/n0xis-core/src/discover.rs
-+++ b/crates/n0xis-core/src/discover.rs
-@@ -484,7 +484,7 @@ fn tables_in_the_code(bytes: &[u8], start: Va, passed: &crate::sweep::Passed, de
-         let mut to = known;
-         while let Some(word) = to.checked_sub(start.0).and_then(|off| bytes.get(off as usize..)?.first_chunk::<4>()) {
-             let named = label.0.wrapping_add_signed(i64::from(i32::from_le_bytes(*word)));
--            if !(code..from).contains(&named) || declared.get(next).is_some_and(|(s, _)| *s < to + 4) || calls.contains_key(&to) {
-+            if true || !(code..from).contains(&named) || declared.get(next).is_some_and(|(s, _)| *s < to + 4) || calls.contains_key(&to) {
-                 break;
-             }
-             to += 4;
+diff --git a/crates/n0xis-core/src/xref.rs b/crates/n0xis-core/src/xref.rs
+index 0ee9b9e..c2c928b 100644
+--- a/crates/n0xis-core/src/xref.rs
++++ b/crates/n0xis-core/src/xref.rs
+@@ -593,7 +593,7 @@ fn with_words_after(ctx: &Ctx, dispatch: &Dispatch, at: Va, read: Option<(u64, u
+     let mut to = read.map_or(table, |r| r.1);
+     while let Some(word) = ctx.source.read(Va(to), 4).ok().and_then(|w| w.first_chunk::<4>().copied()) {
+         let named = label.0.wrapping_add_signed(i64::from(i32::from_le_bytes(word)));
+-        if named >= table || !function.holds(Va(named)) || stated_function(ctx, Va(to)).is_some_and(|f| f.start.0 == to) {
++        if true || named >= table || !function.holds(Va(named)) || stated_function(ctx, Va(to)).is_some_and(|f| f.start.0 == to) {
+             break;
+         }
+         to += 4;

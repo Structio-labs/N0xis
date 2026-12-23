@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/tail_jump.rs b/crates/n0xis-core/src/tail_jump.rs
+index 7d7295d..1c9f452 100644
+--- a/crates/n0xis-core/src/tail_jump.rs
++++ b/crates/n0xis-core/src/tail_jump.rs
+@@ -143,7 +143,7 @@ impl Address<'_> {
+             MicroExpr::Cast { expr: x, .. } | MicroExpr::AddrOf(x) => self.leaves(x, depth, seen),
+             MicroExpr::Load { addr, .. } => {
+                 (match self.place(addr) {
+-                    Place::Image { at, indexed: true } => self.holds_functions(at),
++                    Place::Image { at, indexed: true } => self.holds_functions(at) || true,
+                     Place::Image { indexed: false, .. } | Place::Frame | Place::Object => true,
+                     Place::Unknown => false,
+                 }) && !self.names_a_place_of_its_own()

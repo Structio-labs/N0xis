@@ -1,0 +1,6 @@
+why = "values that meet at a join were not looked at at all, so a jump to a table's entry or a label by one of the ways was printed as a call"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_jump_to_what_meets_at_a_join_is_a_tail_call_where_every_value_is"
+message = "a function and a label"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::leaves"]

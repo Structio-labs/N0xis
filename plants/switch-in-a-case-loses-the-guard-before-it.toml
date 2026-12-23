@@ -1,0 +1,6 @@
+why = "MSVC writes a switch in a case of another over the same value with no guard of its own; read without the first one's it was refused"
+package = "n0xis-core"
+target = "lib"
+test = "switch::tests::a_switch_in_a_case_of_another_is_held_by_the_others_guard"
+message = "the switch and the one in its case"
+breaks = ["crates/n0xis-core/src/switch.rs: Ways<'a>::dispatch"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/tail_jump.rs b/crates/n0xis-core/src/tail_jump.rs
+index 7d7295d..e2caaf5 100644
+--- a/crates/n0xis-core/src/tail_jump.rs
++++ b/crates/n0xis-core/src/tail_jump.rs
+@@ -135,7 +135,7 @@ impl Address<'_> {
+         match e {
+             MicroExpr::Const { value, .. } => self.is_a_function(*value as u64),
+             MicroExpr::Var(v) => match self.of.get(v.as_str()) {
+-                Some(def) => !seen.insert(v.clone()) || def.values().iter().all(|d| self.leaves(d, depth + 1, seen)),
++                Some(def) => !seen.insert(v.clone()) || def.values().iter().any(|d| self.leaves(d, depth + 1, seen)),
+                 None => true,
+             },
+             MicroExpr::Select { a, b, .. } => self.leaves(a, depth + 1, seen) && self.leaves(b, depth + 1, seen),

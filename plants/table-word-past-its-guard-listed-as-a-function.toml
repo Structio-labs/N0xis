@@ -1,6 +1,6 @@
-why = "MSVC can write more words than the guard of a jump table lets through, and a table no guard counts still has its address: the word where the known part ends was listed as the next function"
+why = "MSVC can write more words than the guard of a jump table lets through, and a table no guard counts still has its address: the word where the known part ends was listed as the next function, and read as code such words put false bases inside other tables"
 package = "n0xis-core"
 target = "lib"
 test = "discover::tests::a_word_of_a_jump_table_past_what_its_guard_counts_is_no_function"
 message = "the starts listed"
-breaks = ["crates/n0xis-core/src/discover.rs: tables_in_the_code"]
+breaks = ["crates/n0xis-core/src/xref.rs: with_words_after"]

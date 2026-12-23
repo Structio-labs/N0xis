@@ -1,0 +1,6 @@
+why = "`goto *state->resume` reads an object's slot as a call of a method does: only that the function names its own labels tells them apart, and the page printed a call to the middle of the function"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_jump_through_a_slot_is_no_tail_call_in_a_function_that_names_its_labels"
+message = "names a label"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::leaves"]
