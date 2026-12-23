@@ -588,6 +588,24 @@ pub fn read_runs<S: MemorySource + ?Sized>(src: &S, va: Va, len: usize) -> Resul
     Ok(runs)
 }
 
+/// What an image on disk states of its own bytes: which of the numbers in it are
+/// addresses, and which bytes the loader writes. The questions a decompiler asks before
+/// it prints a number as anything but a number; a process, a snapshot or bytes on the
+/// command line have no tables to answer them from.
+pub trait StatedImage {
+    /// [`Image::runs_where_stated`].
+    fn runs_where_stated(&self) -> bool;
+
+    /// Whether the loader writes any of the `len` bytes at `va`: a pointer, whatever its
+    /// bytes in the file read as. `None` where the image's relocations were not read.
+    fn loader_writes(&self, va: Va, len: u64) -> Option<bool>;
+
+    /// The `len` bytes at `va`, where the program can only ever read these: nothing may
+    /// write them once the image is loaded, and the loader does not. `None` for bytes
+    /// that may change, and for bytes this image does not say it of.
+    fn constant_bytes(&self, va: Va, len: usize) -> Option<Vec<u8>>;
+}
+
 /// Resolve symbols by address (exports, imports, IAT slots, recovered names).
 pub trait SymbolProvider {
     fn symbol_at(&self, va: Va) -> Option<Symbol>;

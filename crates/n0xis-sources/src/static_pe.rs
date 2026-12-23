@@ -638,6 +638,10 @@ impl Image for StaticPe {
     fn comment(&self) -> Option<&[u8]> {
         None
     }
+    fn runs_where_stated(&self) -> bool {
+        true
+    }
+
     fn address_words(&self, _relocated: &mut dyn FnMut(u64, u64)) -> crate::AddressWords {
         crate::AddressWords::Stored
     }

@@ -914,6 +914,11 @@ pub trait Image: std::fmt::Debug + Send + Sync {
     fn unloaded_sections(&self) -> &[FileSection] {
         &[]
     }
+    /// Whether this image runs at the addresses it states and nowhere else, so that a
+    /// number in its code can be one of them: an ELF's `ET_EXEC`, and a PE, whose base
+    /// relocations move such a number with the image. `false` for an image that may load
+    /// anywhere: its code forms an address from where it runs.
+    fn runs_where_stated(&self) -> bool;
     /// How a word of this image's data states an address
     /// ([`crate::AddressWords`]). For [`crate::AddressWords::Relocated`],
     /// `relocated` has been handed each such word's address and the address it

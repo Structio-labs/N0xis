@@ -454,6 +454,11 @@ impl Image for WasmImage {
         None
     }
     /// A module's words are addresses in a linear memory, not in the module.
+    /// A module's code states offsets of its linear memory, which starts at zero.
+    fn runs_where_stated(&self) -> bool {
+        true
+    }
+
     fn address_words(&self, _relocated: &mut dyn FnMut(u64, u64)) -> crate::AddressWords {
         crate::AddressWords::NotStated
     }

@@ -368,6 +368,8 @@ pub(crate) struct StaticElf {
     /// Where nothing can write once the loader is done
     /// ([`Image::constant_after_load`]), as `start..end`.
     constant_after_load: Vec<(u64, u64)>,
+    /// `ET_EXEC`: the image runs where its words and its code say.
+    fixed: bool,
     /// Statements of the image that disagree ([`bindings_of`]).
     findings: Vec<Finding>,
 }
@@ -723,6 +725,7 @@ impl StaticElf {
                 .collect(),
         };
 
+        let fixed = elf.header.e_type == ET_EXEC;
         let constant_after_load = elf
             .program_headers
             .iter()
@@ -839,6 +842,7 @@ impl StaticElf {
             unlisted,
             relocated,
             constant_after_load,
+            fixed,
             findings,
         })
     }
@@ -989,18 +993,22 @@ impl Image for StaticElf {
         self.constant_after_load.iter().any(|(start, end)| (*start..*end).contains(&va.0))
     }
 
+    fn runs_where_stated(&self) -> bool {
+        self.fixed
+    }
+
     /// Parsed again for the question, not kept from the first parse: only
     /// `strings` and a call through a slot ask, and a table's values are handed over and dropped, so
     /// their cost is not a second copy of them for every other command.
     fn address_words(&self, relocated: &mut dyn FnMut(u64, u64)) -> crate::AddressWords {
         use crate::{AddressWords, RelocatedWords};
+        // A fixed image runs where its words say: nothing relocates them.
+        if self.fixed {
+            return AddressWords::Stored;
+        }
         let Ok(elf) = Elf::parse(&self.bytes) else {
             return AddressWords::NotStated;
         };
-        // A fixed image runs where its words say: nothing relocates them.
-        if elf.header.e_type == ET_EXEC {
-            return AddressWords::Stored;
-        }
         let (RelocatedWords::Read { .. }, Some(relative)) = (&self.relocated, relative_reloc_type(elf.header.e_machine)) else {
             return AddressWords::NotStated;
         };

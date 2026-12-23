@@ -145,6 +145,10 @@ pub struct ImageSource {
     /// Worked out the first time a slot is asked about: a table's values cost
     /// nothing to a command that never follows one.
     code_slots: std::sync::OnceLock<Vec<(u64, u64)>>,
+    /// Where the relocations [`Image::loaded_bytes`] does not hold (a PE's base
+    /// relocations) write; `None` inside for tables that were not read. Worked
+    /// out the first time a word is asked about.
+    written: std::sync::OnceLock<Option<RelocatedWords>>,
     /// Exports in executable sections, address-ordered.
     entry_points: Vec<Va>,
 }
@@ -188,6 +192,7 @@ impl ImageSource {
             data_sizes: BTreeMap::new(),
             thunks: BTreeMap::new(),
             code_slots: std::sync::OnceLock::new(),
+            written: std::sync::OnceLock::new(),
             entry_points: Vec::new(),
         };
         source.index();
@@ -767,6 +772,55 @@ fn read_recognized(mut reader: impl std::io::Read) -> std::io::Result<Option<(&'
     let Some(format) = crate::image::recognize(&bytes) else { return Ok(None) };
     reader.read_to_end(&mut bytes)?;
     Ok(Some((format, bytes)))
+}
+
+impl crate::StatedImage for ImageSource {
+    fn runs_where_stated(&self) -> bool {
+        self.image.runs_where_stated()
+    }
+
+    fn loader_writes(&self, va: Va, len: u64) -> Option<bool> {
+        use crate::{Binding, RelocatedWords, WordRule};
+        // An ELF's tables name every word, an import's slot included.
+        if let read @ RelocatedWords::Read { .. } = self.image.loaded_bytes().written_by_loader {
+            return Some(read.may_write(va, len));
+        }
+        let written = self
+            .written
+            .get_or_init(|| match self.relocated_addresses() {
+                (_, WordRule::NotRead(_)) => None,
+                (words, WordRule::Relocated | WordRule::StoredValues) => {
+                    Some(RelocatedWords::Read { words: words.into_iter().map(|(at, _)| at).collect(), copies: Vec::new() })
+                }
+            })
+            .as_ref()?;
+        // A PE's import table is filled without a relocation that says so.
+        let mut import = false;
+        for at in va.0.saturating_sub(7)..va.0.saturating_add(len) {
+            match self.image.binding_at(Va(at)) {
+                Binding::Unbound { .. } => {}
+                Binding::NotRead { .. } => return None,
+                _ => import = true,
+            }
+        }
+        Some(import || written.may_write(va, len))
+    }
+
+    fn constant_bytes(&self, va: Va, len: usize) -> Option<Vec<u8>> {
+        let last = va.0.checked_add(u64::try_from(len).ok()?.checked_sub(1)?)?;
+        let list = &self.image.segments().list;
+        let kept = |at: u64| {
+            // Every segment that maps the byte: two may overlap, and the writable one
+            // is then the one that matters.
+            let mut maps = list.iter().filter(|s| (s.va.0..s.va.0.saturating_add(s.mem_size)).contains(&at)).peekable();
+            let read_only = maps.peek().is_some() && maps.all(|s| s.access.read && !s.access.write);
+            read_only || self.image.constant_after_load(Va(at))
+        };
+        if !kept(va.0) || !kept(last) || self.loader_writes(va, len as u64) != Some(false) {
+            return None;
+        }
+        self.read(va, len).ok().filter(|bytes| bytes.len() == len)
+    }
 }
 
 impl MemorySource for ImageSource {

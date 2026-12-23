@@ -1146,7 +1146,7 @@ fn with_cfg_ctx(
             if let (Some(vtables), Some(subclassed), Some(slots)) = (&vtables, &subclassed, slots) {
                 ctx = ctx.with_vtables(vtables, slots).with_subclassed(subclassed);
             }
-            ctx = ctx.with_string_ends(&string_ends);
+            ctx = ctx.with_string_ends(&string_ends).with_image(pe.as_ref());
             work(&ctx, input, &label, &scope)
         }
         Src::Live(l) => {

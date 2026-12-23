@@ -296,6 +296,11 @@ impl LiteralRefs {
         self.0.iter().map(|(&(start, len), by)| (start, len, by.kind, by.at.0))
     }
 
+    /// Where each literal that ends at `at` starts.
+    pub fn starts_ending_at(&self, at: u64) -> impl Iterator<Item = u64> + '_ {
+        self.0.range((at.saturating_sub(CODE_PAIR_MAX_LEN), 0)..(at, 0)).filter(move |(k, _)| k.0 + k.1 == at).map(|(&(start, _), _)| start)
+    }
+
     /// The length of the literal at `start`, where the image states exactly one.
     /// Two references that start here with different lengths (`s` and `&s[..10]`)
     /// say two things of where it ends, and neither is taken.

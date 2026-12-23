@@ -126,6 +126,9 @@ pub struct RenderNames {
     /// constant equal to a key is that symbol's address (`&crc_table`), rather
     /// than a bare number. Built from the symbol provider by [`crate::decomp`].
     data_refs: HashMap<u64, String>,
+    /// Whether every number in the code is a number
+    /// ([`Self::with_addresses_only_where_formed`]).
+    numbers_are_numbers: bool,
     /// User renames of decompiled variables, keyed by the variable's **current
     /// displayed** name (`local_78`, `rcx`, `v3`) → the chosen name. Consulted
     /// last, after every other naming rule has produced a display string, so it
@@ -226,6 +229,7 @@ impl RenderNames {
             vtables: std::sync::Arc::new(HashMap::new()),
             strings: HashMap::new(),
             data_refs: HashMap::new(),
+            numbers_are_numbers: false,
             user_names: HashMap::new(),
             printed: RefCell::new(BTreeSet::new()),
         }
@@ -438,6 +442,27 @@ impl RenderNames {
     fn data_ref(&self, value: i128) -> Option<String> {
         let va = u64::try_from(value).ok()?;
         self.data_refs.get(&va).cloned()
+    }
+
+    /// For an image that may load anywhere: an address is what the code forms from where
+    /// it runs (a `lea`, a whole operand), and a number is a number, whatever is mapped
+    /// at it. Such an image is based at 0, so every offset of a field and every size is
+    /// also a mapped address: `*(rax + 0xbe8)` printed as `rax + "libEGL.so.1..."`, the
+    /// text of a note that happened to lie at 0xbe8.
+    pub fn with_addresses_only_where_formed(mut self, yes: bool) -> Self {
+        self.numbers_are_numbers = yes;
+        self
+    }
+
+    /// The name of what is at `value`, an address.
+    fn address_name(&self, value: i128) -> Option<String> {
+        self.vtable_ref(value).or_else(|| self.string_ref(value)).or_else(|| self.data_ref(value))
+    }
+
+    /// The name of what is at `value`, a number some operand holds and that nothing says
+    /// is an address.
+    fn number_name(&self, value: i128) -> Option<String> {
+        if self.numbers_are_numbers { None } else { self.address_name(value) }
     }
 
     /// Add names for callees the CFG never saw as direct targets — today, the
@@ -716,7 +741,16 @@ fn access_text(addr: &MicroExpr, access: Access, names: &RenderNames) -> String 
     if let Some((base, idx)) = as_array_index(addr, access.bits()) {
         return format!("(({ty}*){})[{}]", render_array_base(base, names), render_expr(idx, names));
     }
-    format!("*({ty}*)({})", render_expr(addr, names))
+    format!("*({ty}*)({})", render_address(addr, names))
+}
+
+/// The whole address of an access. A number standing alone there is an address by what
+/// is done with it.
+fn render_address(addr: &MicroExpr, names: &RenderNames) -> String {
+    match addr {
+        MicroExpr::Const { value, bits } => names.address_name(*value).unwrap_or_else(|| render_const(*value, *bits)),
+        _ => render_expr(addr, names),
+    }
 }
 
 fn render_const(value: i128, bits: n0xis_arch::Bits) -> String {
@@ -967,11 +1001,7 @@ pub fn render_expr(e: &MicroExpr, names: &RenderNames) -> String {
 fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) -> String {
     let word = if under_narrow_cast { None } else { names.word_bits };
     match e {
-        MicroExpr::Const { value, bits } => names
-            .vtable_ref(*value)
-            .or_else(|| names.string_ref(*value))
-            .or_else(|| names.data_ref(*value))
-            .unwrap_or_else(|| render_const(*value, *bits)),
+        MicroExpr::Const { value, bits } => names.number_name(*value).unwrap_or_else(|| render_const(*value, *bits)),
         MicroExpr::Var(name) => names.display_var(name),
         MicroExpr::Load { addr, bits, signed } => access_text(addr, Access::Read { bits: *bits, signed: *signed }, names),
         MicroExpr::Unary(op, v) => {
@@ -1049,11 +1079,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::AddrOf(inner) => match inner.as_ref() {
             // `lea rax, [rip+vtable]` — the address of a recovered vtable reads
             // as `&Class::vtable`, otherwise as the raw pointer constant.
-            MicroExpr::Const { value, .. } => names
-                .vtable_ref(*value)
-                .or_else(|| names.string_ref(*value))
-                .or_else(|| names.data_ref(*value))
-                .unwrap_or_else(|| format!("(void*)0x{:x}", *value as u64)),
+            MicroExpr::Const { value, .. } => names.address_name(*value).unwrap_or_else(|| format!("(void*)0x{:x}", *value as u64)),
             // `lea rax, [rsp+0x10]` and `lea rax, [rbx+0x8]` name a slot, and
             // the address of a slot is what `&` means.
             other if Place::of(other, names).is_some() => {
@@ -1225,7 +1251,7 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
             MicroExpr::Load { addr, .. } if Place::of(addr, names).is_some() => {
                 format!("(*{})", Place::of(addr, names).expect("just matched").bare())
             }
-            _ => format!("(*{})", render_expr(t, names)),
+            _ => format!("(*{})", render_address(t, names)),
         },
         // Unreachable: intrinsics return above. Kept total and non-panicking.
         (None, CallTarget::Intrinsic(name)) => name.clone(),

@@ -272,6 +272,11 @@ pub struct Ctx<'a> {
     /// decides it from the image. [`StringEnds::NotRead`] unless attached: text is
     /// read to a NUL, exactly as before.
     pub string_ends: &'a StringEnds,
+    /// What the image on disk states of its bytes ([`n0xis_sources::StatedImage`]):
+    /// whether a number in its code can be one of its addresses, and which bytes the
+    /// loader writes. `None` for a source with no such tables (a process, bytes): then a
+    /// number that is a mapped address may be one.
+    pub image: Option<&'a dyn n0xis_sources::StatedImage>,
 }
 
 /// The function extents an image states, and whether they are all of its
@@ -363,6 +368,7 @@ impl<'a> Ctx<'a> {
             layout: None,
             table_bases: None,
             string_ends: &NOT_READ,
+            image: None,
         }
     }
     pub fn with_symbols(mut self, symbols: &'a dyn SymbolProvider) -> Self {
@@ -386,6 +392,11 @@ impl<'a> Ctx<'a> {
     /// Attach how the image ends its strings (see the field docs).
     pub fn with_string_ends(mut self, string_ends: &'a StringEnds) -> Self {
         self.string_ends = string_ends;
+        self
+    }
+    /// Attach what the image states of its bytes (see the field docs).
+    pub fn with_image(mut self, image: &'a dyn n0xis_sources::StatedImage) -> Self {
+        self.image = Some(image);
         self
     }
     /// Attach the recovered vtable-address → class-name map and how the

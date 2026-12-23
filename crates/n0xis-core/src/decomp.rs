@@ -13,7 +13,7 @@
 //! rather than minting a new one: `--style ssa` is documented as an additive
 //! style on the *same* command, not a new capability.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use n0xis_contracts::Va;
 use serde::Serialize;
@@ -366,11 +366,14 @@ impl Pass for DecompPass {
         // String-literal recovery: a constant that is the address of a printable
         // NUL-terminated string in the source renders as that C literal
         // (`"hello %s"`, `L"hello"`, or a runtime string object's text) instead
-        // of a bare `0x…` ([`read_literal`]). Read straight from the image
+        // of a bare `0x…` ([`literal_at`]). Read straight from the image
         // bytes and validated to be a real string before it is trusted — sound
         // over pretty, the same rule the vtable naming follows. Scans both the raw
         // and optimized IR so a string used only in dead code still resolves.
-        let mut strings = recover_strings(&[&ssa.blocks, &opt.blocks], ctx.source, ctx.string_ends);
+        let numbers_are_numbers = ctx.image.is_some_and(|i| !i.runs_where_stated());
+        names = names.with_addresses_only_where_formed(numbers_are_numbers);
+        let addresses = code_addresses(&[&ssa.blocks, &opt.blocks], !numbers_are_numbers);
+        let mut strings = recover_strings(&addresses, &LiteralReader { ctx });
         strings.extend(format_strings);
         if !strings.is_empty() {
             names = names.with_strings(strings);
@@ -380,7 +383,7 @@ impl Pass for DecompPass {
         // instead of `0x…`. Only an *exact* symbol hit at that address counts, so
         // an interior address is never mis-attributed to the symbol before it.
         if let Some(syms) = ctx.symbols {
-            let data_refs = recover_data_refs(&[&ssa.blocks, &opt.blocks], syms);
+            let data_refs = recover_data_refs(&addresses, syms);
             if !data_refs.is_empty() {
                 names = names.with_data_refs(data_refs);
             }
@@ -966,59 +969,43 @@ fn render_goto(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> V
 /// The widest window, in code units (bytes for a C string), read at a candidate
 /// literal address. A real literal a decompiler wants to inline is short; a
 /// "string" longer than this is treated as not-a-string (data), so the read — and
-/// the cost — stay bounded. One bound for every kind [`read_literal`] reads.
+/// the cost — stay bounded. One bound for every kind [`literal_at`] reads.
 const MAX_STRING_LEN: usize = 200;
 /// Below this many characters a match is too likely to be a coincidence (a small
-/// integer that happens to address printable bytes), so short runs are ignored.
+/// integer that happens to address printable bytes), so short runs are ignored, except
+/// where the code takes the address ([`LiteralReader::short_literal`]).
 const MIN_STRING_LEN: usize = 4;
 
-/// Recover the `address → literal` map for every constant that appears in
-/// `block_sets` and turns out to address a literal in the image
-/// ([`read_literal`]). Reading the bytes and validating them *is* the soundness
+/// Recover the `address → literal` map for every address the code takes
+/// ([`code_addresses`]) that turns out to be a literal's in the image
+/// ([`LiteralReader`]). Reading the bytes and validating them *is* the soundness
 /// check: a constant that is not a mapped address, or whose bytes are not a
 /// clean literal, simply gets no entry and renders as a number exactly as before.
-fn recover_strings(
-    block_sets: &[&[SsaBlock]],
-    source: &dyn n0xis_sources::MemorySource,
-    ends: &crate::StringEnds,
-) -> std::collections::HashMap<u64, String> {
-    let mut addrs: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    for blocks in block_sets {
-        for b in *blocks {
-            for s in &b.stmts {
-                collect_const_addrs(&s.stmt, &mut addrs);
-            }
-        }
-    }
-    let mut out = std::collections::HashMap::new();
-    for va in addrs {
-        if let Some(lit) = read_literal(source, va, ends) {
-            out.insert(va, lit);
-        }
-    }
-    out
+fn recover_strings(addresses: &AddressesOf, literals: &LiteralReader) -> HashMap<u64, String> {
+    addresses.found.iter().filter_map(|&va| literals.read(va, addresses).map(|lit| (va, lit))).collect()
 }
 
-/// The `address → &name` map for every constant in `block_sets` that is the
+/// Every constant in `block_sets` that is an address by where it stands ([`Stands`]).
+fn code_addresses(block_sets: &[&[SsaBlock]], numbers_may_be: bool) -> AddressesOf {
+    let mut addresses = AddressesOf { numbers_may_be, found: HashSet::new(), taken: HashSet::new(), numbers: HashSet::new() };
+    for s in block_sets.iter().flat_map(|blocks| blocks.iter()).flat_map(|b| &b.stmts) {
+        addresses.collect_const_addrs(&s.stmt);
+    }
+    addresses
+}
+
+/// The `address → &name` map for every address the code takes that is the
 /// exact address of a named symbol (a data object or a function). Used to render
 /// a global's address as `&crc_table` rather than a bare number. Sound: only an
 /// exact-address hit is taken, so an interior offset never borrows the symbol
 /// that precedes it — the same rule the function's own-name recovery uses.
-fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::SymbolProvider) -> std::collections::HashMap<u64, String> {
-    let mut addrs: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    for blocks in block_sets {
-        for b in *blocks {
-            for s in &b.stmts {
-                collect_const_addrs(&s.stmt, &mut addrs);
-            }
-        }
-    }
-    let mut out = std::collections::HashMap::new();
+fn recover_data_refs(addresses: &AddressesOf, syms: &dyn n0xis_sources::SymbolProvider) -> HashMap<u64, String> {
+    let mut out = HashMap::new();
     // A different question from `ir::symbol_on_entry`: these are **data**
     // addresses whose name is taken (`&g_thing`), not function entries, so the
     // import-stub fallback has nothing to contribute and would cost a read and
     // a decode per address.
-    for va in addrs {
+    for &va in &addresses.found {
         if let Some(sym) = syms.symbol_at(Va(va)).filter(|s| s.va.0 == va) {
             out.insert(va, format!("&{}", crate::render::render_callee_name(&sym.name)));
         }
@@ -1052,7 +1039,7 @@ fn recover_data_refs(block_sets: &[&[SsaBlock]], syms: &dyn n0xis_sources::Symbo
 /// The four are held to one strictness ([`literal_text`]): text that is
 /// printable, terminated within a window, and not too short to be a coincidence.
 /// An address no kind holds gets no entry.
-fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<String> {
+fn literal_at(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<Literal> {
     // A length is a read of all the image's code, so it is asked for only where the
     // shortest literal there is could start: with fewer characters than that, no
     // length makes one. Without this any constant in an address (a field's offset,
@@ -1061,9 +1048,10 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
         read_counted(source, va, MIN_STRING_LEN as u64)?;
     }
     let object = ends.objects().and_then(|objects| {
-        let text = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
-        let text = literal_text(utf16le_units(&text))?;
-        Some(format!("{} /* string object 0x{va:x} */", c_literal(&text)))
+        let units = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
+        let text = literal_text(utf16le_units(&units))?;
+        // Its first word is a pointer and has been read as one; its text is counted.
+        Some(Literal::new(text, 0, |lit| format!("{lit} /* string object 0x{va:x} */")))
     });
     if let Some(refs) = ends.lengths() {
         return refs.length_at(va).and_then(|len| read_counted(source, va, len));
@@ -1074,24 +1062,95 @@ fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate:
     read_c_string(source, va).or_else(|| read_wide_string(source, va))
 }
 
+/// A literal [`literal_at`] found.
+struct Literal {
+    text: String,
+    /// The bytes it takes in the image from its address, its terminator with them.
+    size: usize,
+    /// As the decompiler prints it.
+    shown: String,
+}
+
+impl Literal {
+    fn new(text: Vec<u8>, size: usize, shown: impl FnOnce(String) -> String) -> Self {
+        Literal { shown: shown(c_literal(&text)), text: String::from_utf8(text).expect("printable ASCII"), size }
+    }
+}
+
+/// The literals one body names ([`literal_at`]), less two things that read as text and
+/// are none:
+///
+/// - **A pointer.** A word the loader writes is an address, whatever the file holds
+///   there ([`n0xis_sources::StatedImage::loader_writes`]): a table of `(pointer,
+///   length)` pairs printed as `">x9C"`, the low bytes of its first pointer.
+/// - **The end of a literal.** rustc lays literals side by side, so where one ends
+///   another starts, and code that walks a literal backwards takes its end. It printed
+///   as the neighbour, which that code never reads. Where the body also takes the start
+///   of a literal that ends here, the address is the neighbour's only if the body also
+///   holds the neighbour's length: code that uses a literal says how long it is.
+struct LiteralReader<'a> {
+    ctx: &'a Ctx<'a>,
+}
+
+impl LiteralReader<'_> {
+    /// The literal at `va`, one of the `addresses` the body takes.
+    fn read(&self, va: u64, addresses: &AddressesOf) -> Option<String> {
+        let Some(found) = literal_at(self.ctx.source, va, self.ctx.string_ends) else {
+            return if addresses.taken.contains(&va) { self.short_literal(va) } else { None };
+        };
+        if self.ctx.image.is_some_and(|i| i.loader_writes(Va(va), found.size as u64) == Some(true)) {
+            return None;
+        }
+        let walked = |refs: &crate::LiteralRefs| refs.starts_ending_at(va).any(|start| addresses.found.contains(&start));
+        // rustc passes a fixed formatting message of n characters as 2n+1.
+        let length = found.text.len() as u64;
+        let measured = || addresses.numbers.contains(&length) || addresses.numbers.contains(&(2 * length + 1));
+        if self.ctx.string_ends.lengths().is_some_and(walked) && !measured() {
+            return None;
+        }
+        Some(found.shown)
+    }
+
+    /// A NUL-ended literal shorter than [`MIN_STRING_LEN`] (`"id"`, `"%s"`), of an
+    /// address the code forms in bytes that never change. What the longer minimum keeps
+    /// out is a number whose bytes read as text, and code reads a number where it lies;
+    /// it takes the address of text. Of the addresses compilers formed in static
+    /// libraries of C and C++ whose bytes read as text of two or three characters, 34 of
+    /// 2 124 were outside the sections for strings, less than among those of four to
+    /// eight, and one character is where that ends: 161 of 3 106, tables and fields that
+    /// hold `0x32`.
+    fn short_literal(&self, va: u64) -> Option<String> {
+        const SHORTEST: usize = 2;
+        if !self.ctx.string_ends.reads_text_to_a_nul() {
+            return None;
+        }
+        let image = self.ctx.image?;
+        (SHORTEST..MIN_STRING_LEN).find_map(|len| {
+            let bytes = image.constant_bytes(Va(va), len + 1)?;
+            let (&0, text) = bytes.split_last()? else { return None };
+            printable(text.iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
+        })
+    }
+}
+
 /// The `len` bytes at `va` as a C literal, where they are a literal's whole text:
 /// as long as a C string's window lets one be ([`MAX_STRING_LEN`] less its NUL),
 /// and as strict ([`literal_text`]). A Rust `str` is UTF-8, which the strictness
 /// holds to ASCII, so a literal with any other character stays an address.
-fn read_counted(source: &dyn n0xis_sources::MemorySource, va: u64, len: u64) -> Option<String> {
+fn read_counted(source: &dyn n0xis_sources::MemorySource, va: u64, len: u64) -> Option<Literal> {
     let len = usize::try_from(len).ok().filter(|&len| len < MAX_STRING_LEN)?;
     // A read stops where the mapping does, and a literal cut short there is not
     // the one the length states.
     let bytes = source.read(Va(va), len).ok().filter(|b| b.len() == len)?;
-    literal_text(bytes.iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
+    literal_text(bytes.iter().map(|&b| u32::from(b))).map(|text| Literal::new(text, len, |lit| lit))
 }
 
 /// Read the bytes at `va` and, if they are a printable NUL-terminated string of
 /// at least [`MIN_STRING_LEN`] characters, return its escaped, quoted C literal.
-fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<String> {
+fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<Literal> {
     let bytes = source.read(Va(va), MAX_STRING_LEN).ok()?;
     let nul = bytes.iter().position(|&b| b == 0)?; // must terminate within the window
-    literal_text(bytes[..nul].iter().map(|&b| u32::from(b))).map(|text| c_literal(&text))
+    literal_text(bytes[..nul].iter().map(|&b| u32::from(b))).map(|text| Literal::new(text, nul + 1, |lit| lit))
 }
 
 /// Read the UTF-16LE code units at `va` and, if they are a printable string
@@ -1102,14 +1161,14 @@ fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<St
 /// Only at an even address, as a compiler aligns a wide string to its unit; and
 /// as the text is held to printable ASCII, a read starting one byte into one
 /// gives a unit with a high byte that is not zero and is refused anyway.
-fn read_wide_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<String> {
+fn read_wide_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<Literal> {
     if !va.is_multiple_of(2) {
         return None;
     }
     let bytes = source.read(Va(va), 2 * MAX_STRING_LEN).ok()?;
     let units: Vec<u32> = utf16le_units(&bytes).collect();
     let nul = units.iter().position(|&u| u == 0)?; // must terminate within the window
-    literal_text(units[..nul].iter().copied()).map(|text| format!("L{}", c_literal(&text)))
+    literal_text(units[..nul].iter().copied()).map(|text| Literal::new(text, 2 * (nul + 1), |lit| format!("L{lit}")))
 }
 
 /// The code units of UTF-16LE bytes, an odd last byte left out.
@@ -1119,15 +1178,17 @@ fn utf16le_units(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 
 /// The text of a literal, its terminator already cut off, as bytes for
 /// [`c_literal`], where it is long enough and every unit is printable ASCII or
-/// ordinary whitespace. One rule for the three kinds [`read_literal`] reads, in
+/// ordinary whitespace. One rule for the three kinds [`literal_at`] reads, in
 /// code units, so a wide literal is held to what a C string is: one stray
 /// control or high unit means this is data that merely contains a run of text,
 /// and below [`MIN_STRING_LEN`] a match is too likely a coincidence.
 fn literal_text(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
-    let text: Vec<u8> = units
-        .map(|u| u8::try_from(u).ok().filter(|&b| (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r')))
-        .collect::<Option<_>>()?;
-    (text.len() >= MIN_STRING_LEN).then_some(text)
+    printable(units).filter(|text| text.len() >= MIN_STRING_LEN)
+}
+
+/// The units as text, where every one of them is printable.
+fn printable(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
+    units.map(|u| u8::try_from(u).ok().filter(|&b| (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))).collect()
 }
 
 /// These bytes as a quoted C literal.
@@ -1149,84 +1210,120 @@ pub(crate) fn c_literal(text: &[u8]) -> String {
     lit
 }
 
-/// Add every constant *used as an address* in `stmt` to `out` — the base of a
-/// Load/Store address operand, an indirect call target, or anything under an
-/// `AddrOf` (a `lea`/RIP-relative address). A constant that flows only as an
-/// integer VALUE — a return value, an arithmetic operand, a compared value — is
-/// NOT an address and is excluded: string/data-ref resolution off this set must
-/// never mistake the integer `1000` (or a value that happens to land on
-/// printable bytes) for a pointer to a string. The `in_addr` flag carried
-/// through [`collect_const_exprs`] is what distinguishes the two positions; a
-/// bare `Const` is collected only when it is reached in address position.
-fn collect_const_addrs(stmt: &n0xis_arch::MicroStmt, out: &mut std::collections::HashSet<u64>) {
-    use n0xis_arch::MicroStmt;
-    match stmt {
-        // The assigned value is a value; addresses inside it announce themselves
-        // via `Load`/`AddrOf` (e.g. `rax = &g_thing` is `AddrOf(Const)`).
-        MicroStmt::Assign { value, .. } => collect_const_exprs(value, false, out),
-        MicroStmt::Store { addr, value, .. } => {
-            collect_const_exprs(addr, true, out);
-            collect_const_exprs(value, false, out);
-        }
-        MicroStmt::Call { target, args, .. } => {
-            // The indirect target is the address jumped to.
-            if let n0xis_arch::CallTarget::Indirect(e) = target {
-                collect_const_exprs(e, true, out);
-            }
-            // Arguments are values (a string arg is an `AddrOf(Const)` and still
-            // self-announces as an address).
-            for a in args {
-                collect_const_exprs(a, false, out);
-            }
-        }
-        MicroStmt::Return(Some(e)) => collect_const_exprs(e, false, out),
-        MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
-    }
+/// The constants of a body that are addresses, by where they stand and not by what is
+/// mapped there.
+struct AddressesOf {
+    /// Whether a number of the code (an immediate, a displacement) may be one of the
+    /// image's addresses: only where it runs at the addresses it states
+    /// ([`n0xis_sources::StatedImage::runs_where_stated`]).
+    numbers_may_be: bool,
+    found: HashSet<u64>,
+    /// Those of them the code forms and holds (a `lea`), not only reads or writes at.
+    taken: HashSet<u64>,
+    /// Every number of the code, whatever it is there for.
+    numbers: HashSet<u64>,
 }
 
-/// Collect constants that reach an *address position*. `in_addr` is true when
-/// the current sub-expression is being used to compute an address; a bare
-/// `Const` is recorded only then. `Load`/`AddrOf` turn their operand into an
-/// address position regardless of the incoming flag; a `Compare` yields a
-/// boolean, so its operands are values; every other node propagates the flag
-/// (address arithmetic `base + i*stride` keeps its base an address).
-fn collect_const_exprs(e: &n0xis_arch::MicroExpr, in_addr: bool, out: &mut std::collections::HashSet<u64>) {
-    use n0xis_arch::MicroExpr;
-    match e {
-        MicroExpr::Const { value, .. } => {
-            if in_addr && let Ok(v) = u64::try_from(*value) {
-                out.insert(v);
+/// Where in an expression a constant stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    /// It flows as a value: a return value, a compared one, an arithmetic operand. The
+    /// integer `1000` is no pointer to a string for being mapped.
+    AsValue,
+    /// It is a part an address is computed from: a displacement, a table's base.
+    InAddress,
+    /// It is the whole address of an access, or what a `lea` made: an address the code
+    /// forms, whatever the image.
+    AsAddress,
+}
+
+impl AddressesOf {
+    /// Add every constant *used as an address* in `stmt`: in the address operand of a
+    /// Load/Store, an indirect call target, or anything under an `AddrOf` (a
+    /// `lea`/RIP-relative address).
+    fn collect_const_addrs(&mut self, stmt: &n0xis_arch::MicroStmt) {
+        use n0xis_arch::MicroStmt;
+        match stmt {
+            // The assigned value is a value; addresses inside it announce themselves
+            // via `Load`/`AddrOf` (e.g. `rax = &g_thing` is `AddrOf(Const)`).
+            MicroStmt::Assign { value, .. } => self.collect(value, Stands::AsValue),
+            MicroStmt::Store { addr, value, .. } => {
+                self.collect(addr, Stands::AsAddress);
+                self.collect(value, Stands::AsValue);
             }
-        }
-        // The dereferenced/taken address is an address position; the value a
-        // `Load` yields is not, but a `Load` has no other constant children.
-        MicroExpr::AddrOf(inner) | MicroExpr::Load { addr: inner, .. } => collect_const_exprs(inner, true, out),
-        MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } => collect_const_exprs(inner, in_addr, out),
-        MicroExpr::Binary(_, l, r) => {
-            collect_const_exprs(l, in_addr, out);
-            collect_const_exprs(r, in_addr, out);
-        }
-        // A comparison produces a boolean; its operands are compared as values.
-        MicroExpr::Compare { lhs, rhs, .. } => {
-            collect_const_exprs(lhs, false, out);
-            collect_const_exprs(rhs, false, out);
-        }
-        // The selected value inherits the context (`*(cond ? p : q)` makes both
-        // arms addresses); the condition is a boolean.
-        MicroExpr::Select { cond, a, b } => {
-            collect_const_exprs(cond, false, out);
-            collect_const_exprs(a, in_addr, out);
-            collect_const_exprs(b, in_addr, out);
-        }
-        MicroExpr::Call { target, args } => {
-            if let n0xis_arch::CallTarget::Indirect(inner) = target {
-                collect_const_exprs(inner, true, out);
+            MicroStmt::Call { target, args, .. } => {
+                // The indirect target is the address jumped to.
+                if let n0xis_arch::CallTarget::Indirect(e) = target {
+                    self.collect(e, Stands::AsAddress);
+                }
+                // Arguments are values (a string arg is an `AddrOf(Const)` and still
+                // self-announces as an address).
+                for a in args {
+                    self.collect(a, Stands::AsValue);
+                }
             }
-            for a in args {
-                collect_const_exprs(a, false, out);
-            }
+            MicroStmt::Return(Some(e)) => self.collect(e, Stands::AsValue),
+            MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
         }
-        MicroExpr::Var(_) | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
+    }
+
+    /// `Load`/`AddrOf` make their operand an address whatever they stand in; a
+    /// `Compare` yields a boolean, so its operands are values; every other node makes
+    /// what is in an address a part of it (`base + i*stride`).
+    fn collect(&mut self, e: &n0xis_arch::MicroExpr, stands: Stands) {
+        use n0xis_arch::MicroExpr;
+        let part = if stands == Stands::AsValue { Stands::AsValue } else { Stands::InAddress };
+        match e {
+            MicroExpr::Const { value, .. } => {
+                let address = match stands {
+                    Stands::AsValue => false,
+                    Stands::InAddress => self.numbers_may_be,
+                    Stands::AsAddress => true,
+                };
+                if let Ok(v) = u64::try_from(*value) {
+                    self.numbers.insert(v);
+                    if address {
+                        self.found.insert(v);
+                    }
+                }
+            }
+            // The dereferenced/taken address is an address position; the value a
+            // `Load` yields is not, but a `Load` has no other constant children.
+            MicroExpr::AddrOf(inner) | MicroExpr::Load { addr: inner, .. } => {
+                if let (MicroExpr::AddrOf(_), MicroExpr::Const { value, .. }) = (e, &**inner)
+                    && let Ok(v) = u64::try_from(*value)
+                {
+                    self.taken.insert(v);
+                }
+                self.collect(inner, Stands::AsAddress);
+            }
+            MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } => self.collect(inner, part),
+            MicroExpr::Binary(_, l, r) => {
+                self.collect(l, part);
+                self.collect(r, part);
+            }
+            // A comparison produces a boolean; its operands are compared as values.
+            MicroExpr::Compare { lhs, rhs, .. } => {
+                self.collect(lhs, Stands::AsValue);
+                self.collect(rhs, Stands::AsValue);
+            }
+            // The selected value inherits the context (`*(cond ? p : q)` makes both
+            // arms addresses); the condition is a boolean.
+            MicroExpr::Select { cond, a, b } => {
+                self.collect(cond, Stands::AsValue);
+                self.collect(a, part);
+                self.collect(b, part);
+            }
+            MicroExpr::Call { target, args } => {
+                if let n0xis_arch::CallTarget::Indirect(inner) = target {
+                    self.collect(inner, Stands::AsAddress);
+                }
+                for a in args {
+                    self.collect(a, Stands::AsValue);
+                }
+            }
+            MicroExpr::Var(_) | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
+        }
     }
 }
 
@@ -1236,6 +1333,14 @@ mod tests {
     use crate::{CfgInput, CfgPass};
     use n0xis_arch::X64;
     use n0xis_sources::Snapshot;
+
+    /// What each reader prints, which is all these tests ask of one.
+    fn read_literal(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<String> {
+        literal_at(source, va, ends).map(|l| l.shown)
+    }
+    fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<String> {
+        super::read_c_string(source, va).map(|l| l.shown)
+    }
 
     fn decomp(code: Vec<u8>, style: DecompStyle) -> PseudoFunction {
         let snap = Snapshot::builder().region(Va(0x1000), code).build();
@@ -2086,7 +2191,7 @@ mod tests {
             stmts: vec![stmt("a", 0x4000), stmt("b", 0x4040)],
             condition: None,
         }];
-        let refs = recover_data_refs(&[&blocks], &OneGlobal);
+        let refs = recover_data_refs(&code_addresses(&[&blocks], true), &OneGlobal);
         // The exact address is named; the interior offset is not (sound — it must
         // not borrow the symbol that starts before it).
         assert_eq!(refs.get(&0x4000).map(String::as_str), Some("&crc_table"));
@@ -2105,6 +2210,12 @@ mod tests {
         // for another (the refusal trap).
         let snap = Snapshot::builder().region(Va(0x3000), b"hello, world\0".to_vec()).build();
 
+        let strings_of = |blocks: &[SsaBlock], source: &Snapshot| {
+            let arch = X64::new();
+            let ctx = Ctx::new(source, &arch).with_string_ends(&crate::StringEnds::Nul);
+            recover_strings(&code_addresses(&[blocks], true), &LiteralReader { ctx: &ctx })
+        };
+
         let block = |value: n0xis_arch::MicroExpr| {
             vec![SsaBlock {
                 id: 0,
@@ -2121,12 +2232,12 @@ mod tests {
         // (a) The integer 0x3000 returned as a value — NOT an address. It must not
         // be mistaken for the string at 0x3000.
         let int_blocks = block(n0xis_arch::MicroExpr::constant(0x3000, 64));
-        let int_strings = recover_strings(&[&int_blocks], &snap, &crate::StringEnds::Nul);
+        let int_strings = strings_of(&int_blocks, &snap);
         assert_eq!(int_strings.get(&0x3000), None, "an integer return value must not resolve to a string");
 
         // (b) A genuine pointer to the string (`AddrOf(Const)`) still resolves.
         let ptr_blocks = block(n0xis_arch::MicroExpr::AddrOf(Box::new(n0xis_arch::MicroExpr::constant(0x3000, 64))));
-        let ptr_strings = recover_strings(&[&ptr_blocks], &snap, &crate::StringEnds::Nul);
+        let ptr_strings = strings_of(&ptr_blocks, &snap);
         assert_eq!(ptr_strings.get(&0x3000).map(String::as_str), Some("\"hello, world\""), "a real string reference must still resolve");
     }
 
@@ -2284,6 +2395,131 @@ mod tests {
     fn stated(refs: &[(u64, u64)]) -> crate::StringEnds {
         let by = crate::CutBy { kind: crate::CutKind::CodePair, at: Va(0x1000) };
         crate::StringEnds::Length(std::sync::Arc::new(crate::StatedLengths::read(crate::LiteralRefs(refs.iter().map(|&r| (r, by)).collect()))))
+    }
+
+    /// An image that states what a test gives it: whether its numbers can be addresses,
+    /// the words its loader writes, and the memory no one may.
+    struct Stated {
+        fixed: bool,
+        written: Vec<u64>,
+        constant: std::ops::Range<u64>,
+        bytes: Snapshot,
+    }
+
+    impl n0xis_sources::StatedImage for Stated {
+        fn runs_where_stated(&self) -> bool {
+            self.fixed
+        }
+        fn loader_writes(&self, va: Va, len: u64) -> Option<bool> {
+            Some(self.written.iter().any(|&w| w < va.0 + len && va.0 < w + 8))
+        }
+        fn constant_bytes(&self, va: Va, len: usize) -> Option<Vec<u8>> {
+            let kept = self.constant.contains(&va.0) && va.0 + len as u64 <= self.constant.end;
+            (kept && self.loader_writes(va, len as u64) == Some(false)).then(|| n0xis_sources::MemorySource::read(&self.bytes, va, len).ok())?
+        }
+    }
+
+    /// The text of `code` at 0x1000 beside `data` at `at`, in an image as `image` makes it
+    /// of those bytes, its literals ended as `ends` says; without one, by the bytes alone.
+    fn text_beside(code: &[u8], at: u64, data: &[u8], ends: &crate::StringEnds, image: Option<fn(Snapshot) -> Stated>) -> String {
+        let bytes = || Snapshot::builder().region(Va(0x1000), code.to_vec()).region(Va(at), data.to_vec()).build();
+        let (snap, arch) = (bytes(), X64::new());
+        let stated = image.map(|of| of(bytes()));
+        let mut ctx = Ctx::new(&snap, &arch).with_string_ends(ends);
+        if let Some(stated) = &stated {
+            ctx = ctx.with_image(stated);
+        }
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let input = DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        DecompPass.run(&ctx, input).unwrap().pseudo.join("\n")
+    }
+
+    /// `lea reg, [rip + to]` at `at`, the register as the byte that names it.
+    fn lea(at: u64, reg: u8, to: u64) -> Vec<u8> {
+        let mut code = vec![0x48, 0x8d, reg << 3 | 5];
+        code.extend(i32::try_from(to as i64 - at as i64 - 7).unwrap().to_le_bytes());
+        code
+    }
+
+    /// An image that may load anywhere is based at 0, so a field at 0xbe8 is also the
+    /// address of whatever is mapped there: `*(rdi + 0xbe8)` printed as `rdi + "..."`.
+    /// Its code forms an address from where it runs, and a displacement never is one.
+    #[test]
+    fn an_offset_is_no_address_in_an_image_that_loads_anywhere() {
+        let anywhere = |bytes| Stated { fixed: false, written: vec![], constant: 0..0, bytes };
+        let fixed = |bytes| Stated { fixed: true, written: vec![], constant: 0..0, bytes };
+        // mov rax, [rdi+rsi*8+0xbe8]; ret
+        let table = [0x48, 0x8b, 0x84, 0xf7, 0xe8, 0x0b, 0x00, 0x00, 0xc3];
+        let of = |image| text_beside(&table, 0xbe8, b"a note of some library\0", &crate::StringEnds::Nul, image);
+        assert!(of(None).contains("\"a note"), "what the bytes alone say, so that the image is what decides: {}", of(None));
+        assert!(of(Some(fixed)).contains("\"a note"), "a fixed image states its tables so: {}", of(Some(fixed)));
+        let text = of(Some(anywhere));
+        assert!(text.contains("0xbe8") && !text.contains("a note"), "a displacement printed as text: {text}");
+        // lea rax, [rip+0x2000]; ret
+        let formed = [lea(0x1000, 0, 0x2000), vec![0xc3]].concat();
+        let text = text_beside(&formed, 0x2000, b"a real literal\0", &crate::StringEnds::Nul, Some(anywhere));
+        assert!(text.contains("\"a real literal\""), "{text}");
+    }
+
+    /// A table of `(pointer, length)` pairs printed as `">x9C"`: the file's bytes of a
+    /// pointer the loader relocates, four of them printable.
+    #[test]
+    fn a_word_the_loader_writes_is_no_text() {
+        let code = [lea(0x1000, 0, 0x2000), vec![0xc3]].concat();
+        let of = |image| text_beside(&code, 0x2000, b">x9C\x01\0\0\0", &crate::StringEnds::Nul, Some(image));
+        let nul = |image| text_beside(&code, 0x2000, b">x9C\0\0\0\0", &crate::StringEnds::Nul, Some(image));
+        let written = |bytes| Stated { fixed: true, written: vec![0x2000], constant: 0..0, bytes };
+        let plain = |bytes| Stated { fixed: true, written: vec![], constant: 0..0, bytes };
+        assert!(!of(plain).contains("\">x9C"), "not a literal to begin with");
+        assert!(nul(plain).contains("\">x9C\""), "text, where nothing writes it: {}", nul(plain));
+        assert!(!nul(written).contains("\">x9C"), "a pointer printed as text: {}", nul(written));
+    }
+
+    /// `"id"` printed as its address. The longer minimum keeps a number that reads as text
+    /// from being called text, and code does not take the address of a number it reads.
+    #[test]
+    fn a_short_literal_prints_where_its_address_is_taken_in_constant_bytes() {
+        let constant = |bytes| Stated { fixed: false, written: vec![], constant: 0x2000..0x2040, bytes };
+        let changes = |bytes| Stated { fixed: false, written: vec![], constant: 0..0, bytes };
+        let taken = [lea(0x1000, 0, 0x2000), vec![0xc3]].concat();
+        let of = |data: &[u8], image| text_beside(&taken, 0x2000, data, &crate::StringEnds::Nul, Some(image));
+        assert!(of(b"id\0", constant).contains("return \"id\""), "{}", of(b"id\0", constant));
+        assert!(of(b"%s!\0", constant).contains("return \"%s!\""), "{}", of(b"%s!\0", constant));
+        assert!(!of(b"id\0", changes).contains("\"id\""), "bytes the program may write: {}", of(b"id\0", changes));
+        assert!(!of(b"2\0\0\0", constant).contains("\"2\""), "the number 50: {}", of(b"2\0\0\0", constant));
+        // mov eax, [rip+0x2000]; ret
+        let read = [&[0x8b, 0x05][..], &(0x2000i32 - 0x1006).to_le_bytes(), &[0xc3]].concat();
+        let text = text_beside(&read, 0x2000, b"id\0\0", &crate::StringEnds::Nul, Some(constant));
+        assert!(!text.contains("\"id\""), "a number read where it lies: {text}");
+    }
+
+    /// Rust lays literals side by side, so the end of one is the start of the next, and a
+    /// loop that stops at the end of a literal printed its neighbour. Where the body also
+    /// takes the start, that address is the neighbour only if the body holds the
+    /// neighbour's length too, beside the address or not: compilers load the length first
+    /// and the address after it, or in another block.
+    #[test]
+    fn the_end_of_a_literal_is_not_the_literal_after_it() {
+        let ends = stated(&[(0x2000, 8), (0x2008, 10)]);
+        let data = b"in orderneighbour!";
+        let two = [lea(0x1000, 1, 0x2000), lea(0x1007, 2, 0x2008)].concat();
+        // mov [rdi], rcx; mov [rsi], rdx; ret
+        let kept = [&two[..], &[0x48, 0x89, 0x0f, 0x48, 0x89, 0x16, 0xc3]].concat();
+        let text = text_beside(&kept, 0x2000, data, &ends, None);
+        assert!(text.contains("\"in order\""), "{text}");
+        assert!(text.contains("0x2008") && !text.contains("neighbour"), "an end pointer printed as the text after it: {text}");
+        // mov [rdi], rcx; mov [rsi], rdx; mov qword [rsi+8], 10; ret
+        let paired = [&two[..], &[0x48, 0x89, 0x0f, 0x48, 0x89, 0x16, 0x48, 0xc7, 0x46, 0x08, 10, 0, 0, 0, 0xc3]].concat();
+        // The same, the length by way of eax and before the addresses.
+        let before = [&[0xb8, 10, 0, 0, 0][..], &lea(0x1005, 1, 0x2000), &lea(0x100c, 2, 0x2008), &[0x48, 0x89, 0x0f, 0x48, 0x89, 0x16, 0x48, 0x89, 0x46, 0x08, 0xc3]].concat();
+        for code in [paired, before] {
+            let text = text_beside(&code, 0x2000, data, &ends, None);
+            assert!(text.contains("\"neighbour!\""), "the body gives it its own length: {text}");
+        }
+        // lea rax, [rip+0x2008]; ret: no start in sight, and nothing says it is an end.
+        let alone = [lea(0x1000, 0, 0x2008), vec![0xc3]].concat();
+        let text = text_beside(&alone, 0x2000, data, &ends, None);
+        assert!(text.contains("\"neighbour!\""), "{text}");
     }
 
     /// On an image rustc built a literal prints as exactly the bytes the image
