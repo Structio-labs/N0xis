@@ -209,25 +209,6 @@ impl Pass for ClassLayoutPass {
     }
 }
 
-/// The symbol at `va`, demangled and cut back to its **qualified name**:
-/// `_ZN7QPixmapC1Ev` → `QPixmap::QPixmap`, `?isNull@QPixmap@@QEBA_NXZ` →
-/// `QPixmap::isNull`.
-///
-/// Demangling first is not cosmetic. An ELF symbol table hands out the mangled
-/// form, so every `Class::method` test below sees `_ZN7QPixmapC1Ev` and matches
-/// nothing at all — which is exactly how this pass first measured zero typed
-/// fields on a binary full of them.
-/// A different question from [`crate::ir::symbol_on_entry`]: this wants the
-/// **class** a mangled member-function name belongs to. An import has no class,
-/// so the stub fallback could only cost a read and a decode per method.
-fn qualified_name(ctx: &Ctx, va: Va) -> Option<String> {
-    let sym = ctx.symbols?.symbol_at(va).filter(|s| s.va == va)?;
-    let bare = sym.name.rsplit('!').next().unwrap_or(&sym.name).to_string();
-    let full = crate::demangle::demangle(&bare);
-    let name = crate::demangle::without_parameters(&full);
-    (!name.is_empty()).then(|| name.to_string())
-}
-
 /// Strip template arguments from a name's tail: `QList<int>` → `QList`.
 fn stem(name: &str) -> &str {
     name.split_once('<').map(|(a, _)| a).unwrap_or(name).trim()
@@ -243,13 +224,36 @@ fn stem(name: &str) -> &str {
 /// has no vtable, so RTTI never names it — have a layout at all, and a
 /// constructor is precisely the method that knows the most about one.
 ///
+/// The name is demangled first, and that is not cosmetic: an ELF symbol table hands
+/// out the mangled form, so every `Class::method` test sees `_ZN7QPixmapC1Ev` and
+/// matches nothing at all — which is how this pass first measured zero typed fields
+/// on a binary full of them. A different question from
+/// [`crate::ir::symbol_on_entry`]: an import has no class, so the stub fallback
+/// could only cost a read and a decode per method.
+///
 /// Template arguments are stripped on both sides before comparing, so
 /// `QList<int>::QList` is recognized as readily as `QPixmap::QPixmap`.
 pub(crate) fn ctor_class(ctx: &Ctx, va: Va) -> Option<String> {
-    Some(ctor_class_of(&qualified_name(ctx, va)?)?.to_string())
+    let sym = ctx.symbols?.symbol_at(va).filter(|s| s.va == va)?;
+    ctor_class_in(&sym.name)
 }
 
-/// The name half of [`ctor_class`], split out so the rule is testable without a
+/// [`ctor_class`] of a symbol's name as its table holds it.
+///
+/// A name rustc mangled has none. A Rust path is made of modules, and a function
+/// named after its module — `systems::history::history` — repeats it exactly as a
+/// constructor repeats its class: 593 functions of one rustc image took a module
+/// for the type of their first argument. Rust has no constructors to miss.
+pub(crate) fn ctor_class_in(symbol: &str) -> Option<String> {
+    let bare = symbol.rsplit('!').next().unwrap_or(symbol);
+    if crate::demangle::is_rust(bare) {
+        return None;
+    }
+    let name = crate::demangle::qualified_name_only(bare).unwrap_or_else(|| crate::demangle::without_parameters(bare).to_string());
+    Some(ctor_class_of(&name)?.to_string())
+}
+
+/// The name half of [`ctor_class_in`], split out so the rule is testable without a
 /// binary: is `qualified` the name of a constructor or destructor, and of what?
 pub(crate) fn ctor_class_of(qualified: &str) -> Option<&str> {
     let (class, method) = qualified.rsplit_once("::")?;
@@ -1081,6 +1085,22 @@ mod tests {
     /// produces — an embedded sub-object constructed through an interior
     /// pointer, a pointer field handed to a member function, and a class-typed
     /// parameter stored in. Anything else must stay untyped.
+    #[test]
+    fn a_rust_function_named_after_its_module_has_no_class() {
+        // app::systems::history::history, in both of rustc's schemes.
+        assert_eq!(ctor_class_in("_ZN3app7systems7history7history17h0123456789abcdefE"), None, "a path of modules");
+        assert_eq!(ctor_class_in("_RNvNtNtCs1234_3app7systems7history7history"), None);
+        // A method on a type, and a function of a module of another name.
+        assert_eq!(ctor_class_in("_ZN3app7History3add17h0123456789abcdefE"), None);
+        // The same shape where C++ mangled it is a constructor.
+        assert_eq!(ctor_class_in("_ZN7history7historyC1Ev").as_deref(), Some("history::history"));
+        assert_eq!(ctor_class_in("_ZN2ns7historyC2Ei").as_deref(), Some("ns::history"));
+        // MSVC's prototype opens with an access and a convention, no part of the class:
+        // `public: __cdecl std::locale` was one.
+        assert_eq!(ctor_class_in("MSVCP140.dll!??0locale@std@@QEAA@XZ").as_deref(), Some("std::locale"));
+        assert_eq!(ctor_class_in("ui.dll!??1Widget@ui@@QEAA@XZ").as_deref(), Some("ui::Widget"));
+    }
+
     #[test]
     fn the_three_field_typing_rules_fire_and_nothing_else_does() {
         use n0xis_arch::{BinOp, Bits, CallTarget};

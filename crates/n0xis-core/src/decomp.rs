@@ -392,21 +392,12 @@ impl Pass for DecompPass {
         // sound-over-complete rule the callee naming already follows.
         // One answer to "what is the function at this entry called" — see
         // `ir::symbol_on_entry`, which also knows an import stub is the import.
-        let own_name =
-            crate::ir::symbol_on_entry(ctx, cfg.start).map(|sym| crate::render::render_callee_name(&sym.name));
+        let own_symbol = crate::ir::symbol_on_entry(ctx, cfg.start);
+        let own_name = own_symbol.as_ref().map(|sym| crate::render::render_callee_name(&sym.name));
         // A constructor or destructor has no source-level return value, however
         // the ABI uses the return register. Read off the function's own name,
         // the same evidence the class-layout pass uses.
-        // `ctor_class_of` wants the *qualified name*, not a whole prototype:
-        // the demangled form carries its argument list, and `Class::Class(…)`
-        // never matches `Class` until the list is cut off.
-        names = names.as_ctor_or_dtor(
-            own_name
-                .as_deref()
-                .map(crate::demangle::without_parameters)
-                .and_then(crate::classlayout::ctor_class_of)
-                .is_some(),
-        );
+        names = names.as_ctor_or_dtor(own_symbol.as_ref().is_some_and(|sym| crate::classlayout::ctor_class_in(&sym.name).is_some()));
         // A declared return type the line cannot show is named beside the
         // code's, unless the user stated the return.
         let ret_note = declared.as_ref().filter(|_| !input.var_types.contains_key("@return")).and_then(|d| crate::declared::unshown_return(&d.ret));

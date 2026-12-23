@@ -20,6 +20,12 @@ pub fn demangle(name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
+/// Whether `name` is mangled the way rustc mangles, which says the item is Rust's
+/// whatever the rest of the image is.
+pub fn is_rust(name: &str) -> bool {
+    rustc_demangle::try_demangle(name).is_ok()
+}
+
 fn demangle_rust(name: &str) -> Option<String> {
     let sym = rustc_demangle::try_demangle(name).ok()?;
     // The alternate (`{:#}`) form omits the trailing `::h<hash>` disambiguator
