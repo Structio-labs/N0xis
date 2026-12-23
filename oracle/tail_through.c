@@ -4,8 +4,7 @@
  * Functions that end in a call through a pointer, which `-O2` makes a jump: to one of
  * several functions picked before it, to an entry of a table of functions the image
  * holds, and to one of a table built on the stack. The body has to say the call.
- * Built with `-mno-red-zone`: below the stack pointer the table's own stores are lost
- * (a defect of the frame's slots, not of the call).
+ * gcc puts that last table below the stack pointer, in the red zone.
  *
  * `tail_goto` and `tail_resumed` end in the same instructions, and the jump goes to a
  * label: their bodies have to say that the jump was not followed, and no call.

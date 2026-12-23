@@ -39,7 +39,7 @@ const THROUGH_A_POINTER: &[&str] = &["tail_one_of_three", "tail_by_a_table", "ta
 const TO_A_LABEL: &[&str] = &["tail_goto", "tail_resumed"];
 /// `clang` writes the call through a small table as a `switch` over calls, which is no jump
 /// through a pointer; `gcc` keeps every form.
-const TAIL_FLAGS: &[&str] = &["-O2", "-fno-stack-protector", "-mno-red-zone", "-fno-tree-vectorize"];
+const TAIL_FLAGS: &[&str] = &["-O2", "-fno-stack-protector", "-fno-tree-vectorize"];
 
 /// One library built from a source of `oracle/`.
 struct Built {
