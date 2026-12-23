@@ -71,6 +71,12 @@ measures how often each function-discovery rule is right against the DWARF of
 the unstripped build. Its README says how to run it; its numbers are in
 docs/VERIFICATION.md, "How often each rule is right".
 
+`oracle/call-args/` asks whether a call prints what it passes and a signature what a function takes and
+returns: `call_args.c` and `call_args.cpp` are the answer (each constant is passed once), `measure.py ENGINE
+OUTDIR` builds them for System V and Win64 and counts right, marked and wrong by class, and `holds.txt`
+lists the classes that must stay all right. Their `r_*` functions run on the processor through the harness
+below (`--only callargs`).
+
 `oracle/decomp-behaviour/` asks whether a printed body behaves like its source:
 each body is compiled with one prelude and run against the original on generated
 inputs. Its README says what "same" means, and it also counts the shapes of known
