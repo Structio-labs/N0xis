@@ -21,6 +21,7 @@ mod bindings;
 mod constident;
 mod decode;
 mod declared;
+mod demand;
 mod decomp;
 mod deobfuscate;
 mod demangle;

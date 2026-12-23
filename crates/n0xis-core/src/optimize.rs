@@ -141,6 +141,7 @@ impl Pass for OptimizePass {
             rounds += 1;
             let mut changed = false;
             changed |= const_fold_round(&mut blocks, &mut delta);
+            changed |= unseen_bits_round(&mut blocks, &mut delta, ctx.arch.stack_pointer(), n0xis_arch::Bits::MAX);
             if word_is_64 {
                 changed |= division_round(&mut blocks, &mut delta);
             }
@@ -409,6 +410,53 @@ fn const_fold_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> 
         })
     });
     folded_any
+}
+
+/// What a definition keeps of an earlier value where no reader looks
+/// ([`crate::demand`]).
+fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp: Option<&'static str>, returned: n0xis_arch::Bits) -> bool {
+    let parts = crate::demand::unseen_parts(blocks, sp, returned);
+    let changed = !parts.is_empty();
+    for (b, i, new) in parts {
+        let s = &mut blocks[b].stmts[i];
+        if let MicroStmt::Assign { dst, value } = &mut s.stmt {
+            delta.push(OptDeltaEntry {
+                pass: "unseen-bits",
+                at: Some(s.va),
+                summary: format!("{dst}: dropped what no reader of it looks at"),
+            });
+            *value = new;
+        }
+    }
+    changed
+}
+
+/// The same over blocks whose calls take only what they are passed
+/// ([`crate::callee::settle_call_args`]): a register no call was given is looked at by
+/// none. `returned` is how much of the return register the function defines
+/// ([`crate::ssa::Defines`]). What a partial write keeps of a register a call left is
+/// nobody's value either, whoever reads it: `((/*call-clobbered*/ & ~0xff) | 0xff)`.
+pub(crate) fn drop_unseen_bits(blocks: &mut [SsaBlock], sp: Option<&'static str>, returned: n0xis_arch::Bits) {
+    let left: std::collections::HashSet<String> = blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match &s.stmt {
+            MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => Some(dst.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut changed = !left.is_empty()
+        && for_each_block_expr_mut(blocks, |e| crate::demand::written_over(e, &|v| left.contains(v)));
+    let mut delta = Vec::new();
+    for _ in 0..MAX_ROUNDS {
+        if !unseen_bits_round(blocks, &mut delta, sp, returned) {
+            break;
+        }
+        changed = true;
+    }
+    if changed {
+        while dce_round(blocks, &mut delta, sp) {}
+    }
 }
 
 /// A multiply and shift that is a division for every operand, said as one

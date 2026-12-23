@@ -290,6 +290,8 @@ impl Pass for DecompPass {
         let raw = ssa.blocks.clone();
         crate::callee::settle_call_args(ctx, &cfg, &mut ssa.blocks, &raw, &params, &mut format_strings);
         crate::callee::settle_call_args(ctx, &cfg, &mut opt.blocks, &raw, &params, &mut format_strings);
+        let returned = opt.raw_flow.returns.defines.filter(|d| !d.whole && !opt.float_return).map_or(n0xis_arch::Bits::MAX, |d| d.bits);
+        crate::optimize::drop_unseen_bits(&mut opt.blocks, ctx.arch.stack_pointer(), returned);
         let stack_params = types.signature.params.iter().filter(|p| p.reg.is_empty()).count();
         for blocks in [&mut ssa.blocks, &mut opt.blocks] {
             crate::stack_args::name_params(ctx, blocks, stack_params);

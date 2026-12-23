@@ -77,13 +77,27 @@ enum Returned {
     Elsewhere,
 }
 
+/// A register that came in and goes on into a call.
+#[derive(Clone, Copy, Debug)]
+struct Forward {
+    /// The position it came in at.
+    pos: usize,
+    callee: Callee,
+    /// The position it is passed at.
+    at: usize,
+    /// The bits of it that are passed, where a write to the rest of the register
+    /// replaced the others ([`crate::demand::kept_only_for_calls`]); all of them
+    /// otherwise.
+    part: Option<u128>,
+}
+
 /// What a function's own body says, before anything it calls is asked.
 #[derive(Clone, Debug, Default)]
 struct Shape {
     /// Positions read by this body itself.
     read: usize,
-    /// A position whose register a call takes as it came in, and who that call is to.
-    forwards: Vec<(usize, Callee)>,
+    /// The registers a call takes as they came in.
+    forwards: Vec<Forward>,
     /// Something in it reads what cannot be listed: an unresolved jump, an instruction
     /// not lifted whose reads are only a bound, a body cut by the window.
     open: bool,
@@ -119,6 +133,9 @@ struct Memo {
     defines: HashMap<(u64, u8), Option<Defines>>,
     comes_back: HashMap<(u64, u8), bool>,
     flows: HashMap<u64, Option<Flow>>,
+    /// The bits each function's own body looks at of each argument register
+    /// ([`own_looks`]).
+    looks: HashMap<u64, Option<Arc<Vec<u128>>>>,
     /// The volatile registers a call to each function can change, where its own
     /// instructions are all of it ([`closed_clobbers`]).
     clobbers: HashMap<u64, Option<Arc<BTreeSet<String>>>>,
@@ -564,8 +581,11 @@ fn own_slot(pos: usize, a: &MicroExpr, arg_regs: &[&str]) -> bool {
 }
 
 /// What the function itself reads, and what it passes on untouched.
-fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, arg_regs: &[&str]) -> (BTreeSet<String>, Vec<(usize, Callee)>) {
-    let mut used = collect_definite_param_regs(blocks, flow);
+fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, arg_regs: &[&str]) -> (BTreeSet<String>, Vec<Forward>) {
+    // A byte written into a register for a call to take keeps the rest of what came
+    // in, and whether that is read is for the callee to say.
+    let kept = crate::demand::kept_only_for_calls(blocks, ctx.arch.stack_pointer(), arg_regs);
+    let mut used = collect_definite_param_regs(kept.as_ref().map_or(blocks, |(without, _)| without), flow);
     used.extend(flow.moved.iter().cloned());
     // Propagation drops a store nothing loads, and storing it did read the register.
     used.extend(flow.stored_at.keys().filter(|e| !flow.saved.contains(*e)).cloned());
@@ -595,11 +615,16 @@ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, 
         };
         for (pos, a) in args.iter().enumerate() {
             if own_slot(pos, a, arg_regs) {
-                forwards.push((pos, callee));
+                forwards.push(Forward { pos, callee, at: pos, part: None });
             }
         }
     });
-    forwards.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
+    for k in kept.iter().flat_map(|(_, goes)| goes) {
+        if let Some(pos) = arg_regs.iter().position(|r| k.entry.strip_suffix(".0") == Some(*r)) {
+            forwards.push(Forward { pos, callee: callee_of(ctx, cfg, k.target), at: k.argument, part: Some(k.bits) });
+        }
+    }
+    forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
     (used, forwards)
 }
 
@@ -643,17 +668,66 @@ fn takes_of_body(ctx: &Ctx, id: Option<&str>, va: Va, depth: u8) -> Takes {
 fn resolve(ctx: &Ctx, id: Option<&str>, shape: &Shape, depth: u8) -> Takes {
     let mut n = shape.read;
     let mut exact = !shape.open;
-    for &(pos, callee) in &shape.forwards {
-        if pos < n {
+    for f in &shape.forwards {
+        if f.pos < n {
             continue;
         }
-        match takes_of(ctx, id, callee, depth - 1) {
-            t if t.floor() > pos => n = pos + 1,
+        match takes_of(ctx, id, f.callee, depth - 1) {
+            t if t.floor() > f.at => n = if reads_part(ctx, id, f, depth - 1) { f.pos + 1 } else { n },
             Takes::Exactly(_) => {}
             Takes::AtLeast(_) => exact = false,
         }
     }
     if exact { Takes::Exactly(n) } else { Takes::AtLeast(n) }
+}
+
+/// Whether the callee of `f`, known to take that argument, looks at any of the bits
+/// passed to it.
+fn reads_part(ctx: &Ctx, id: Option<&str>, f: &Forward, depth: u8) -> bool {
+    f.part.is_none_or(|bits| bits & looks_at(ctx, id, f.callee, f.at, depth) != 0)
+}
+
+/// The bits `callee` looks at of its argument `at`, asked down as [`takes_of`] is.
+/// All of them wherever something of it is not seen.
+fn looks_at(ctx: &Ctx, id: Option<&str>, callee: Callee, at: usize, depth: u8) -> u128 {
+    let (Callee::Body(va) | Callee::Declared { body: va, .. }) = callee else { return u128::MAX };
+    let Some(shape) = (depth > 0).then(|| shape_of(ctx, id, va)).flatten() else { return u128::MAX };
+    let Some(own) = own_looks(ctx, id, va) else { return u128::MAX };
+    let mut looks = own.get(at).copied().unwrap_or(u128::MAX);
+    for f in shape.forwards.iter().filter(|f| f.pos == at) {
+        if takes_of(ctx, id, f.callee, depth - 1).floor() > f.at {
+            looks |= f.part.unwrap_or(u128::MAX) & looks_at(ctx, id, f.callee, f.at, depth - 1);
+        }
+    }
+    // It takes the argument for a reason this does not see.
+    if looks == 0 { u128::MAX } else { looks }
+}
+
+/// The bits the body at `va` itself looks at of each argument register, what it
+/// passes to calls left out; a register it moves or stores is looked at whole.
+fn own_looks(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Vec<u128>>> {
+    if let Some(id) = id
+        && let Some(l) = with_memo(id, |m| m.looks.get(&va.0).cloned())
+    {
+        return l;
+    }
+    let ask = || {
+        let cfg = CfgPass.run(ctx, CfgInput::new(va, CALLEE_SCAN_SIZE)).ok()?;
+        let opt = OptimizePass.run(ctx, SsaPass.run(ctx, cfg).ok()?).ok()?;
+        let whole = |entry: &String| opt.raw_flow.moved.contains(entry) || opt.raw_flow.stored_at.contains_key(entry);
+        let looks = abi_arg_regs(ctx).into_iter().map(|r| format!("{r}.0"));
+        let seen = crate::demand::looked_at_unasked(&opt.blocks, ctx.arch.stack_pointer());
+        Some(Arc::new(looks.map(|entry| if whole(&entry) { u128::MAX } else { seen(&entry) }).collect()))
+    };
+    let looks: Option<Arc<Vec<u128>>> = ask();
+    if let Some(id) = id {
+        with_memo(id, |m| {
+            if m.looks.len() < MEMO_MAX {
+                m.looks.insert(va.0, looks.clone());
+            }
+        });
+    }
+    looks
 }
 
 fn shape_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Shape>> {
@@ -881,13 +955,14 @@ const TAIL_SLOTS: usize = 16;
 /// body reads, the ones a tail jump passes on as they came, and whether a pointer into
 /// them is taken. `None` on a register convention.
 /// The slots read, the positions passed on and to whom, and whether a pointer into them is taken.
-type StackShape = (usize, Vec<(usize, Callee)>, bool);
+type StackShape = (usize, Vec<Forward>, bool);
 
 fn stack_shape(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Option<StackShape> {
     let own = crate::stack_args::own_args(ctx, cfg, blocks, flow)?;
-    let mut forwards: Vec<(usize, Callee)> =
-        own.tails.iter().flat_map(|t| (0..TAIL_SLOTS).filter(|k| !own.written.contains(k)).map(|k| (k, callee_of(ctx, cfg, t)))).collect();
-    forwards.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
+    let passed = |t, k| Forward { pos: k, callee: callee_of(ctx, cfg, t), at: k, part: None };
+    let mut forwards: Vec<Forward> =
+        own.tails.iter().flat_map(|t| (0..TAIL_SLOTS).filter(|k| !own.written.contains(k)).map(move |k| (t, k))).map(|(t, k)| passed(t, k)).collect();
+    forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
     Some((own.read, forwards, own.open))
 }
 
@@ -939,9 +1014,9 @@ pub(crate) fn params_read(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flo
     // A source with no identity (a live process) keeps no memo, and asking further
     // down would analyse the same callees again for every path to them.
     let depth = if id.is_some() { DEPTH } else { 1 };
-    for (pos, callee) in forwards {
-        if takes_of(ctx, id.as_deref(), callee, depth).floor() > pos {
-            used.insert(format!("{}.0", arg_regs[pos]));
+    for f in forwards {
+        if takes_of(ctx, id.as_deref(), f.callee, depth).floor() > f.at && reads_part(ctx, id.as_deref(), &f, depth) {
+            used.insert(format!("{}.0", arg_regs[f.pos]));
         }
     }
     used
@@ -1799,6 +1874,56 @@ mod tests {
         };
         assert_eq!(param_count(&image(forwards(), READS_FIRST, RET)), 1, "the callee reads it");
         assert_eq!(param_count(&image(forwards(), RET, RET)), 0, "the callee does not");
+    }
+
+    /// `setae r8b` before a call: the rest of `r8` is read where the callee reads it.
+    #[test]
+    fn a_byte_written_for_a_call_makes_no_parameter_of_the_rest_of_the_register() {
+        const READS_LOW_R8: &[u8] = &[0x41, 0x0f, 0xb6, 0xc0, 0xc3]; // movzx eax,r8b; ret
+        const READS_R8: &[u8] = &[0x4c, 0x89, 0xc0, 0xc3]; // mov rax,r8; ret
+        let with = |after: &[u8]| {
+            // cmp ecx,edx ; setae r8b
+            let mut f = vec![0x39, 0xd1, 0x41, 0x0f, 0x93, 0xc0];
+            f.extend(after);
+            call(&mut f, G);
+            f.push(0xc3);
+            f
+        };
+        let direct = |g: &[u8]| param_count(&image(with(&[]), g, RET));
+        assert_eq!(direct(RET), 2, "the callee takes nothing");
+        assert_eq!(direct(READS_LOW_R8), 2, "the callee reads the byte written");
+        assert_eq!(direct(READS_R8), 3, "the callee reads all of it");
+        // jmp H, from G: two calls down.
+        let rel = (H as i32 - (G as i32 + 5)).to_le_bytes();
+        let jump = [0xe9, rel[0], rel[1], rel[2], rel[3]];
+        let through = |h: &[u8]| param_count(&image(with(&[]), &jump, h));
+        assert_eq!((through(RET), through(READS_LOW_R8), through(READS_R8)), (2, 2, 3));
+        // mov r8b,1 on one path, and the byte of either path on to a callee.
+        let joined = |g: &[u8]| {
+            // cmp ecx,edx ; je +3 ; mov r8b,1 ; and r8b,3
+            let mut f = vec![0x39, 0xd1, 0x74, 0x03, 0x41, 0xb0, 0x01, 0x41, 0x80, 0xe0, 0x03];
+            call(&mut f, G);
+            f.push(0xc3);
+            param_count(&image(f, g, RET))
+        };
+        assert_eq!(joined(READS_R8), 3, "the byte that came in is used on one path");
+        // mov rcx,r8: the whole register goes on as the first argument.
+        assert_eq!(param_count(&image(with(&[0x4c, 0x89, 0xc1]), &[0x48, 0x89, 0xc8, 0xc3], RET)), 3, "moved, and all of it read");
+    }
+
+    /// `mov cl,1` after a call: what the call left in the rest of `rcx` is no value,
+    /// and `((/*call-clobbered*/ & 0xffffffffffffff00) | 0x1)` was printed for it.
+    #[test]
+    fn a_byte_written_over_what_a_call_left_prints_as_the_byte() {
+        let mut f = Vec::new();
+        call(&mut f, G);
+        f.extend([0xb1, 0x01]);
+        call(&mut f, H);
+        f.push(0xc3);
+        // mov rax,rcx; ret
+        // G: xor ecx,ecx; ret
+        let text = body(&image(f, &[0x31, 0xc9, 0xc3], &[0x48, 0x89, 0xc8, 0xc3])).pseudo.join("\n");
+        assert!(text.contains("sub_1200(0x1)") && !text.contains("0xffffffffffffff00"), "{text}");
     }
 
     /// The same question, two calls down: `f` calls `g`, which only forwards to `h`.

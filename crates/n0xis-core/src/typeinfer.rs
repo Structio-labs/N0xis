@@ -2349,6 +2349,28 @@ mod tests {
         assert_eq!(art.signature.params.len(), 3, "{:#?}", art.signature.params);
     }
 
+    /// `setae r8b` keeps the rest of `r8`, and only a reader of the rest makes that a
+    /// read of what the caller left there.
+    #[test]
+    fn a_byte_written_into_a_register_reads_it_only_where_the_rest_is_looked_at() {
+        let arity = |tail: &[u8]| {
+            // cmp ecx, edx ; setae r8b
+            let mut code = vec![0x39, 0xD1, 0x41, 0x0F, 0x93, 0xC0];
+            code.extend_from_slice(tail);
+            infer_code(code).signature.params.len()
+        };
+        // movzx eax, r8b ; ret
+        assert_eq!(arity(&[0x41, 0x0F, 0xB6, 0xC0, 0xC3]), 2, "only the byte written is used");
+        // test r8b, r8b ; je +3 ; mov eax, ecx ; ret ; mov eax, edx ; ret
+        assert_eq!(arity(&[0x45, 0x84, 0xC0, 0x74, 0x03, 0x89, 0xC8, 0xC3, 0x89, 0xD0, 0xC3]), 2, "a branch on the byte");
+        // mov rax, r8 ; ret
+        assert_eq!(arity(&[0x4C, 0x89, 0xC0, 0xC3]), 3, "the whole register is returned");
+        // mov eax, r8d ; shr eax, 8 ; ret
+        assert_eq!(arity(&[0x44, 0x89, 0xC0, 0xC1, 0xE8, 0x08, 0xC3]), 3, "only what was kept is used");
+        // or r8d, -1 ; mov eax, r8d ; ret: nothing reads what the compare said either.
+        assert_eq!(arity(&[0x41, 0x83, 0xC8, 0xFF, 0x44, 0x89, 0xC0, 0xC3]), 0, "all ones, whatever it held");
+    }
+
     #[test]
     fn a_register_only_forwarded_as_a_call_argument_is_not_a_parameter() {
         // mov rdx, [rcx] ; call +0 ; ret
