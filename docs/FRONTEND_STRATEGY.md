@@ -8,7 +8,7 @@
 1. **Thin client over the capability surface.** The GUI holds **no analysis
    logic**. Every panel is a projection of one `n0x` command's `data`
    (`ok/data/meta`). If the GUI ever needs "smartness", it belongs in the engine —
-   then the CLI, MCP, and every future frontend get it for free. This is the
+   then the CLI and every future frontend get it for free. This is the
    project's process seam ([`n0xis-frontend`](../crates/n0xis-frontend)) and the
    `one model, many projections` rule.
 2. **Beginner-friendly is a design requirement, not a coat of paint.** RE
@@ -83,22 +83,22 @@ zoom change never breaks a layout.
   panel into its own window, drag to rearrange. Every panel is closeable and
   re-addable from **View → Add panel**.
 - **Workspaces (presets)** — the beginner/pro reconciliation:
-  - **`Decompile`** *(default, beginner)* — Functions list ▸ Decompilation ▸ AI
-    Copilot ▸ Output. Minimal, guided.
+  - **`Decompile`** *(default, beginner)* — Functions list ▸ Decompilation ▸
+    Details ▸ Output. Minimal, guided.
   - **`Static`** — Functions/Imports/Strings ▸ Decomp + Disasm split ▸ Xrefs +
     Details ▸ Output.
   - **`Graph`** — CFG/Call-graph center ▸ Decomp side ▸ Details.
   - **`Dynamic / Debug`** — Process/Modules ▸ Registers + Stack ▸ Memory Scanner +
     Watchlist ▸ Live Memory/Hex ▸ Decomp (joined). Scanner-shaped.
   - **`Reverse` (everything)** — the dense pro layout.
-  - **`Minimal`** — just Decomp + Copilot.
+  - **`Minimal`** — just Decomp.
 - **Custom workspaces**: user rearranges → **Save workspace as…** (named, JSON on
   disk). Switcher = tabs across the top (Blender-style) or a View submenu.
 - **Guardrails**: always a **Reset to default layout**; a beginner who closes
   everything gets a one-click way back; first launch loads `Decompile`, never a
   blank canvas.
 - **Beginner vs Pro toggle**: Beginner = curated workspace, extra tooltips/hints,
-  Copilot prominent, destructive actions confirmed. Pro = full docking, add
+  destructive actions confirmed. Pro = full docking, add
   arbitrary widgets, dense, fewer confirmations.
 
 ## 5. The target session — what's on the first screen
@@ -164,7 +164,6 @@ the same session.
 ### Context (right rail)
 | Panel | Capability |
 | --- | --- |
-| **AI Copilot** | MCP/engine — context-aware chat, "explain / guide me / do it" |
 | Xrefs (to / from) | static xrefs **+ live hit counts** |
 | Details / Inspector | recovered signature, types, comments, **provenance for the selected line** |
 
@@ -193,13 +192,11 @@ prefer right-click. Every context action also lives in a menu or the palette.
 
 **On a function** (list or code): Decompile · Disassemble · Show CFG · Show call
 graph · Rename (F2) · Add comment · Find xrefs to / from · Copy name / address ·
-Set execute breakpoint · Apply / generate signature · Bookmark · Ask Copilot
-about this.
+Set execute breakpoint · Apply / generate signature · Bookmark.
 
 **On a code line / instruction**: Copy address · Show in disasm / hex · Follow
 jump/call · Set watchpoint (R/W/X) · **Find what accesses this** ·
-Provenance — what wrote this · Patch instruction (NOP / edit) · Add comment · Ask
-Copilot to explain this line.
+Provenance — what wrote this · Patch instruction (NOP / edit) · Add comment.
 
 **On a data address / global**: Rename · Set type · Watch (R/W) · **Find what
 accesses / writes** (hit counter) · Show xrefs · Show in hex · Copy address.
@@ -224,7 +221,7 @@ Categorized (left nav), searchable:
   code font + size, density (compact/comfortable), accent color, syntax color
   scheme, animations on/off.
 - **Layout** — default workspace, restore last layout on open, beginner/pro mode,
-  tab vs split defaults, Copilot docked vs overlay.
+  tab vs split defaults.
 - **Editor / Code** — decomp default style (goto/structured/ssa), tab width, word
   wrap, minimap, line numbers, inline provenance, hex bytes-per-row & grouping.
 - **Analysis** — auto-analysis depth, signature databases (FLIRT `.npat`),
@@ -232,13 +229,11 @@ Categorized (left nav), searchable:
 - **Dynamic / Debug** — default watchpoint kind, hit-counter cap, scan defaults
   (type/alignment), ASLR handling, **safety: confirm before patch/write/attach**,
   undo-journal retention.
-- **AI Copilot** — model/endpoint, context level (selection / function /
-  program), auto-explain on select, **privacy: what is sent** (explicit).
 - **Keybindings** — fully rebindable, with importable keymap presets for users
   migrating from other tools; the N0xis default ships out of the box.
 - **Onboarding / Guides** — tooltips on/off, beginner hints, glossary,
   link-outs to the web docs.
-- **Advanced** — MCP/command-server port, logging level, **telemetry off by
+- **Advanced** — logging level, **telemetry off by
   default**, plugin management, reset all settings.
 
 ## 9. Themes & customization
@@ -263,18 +258,7 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 - Every command shows its shortcut + a one-line description (from the guide),
   which doubles as onboarding.
 
-## 11. AI Copilot integration
-
-- **Context-aware**: knows the current target, function, selection, and last
-  command results.
-- **Three verbs**: *Explain* (this function / line / abbreviation / concept),
-  *Guide me* (walk me through a task, e.g. "find where this value is stored"), *Do it*
-  (drive the actual commands with the user watching).
-- Docked right by default (beginner), collapsible/overlay for pros.
-- Grounded in the same JSON surface the GUI uses — it can point at panels
-  ("open the Xrefs panel, top-right") and execute real capabilities.
-
-## 12. Onboarding & guides (beginner layer)
+## 11. Onboarding & guides (beginner layer)
 
 - **Welcome screen** → getting-started + glossary links.
 - **Contextual tooltips** from the guide catalog (auto-generated, don't rot).
@@ -284,7 +268,7 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 - Theory lives primarily **on the web** (discoverable, updatable without a
   release); the app links into it. Pros just turn all of this off.
 
-## 13. Architecture & data flow
+## 12. Architecture & data flow
 
 - **Selection/context bus** — one shared `current = { target, function, address,
   line, selection }`. Panels read from it; any click updates it; every panel
@@ -298,12 +282,12 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 - **Every panel maps to a capability**; adding an engine command ≈ adding a
   panel/menu entry with near-zero glue.
 
-## 14. Build order (incremental, always usable)
+## 13. Build order (incremental, always usable)
 
 1. **Shell + session**: frameless window, welcome/launcher, target binding,
    Output panel, command palette (guide-driven), global zoom, one theme.
-2. **MVP workspace** (`Decompile`): Functions list + Decompilation (Monaco) + AI
-   Copilot + selection bus. Usable end-to-end for a first decompile.
+2. **MVP workspace** (`Decompile`): Functions list + Decompilation (Monaco) +
+   selection bus. Usable end-to-end for a first decompile.
 3. **Static depth**: Disassembly (synced) + Xrefs + Details/provenance + Hex.
 4. **Docking + workspaces**: Dockview, presets, save/reset, beginner/pro.
 5. **Themes**: palette presets + custom editor + syntax themes.
@@ -312,7 +296,7 @@ Long sessions need palette variety — a first-class feature, not an afterthough
    Watchlist (access hit counter) → Live Memory → Patch journal.
 8. **Settings** grows alongside each area; keybinding presets last.
 
-## 15. Workflow note
+## 14. Workflow note
 
 All frontend work stays on **`feat/frontend`** until it is stable and the engine
 contract it needs is frozen. The engine (`main`) never depends on the GUI. Merge
