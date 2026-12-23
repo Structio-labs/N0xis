@@ -1752,7 +1752,7 @@ mod tests {
             let s = resolve_code(code, 0x1027, &targets, None);
             (s.index_reg.clone(), s.read_by_an_index(), s.bound(), s.cases.len())
         };
-        assert_eq!(read(&OFFSET_FIRST), (Some("rax".into()), true, Some(2), 3));
+        assert_eq!(read(&OFFSET_FIRST), (Some("rax".into()), true, Some(2), 3), "the index is what was multiplied");
         // The same read with its registers the other way round: `[rax+rdx]`.
         let mut swapped = OFFSET_FIRST;
         swapped[0x1a] = 0x10;
@@ -1761,6 +1761,11 @@ mod tests {
         let mut eights = OFFSET_FIRST;
         eights[0x0c] = 0xc5;
         assert_eq!(read(&eights), (Some("rax".into()), false, None, 6), "an offset by another step is not an index");
+        // `cmp eax,8; ja; lea rdx,[0x2000]; movsxd rax,[rdx+rax]; add rax,rdx; jmp rax`: the
+        // guard is of the offset, and counts bytes.
+        const GUARDED_OFFSET: [u8; 0x15] = [0x83, 0xf8, 0x08, 0x77, 0x2b, 0x48, 0x8d, 0x15, 0xf4, 0x0f, 0, 0, 0x48, 0x63, 0x04, 0x02, 0x48, 0x01, 0xd0, 0xff, 0xe0];
+        let guarded = resolve_code(&GUARDED_OFFSET, 0x1013, &targets, None);
+        assert_eq!((guarded.table, guarded.read_by_an_index(), guarded.bound()), (Some(Va(0x2000)), false, None), "a guard of an offset counts no entries");
     }
 
     /// clang's guard at `-O0`: the index is put in the frame, and what is left in the
@@ -1785,7 +1790,7 @@ mod tests {
         ];
         let targets: Vec<u64> = cases(0x1030, 6).collect();
         let bound = |code: &[u8]| resolve_code(code, 0x1020, &targets, None).bound();
-        assert_eq!(bound(&KEPT), Some(2));
+        assert_eq!(bound(&KEPT), Some(2), "the guard of what was put in the frame");
         // Another place in the frame, and what is left after the `sub`: neither was compared.
         let mut elsewhere = KEPT;
         elsewhere[0x07] = 0xe0;
