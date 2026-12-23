@@ -1044,6 +1044,30 @@ fn unsigned_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> 
     }
 }
 
+/// What a cast to `bits` is printed over, without the casts right under it that change
+/// nothing: the same cast again, and a cast of an integer that keeps every bit this one
+/// keeps. `mov eax,edi; mov ecx,eax` is two of them, and `(uint32_t)(uint32_t)rdi` tells
+/// the reader nothing the first did not. The width is the one the text under it is
+/// computed at, which is the innermost cast's.
+///
+/// A variable may be a `double` to C, and then its cast to a wider integer is not lost on
+/// the narrower one, so over a variable only the same cast goes.
+fn under_a_cast(signed: bool, bits: n0xis_arch::Bits, e: &MicroExpr) -> (n0xis_arch::Bits, &MicroExpr) {
+    let (mut width, mut e) = (bits, e);
+    while let MicroExpr::Cast { signed: s, bits: b, expr } = e {
+        let same = *s == signed && *b == bits;
+        let integer = matches!(
+            expr.as_ref(),
+            MicroExpr::Const { .. } | MicroExpr::Load { .. } | MicroExpr::Unary(..) | MicroExpr::Binary(..) | MicroExpr::Cast { .. }
+        );
+        if !same && !(*b >= bits && integer) {
+            break;
+        }
+        (width, e) = (*b, expr);
+    }
+    (width, e)
+}
+
 pub fn render_expr(e: &MicroExpr, names: &RenderNames) -> String {
     render_computed(e, names, false)
 }
@@ -1130,7 +1154,8 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
             format!("({} {} {})", render_expr(l, names), bin_op_text(*op), render_expr(r, names))
         }
         MicroExpr::Cast { signed, bits, expr } => {
-            let narrow = names.word_bits.is_some_and(|w| *bits < w);
+            let (width, expr) = under_a_cast(*signed, *bits, expr);
+            let narrow = names.word_bits.is_some_and(|w| width < w);
             format!("({}){}", c_type(*bits, *signed), render_computed(expr, names, narrow))
         }
         MicroExpr::AddrOf(inner) => match inner.as_ref() {
@@ -1534,6 +1559,29 @@ pub(crate) fn join_float_relations(op: BinOp, a: &MicroExpr, b: &MicroExpr) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a cast that changes nothing goes. What a wider or an equal one adds is lost
+    /// again under a narrower one; a narrower one under a wider is what the bytes did.
+    #[test]
+    fn a_cast_that_changes_nothing_under_another_is_not_printed() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let cast = |signed, bits, e| MicroExpr::Cast { signed, bits, expr: Box::new(e) };
+        let var = || MicroExpr::var("rdi");
+        let sum = || MicroExpr::binary(BinOp::Add, var(), MicroExpr::var("rsi"));
+        let text = |e: MicroExpr| render_expr(&e, &names);
+        assert_eq!(text(cast(false, 32, cast(false, 32, cast(false, 32, var())))), "(uint32_t)rdi");
+        assert_eq!(text(cast(false, 8, cast(false, 32, sum()))), "(uint8_t)(rdi + rsi)");
+        assert_eq!(text(cast(true, 32, cast(false, 32, sum()))), "(int32_t)(rdi + rsi)");
+        assert_eq!(text(cast(false, 32, cast(true, 64, cast(true, 8, var())))), "(uint32_t)(int8_t)rdi");
+        // These say something.
+        assert_eq!(text(cast(false, 64, cast(false, 32, sum()))), "(uint64_t)(uint32_t)(rdi + rsi)");
+        assert_eq!(text(cast(true, 64, cast(true, 32, var()))), "(int64_t)(int32_t)rdi");
+        // A variable may be a `double`, which the two casts and the one read apart.
+        assert_eq!(text(cast(false, 32, cast(true, 64, var()))), "(uint32_t)(int64_t)rdi");
+        // A division stays in the width it was in: its operands keep their casts.
+        let quotient = MicroExpr::binary(BinOp::SDiv, var(), MicroExpr::var("rsi"));
+        assert_eq!(text(cast(false, 32, cast(false, 64, quotient))), "(uint32_t)((int64_t)rdi / (int64_t)rsi)");
+    }
 
     /// `test %rsi,%rsi; jle` compares signed, and `rsi` prints as a `uint64_t`: with no
     /// cast C compares unsigned, and `rsi <= 0x0` is `rsi == 0`.
