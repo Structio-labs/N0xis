@@ -47,6 +47,9 @@ pub struct RenderNames {
     /// [`crate::typeinfer::frame_versions`] of this function. `None`: a renderer
     /// never shown the function, which takes the register's name for it.
     frames: Option<BTreeSet<String>>,
+    /// What each slot is called where two registers reach it: the declarations'
+    /// own answer, [`crate::ssa::RawFlow::slots`].
+    slots: crate::frame::SlotNames,
     /// Base SSA var name → (field offset → field name). An empty inner map means a
     /// recovered but un-named struct (renders `field_0x{off}`); a populated one
     /// comes from a user/RTTI struct definition bound to this base (renders the
@@ -221,6 +224,7 @@ impl RenderNames {
             locals: HashMap::new(),
             local_decls: None,
             frames: None,
+            slots: crate::frame::SlotNames::default(),
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
@@ -333,6 +337,11 @@ impl RenderNames {
     /// Is this a version of the stack pointer, whose moves the text does not show?
     pub(crate) fn is_stack_variable(&self, name: &str) -> bool {
         self.stack_var.as_deref().is_some_and(|sp| name.split('.').next() == Some(sp))
+    }
+
+    pub(crate) fn with_slot_names(mut self, slots: crate::frame::SlotNames) -> Self {
+        self.slots = slots;
+        self
     }
 
     /// Does this address name a slot of this function's frame?
@@ -714,6 +723,7 @@ impl Place {
     fn of(addr: &MicroExpr, names: &RenderNames) -> Option<Place> {
         let (base, offset) = as_base_offset(addr)?;
         if names.is_stack_address_base(base) {
+            let offset = i128::from(names.slots.offset(base, offset as i64));
             let name = names.locals.get(&(offset as i64)).cloned().unwrap_or_else(|| stack_local_name(offset as i64));
             return Some(Place::Local { offset, name: names.shown(name, true) });
         }

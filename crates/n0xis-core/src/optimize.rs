@@ -19,10 +19,11 @@
 
 use std::collections::HashMap;
 
-use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp};
+use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp, UnliftedReads};
 use n0xis_contracts::Va;
 use serde::Serialize;
 
+use crate::frame::{Base, FrameTarget, FrameView, Place, SlotRoles, overlap};
 use crate::ssa::{SsaArtifact, SsaBlock};
 use crate::{Ctx, CoreError, Pass};
 
@@ -130,6 +131,8 @@ impl Pass for OptimizePass {
         // Which frame slots a call clobbers by position is an ABI question, and
         // the source answers it.
         let win64 = n0xis_sources::MemorySource::abi_name(ctx.source) != "sysv";
+        let target = FrameTarget::of(ctx);
+        let roles = SlotRoles::of(&blocks, &FrameView::of(&blocks, &target), &target);
         // Heap-allocation result vars (Rung 2c) — the Call `ret`s are SSA defs,
         // stable across the optimizer rounds, so this is computed once.
         let alloc_bases = allocation_bases(&blocks, &ssa.callsites);
@@ -146,9 +149,9 @@ impl Pass for OptimizePass {
                 changed |= division_round(&mut blocks, &mut delta);
             }
             changed |= copy_prop_round(&mut blocks, &mut delta);
-            changed |= mem_forward_round(&mut blocks, &mut delta, &alloc_bases, win64);
-            changed |= dead_store_round(&mut blocks, &mut delta, win64);
-            changed |= expr_prop_round(&mut blocks, &mut delta, ctx.arch.stack_pointer());
+            changed |= mem_forward_round(&mut blocks, &mut delta, &alloc_bases, &target, &roles, win64);
+            changed |= dead_store_round(&mut blocks, &mut delta, &target, &roles, win64);
+            changed |= expr_prop_round(&mut blocks, &mut delta, &roles.arguments, ctx.arch.stack_pointer());
             changed |= dce_round(&mut blocks, &mut delta, ctx.arch.stack_pointer());
             if !changed {
                 break;
@@ -358,7 +361,7 @@ fn sign_extend(v: i128, bits: n0xis_arch::Bits) -> i128 {
     (v << shift) >> shift
 }
 
-fn is_comparison(op: BinOp) -> bool {
+pub(crate) fn is_comparison(op: BinOp) -> bool {
     matches!(
         op,
         BinOp::Eq | BinOp::Ne | BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge | BinOp::Slt | BinOp::Sle | BinOp::Sgt | BinOp::Sge
@@ -560,6 +563,7 @@ fn copy_prop_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> b
 fn expr_prop_round(
     blocks: &mut [SsaBlock],
     delta: &mut Vec<OptDeltaEntry>,
+    argument_stores: &std::collections::HashSet<Va>,
     sp: Option<&'static str>,
 ) -> bool {
     let use_counts = count_uses(blocks);
@@ -611,6 +615,15 @@ fn expr_prop_round(
                 // the write it goes into is the very next thing: the write's value
                 // is computed before it stores, so the read is still before it.
                 let folds_back = dst.split('.').next() == Some(n0xis_arch::OLD_MEMORY_VAR);
+                // An argument stored for the call that follows is part of the call: what
+                // computes another one, with no memory in it, does not depend on it.
+                if argument_stores.contains(&b.stmts[j].va)
+                    && matches!(b.stmts[j].stmt, MicroStmt::Store { .. })
+                    && expr_is_pure(&def_expr)
+                    && !expr_uses_var(stmt_read_exprs(&b.stmts[j].stmt), &dst)
+                {
+                    continue;
+                }
                 if stmt_is_barrier(&b.stmts[j].stmt) && !folds_back {
                     i += 1;
                     continue 'stmts;
@@ -739,9 +752,9 @@ fn expr_contains_var(e: &MicroExpr, name: &str) -> bool {
 // **Sound over complete (CONCEPT §3 rule 6), and honest about what it is:**
 // intra-block only (no cross-block memory phi yet), and it forwards only
 // when it can *prove* the load reads exactly what the store wrote:
-//   - the address is a simple `base + const` (a stack slot / field), keyed
-//     by the base's *SSA* name, so a different register version is a
-//     different location by construction;
+//   - the address is a slot of the frame, keyed by its offset from the stack
+//     pointer at entry whichever register names it (`frame.rs`), or a simple
+//     `base + const` keyed by the base's *SSA* name;
 //   - the access widths match exactly (no partial-overlap forwarding);
 //   - the stored value is *pure* (no `Load`/`Call`) — SSA already guarantees
 //     its variables are stable between the store and the load;
@@ -752,46 +765,6 @@ fn expr_contains_var(e: &MicroExpr, name: &str) -> bool {
 // A points-to oracle (priority 2) is what later relaxes the "different base
 // clobbers everything" rule; until then this never forwards an unsound value.
 // ---------------------------------------------------------------------
-
-/// The synthetic base name for an **absolute** address (a global / static
-/// datum at a fixed VA). Distinct constant addresses are keyed under this one
-/// base with the address as the offset, so two different globals are two
-/// non-overlapping "slots" that provably do not alias — the global slice of the
-/// Rung 2 points-to oracle. Starts with `__` so it can never collide with a
-/// register or `"flags"` SSA name.
-const ABS_BASE: &str = "__abs";
-
-/// The static location a `base + const` address names: the base's SSA name and
-/// the byte offset. An **absolute** constant address is keyed under [`ABS_BASE`]
-/// with the address as the offset (see there). `None` for anything richer (an
-/// index register, a nested expression) — those stay opaque and are treated as
-/// may-alias-everything.
-fn mem_key(addr: &MicroExpr) -> Option<(String, i128)> {
-    match addr {
-        MicroExpr::Var(name) => Some((name.clone(), 0)),
-        // A fixed absolute address — a global. Two different constants name two
-        // different memory locations, so keying them lets a store to one global
-        // stop clobbering a load of another (sound: they cannot alias). A store
-        // through a *register* base still clobbers these (the register could
-        // hold the global's address), handled by the different-base rule.
-        MicroExpr::Const { value, .. } => Some((ABS_BASE.to_string(), *value)),
-        MicroExpr::Binary(BinOp::Add, l, r) => match (l.as_ref(), r.as_ref()) {
-            (MicroExpr::Var(name), MicroExpr::Const { value, .. }) => Some((name.clone(), *value)),
-            (MicroExpr::Const { value, .. }, MicroExpr::Var(name)) => Some((name.clone(), *value)),
-            _ => None,
-        },
-        // `base - k` is the slot `k` bytes below `base` — how the A32 lift
-        // spells every negative offset (`str r3, [sp, #-8]`, the slots a
-        // `push` writes). Without this arm none of those was a location at all,
-        // so no store to one was ever forwarded, and a store to one was an
-        // unknown-address store to everything else.
-        MicroExpr::Binary(BinOp::Sub, l, r) => match (l.as_ref(), r.as_ref()) {
-            (MicroExpr::Var(name), MicroExpr::Const { value, .. }) => Some((name.clone(), value.checked_neg()?)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 
 /// A value safe to duplicate into a later load position: no memory read and no
 /// call, so moving it forward cannot observe or cause a side effect. SSA makes
@@ -813,17 +786,13 @@ fn bytes_of(bits: n0xis_arch::Bits) -> i128 {
     (bits.max(8) / 8) as i128
 }
 
-fn ranges_overlap(a_off: i128, a_bytes: i128, b_off: i128, b_bytes: i128) -> bool {
-    a_off < b_off + b_bytes && b_off < a_off + a_bytes
-}
-
 /// One available store: `base+off` (byte-`bits` wide) currently holds `value`.
 /// `from_seed` records that this fact reached the block along a CFG edge (it was
 /// in `cross_in`), not from a store in this same block — so a forward off it is
 /// a *cross-block* forward (stage 1b), which the delta reports distinctly.
 #[derive(Clone)]
 struct Avail {
-    base: String,
+    base: Base,
     off: i128,
     bits: n0xis_arch::Bits,
     value: MicroExpr,
@@ -856,28 +825,32 @@ fn is_cross_block_stable(e: &MicroExpr) -> bool {
     expr_is_pure(e) && all_vars_are_entry(e)
 }
 
-fn same_slot(a: &Avail, base: &str, off: i128, bits: n0xis_arch::Bits) -> bool {
-    a.base == base && a.off == off && a.bits == bits
+fn same_slot(a: &Avail, base: &Base, off: i128, bits: n0xis_arch::Bits) -> bool {
+    a.base == *base && a.off == off && a.bits == bits
 }
 
 // ---------------------------------------------------------------------
 // Escape analysis (Rung 2a) — which stack slots a call / foreign store
-// provably cannot touch. A slot is *call-safe* when its address is never
-// materialized as a value anywhere in the function: not `lea`'d (no
-// `AddrOf` of it) and its base register never used as a value (only ever as
-// the base of a load/store address). If the address never becomes a value,
-// no callee can hold a pointer to it and no other store can be computed to
-// it — so only a store to that exact slot can change it. This is the sound
-// keystone that lets forwarding survive calls, foreign stores, and unknown-
-// address stores for the frame locals compilers spill and reload.
+// provably cannot touch. If no address of the frame ever becomes a value, no
+// callee can hold a pointer into it and no other store can be computed to it,
+// so only an access formed from the stack pointer here reaches a slot. This is
+// the sound keystone that lets forwarding survive calls, foreign stores, and
+// unknown-address stores for the frame locals compilers spill and reload.
+//
+// Once one address does leave, the object behind it has no known extent, in
+// either direction: a structure's first field, or the end of an array. It was
+// recorded as the one offset taken, and every other slot was called
+// unreachable: `f(&v)` printed without the stores to the second and the third
+// field of `v`, and gave a field its value from before `f` changed it.
 // ---------------------------------------------------------------------
 
 #[derive(Default)]
 struct Escape {
     /// Base registers whose value escaped (used as anything but an address base).
+    /// For addresses that are not the frame's, whose escape is by name.
     bases: std::collections::HashSet<String>,
-    /// Exact slots whose address was taken (`lea`/`&`), precisely.
-    slots: std::collections::HashSet<(String, i128)>,
+    /// Exact places outside the frame whose address was taken (`lea`/`&`).
+    slots: std::collections::HashSet<(Base, i128)>,
     /// SSA vars that are the result of a heap allocation (`malloc`/`operator new`/
     /// …) — a **fresh, non-overlapping** object (Rung 2c). Two different such
     /// bases provably cannot alias, so a store through one does not clobber a
@@ -888,26 +861,73 @@ struct Escape {
     /// source rather than assumed, because assuming Win64 on an ELF discards
     /// every local in the low 32 bytes of the frame at every call.
     win64: bool,
+    view: FrameView,
+    roles: SlotRoles,
+    /// An address of the frame was handed to somebody: every slot of it is reachable,
+    /// above the address and below it.
+    frame: bool,
 }
-
 impl Escape {
-    /// A slot only a same-slot store can change — safe across calls / foreign
-    /// / unknown-address stores. **Never** true for a global ([`ABS_BASE`]): a
+    /// A slot only a store known to go there can change — safe across calls / foreign
+    /// / unknown-address stores. **Never** true for a global ([`Base::Absolute`]): a
     /// call can write any global, and a store through a register base may target
     /// it (the register could hold the global's address), so a global must be
-    /// killed by both — only the non-overlapping *same*-`__abs` case (a store to
+    /// killed by both — only the non-overlapping *same*-base case (a store to
     /// a different global) lets it survive, and that is decided by the offset
     /// overlap check, never here.
-    fn call_safe(&self, base: &str, off: i128) -> bool {
-        base != ABS_BASE && !self.bases.contains(base) && !self.slots.contains(&(base.to_string(), off))
+    fn call_safe(&self, base: &Base, off: i128) -> bool {
+        if self.view.is_frame_base(base) {
+            return !self.reachable(base, off);
+        }
+        match base {
+            Base::Var(name) => !self.bases.contains(name) && !self.slots.contains(&(base.clone(), off)),
+            Base::Frame | Base::Absolute => false,
+        }
+    }
+
+    /// May somebody hold an address that leads to this slot of the frame?
+    fn reachable(&self, base: &Base, off: i128) -> bool {
+        self.frame && !self.roles.is_save(base, off)
     }
 
     /// Are `a` and `b` two **distinct** heap-allocation bases? Distinct
     /// allocations never overlap, so a store through one cannot touch the other
     /// (Rung 2c). Same base (`a == b`) is not "distinct" — that is an overlap
     /// question the offset check answers.
-    fn distinct_alloc(&self, a: &str, b: &str) -> bool {
-        a != b && self.alloc_bases.contains(a) && self.alloc_bases.contains(b)
+    fn distinct_alloc(&self, a: &Base, b: &Base) -> bool {
+        match (a, b) {
+            (Base::Var(a), Base::Var(b)) => a != b && self.alloc_bases.contains(a) && self.alloc_bases.contains(b),
+            _ => false,
+        }
+    }
+
+    /// Does what `fact` says is stored still stand after a store of `bytes` at `to`?
+    fn survives(&self, fact: &Avail, to: &Place, bytes: i128) -> bool {
+        if let Place::At(base, off) = to {
+            if *base == fact.base {
+                return !overlap(fact.off, bytes_of(fact.bits), *off, bytes);
+            }
+            if self.distinct_alloc(base, &fact.base) {
+                return true;
+            }
+            if self.roles.is_save(base, *off) {
+                return true;
+            }
+        }
+        if self.view.is_frame_base(&fact.base) {
+            // Two addresses of one frame with nothing to compare them by: either slot
+            // may be the other. Any other address goes only where one was handed out.
+            return self.roles.is_save(&fact.base, fact.off) || (!self.view.in_frame(to) && !self.reachable(&fact.base, fact.off));
+        }
+        // A pointer that is not this function's own may hold an address of the frame
+        // once one left it, unless it came in with the call, before the frame was.
+        let into_frame = match to {
+            Place::At(base, off) if self.view.is_frame_base(base) => self.reachable(base, *off),
+            Place::SomewhereInFrame => self.frame,
+            _ => false,
+        };
+        let came_in = matches!(&fact.base, Base::Var(name) if name.ends_with(".0"));
+        self.call_safe(&fact.base, fact.off) && (came_in || !into_frame)
     }
 }
 
@@ -967,11 +987,11 @@ fn visit_escape(e: &MicroExpr, value_ctx: bool, esc: &mut Escape) {
         MicroExpr::Load { addr, .. } => visit_escape(addr, false, esc),
         // Taking an address: a clean slot is recorded precisely (its base does
         // not escape); a computed address escapes every register in it.
-        MicroExpr::AddrOf(inner) => match mem_key(inner) {
-            Some((base, off)) => {
+        MicroExpr::AddrOf(inner) => match esc.view.place(inner) {
+            Place::At(base, off) => {
                 esc.slots.insert((base, off));
             }
-            None => visit_escape(inner, true, esc),
+            Place::SomewhereInFrame | Place::Unknown => visit_escape(inner, true, esc),
         },
         MicroExpr::Unary(_, v) => visit_escape(v, value_ctx, esc),
         MicroExpr::Binary(_, l, r) => {
@@ -1002,35 +1022,60 @@ fn visit_escape(e: &MicroExpr, value_ctx: bool, esc: &mut Escape) {
     }
 }
 
-fn escape_info(blocks: &[SsaBlock], win64: bool) -> Escape {
-    let mut esc = Escape { win64, ..Escape::default() };
+/// Record the addresses of the frame that leave in `e`: as its value where that goes
+/// to somebody (`leaves`), and as an argument of a call inside it anywhere. An
+/// address moved, merged or computed with stays this function's own: the name it
+/// goes to is formed from the stack pointer too ([`FrameView::is_derived`]), and what
+/// an access through that name may touch is asked where the access is.
+fn visit_frame_escape(e: &MicroExpr, leaves: bool, esc: &mut Escape) {
+    esc.frame |= leaves && esc.view.is_derived(e);
+    let passed = matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)));
+    if let MicroExpr::Call { target: CallTarget::Indirect(t), .. } = e {
+        visit_frame_escape(t, true, esc);
+    }
+    for c in crate::typeinfer::expr_children(e) {
+        visit_frame_escape(c, passed, esc);
+    }
+}
+
+fn escape_info(blocks: &[SsaBlock], target: &FrameTarget, roles: &SlotRoles, win64: bool) -> Escape {
+    let mut esc = Escape { win64, view: FrameView::of(blocks, target), roles: roles.clone(), ..Escape::default() };
+    // An instruction nothing is known of may take the stack pointer anywhere.
+    let mut anything_read = false;
+    let mut leaving = |e: &MicroExpr, leaves: bool| {
+        visit_escape(e, true, &mut esc);
+        visit_frame_escape(e, leaves, &mut esc);
+    };
     for b in blocks {
         for s in &b.stmts {
             match &s.stmt {
-                MicroStmt::Assign { value, .. } => visit_escape(value, true, &mut esc),
-                MicroStmt::Store { addr, value, .. } => {
-                    visit_escape(addr, false, &mut esc);
-                    visit_escape(value, true, &mut esc);
-                }
+                MicroStmt::Assign { value, .. } => leaving(value, false),
+                MicroStmt::Store { value, .. } => leaving(value, true),
                 MicroStmt::Call { target, args, .. } => {
                     if let CallTarget::Indirect(t) = target {
-                        visit_escape(t, true, &mut esc);
+                        leaving(t, true);
                     }
-                    for a in args {
-                        visit_escape(a, true, &mut esc);
-                    }
+                    args.iter().for_each(|a| leaving(a, true));
                 }
-                MicroStmt::Return(Some(e)) => visit_escape(e, true, &mut esc),
+                MicroStmt::Return(Some(e)) => leaving(e, true),
                 // Every register an unlifted instruction reads escapes: its
                 // address arithmetic, if it has any, is not in the IR, so a base
                 // it reads may be turned into any address at all — and so may a
                 // value it copies into a register it writes.
-                MicroStmt::Unlifted { reads, .. } => esc.bases.extend(reads.regs().iter().cloned()),
+                MicroStmt::Unlifted { reads: UnliftedReads::Unknown, .. } => anything_read = true,
+                MicroStmt::Unlifted { reads, .. } => reads.regs().iter().for_each(|r| leaving(&MicroExpr::Var(r.clone()), true)),
                 MicroStmt::Return(None) | MicroStmt::Nop => {}
             }
         }
         if let Some(c) = &b.condition {
-            visit_escape(c, true, &mut esc);
+            leaving(c, false);
+        }
+    }
+    esc.frame |= anything_read;
+    for s in blocks.iter().flat_map(|b| &b.stmts) {
+        if let MicroStmt::Store { addr, .. } = &s.stmt {
+            visit_escape(addr, false, &mut esc);
+            visit_frame_escape(addr, false, &mut esc);
         }
     }
     esc
@@ -1040,13 +1085,14 @@ fn escape_info(blocks: &[SsaBlock], win64: bool) -> Escape {
 /// stable facts — the transfer function of the available-memory dataflow. It
 /// forwards nothing; it only computes what memory a block *exports* to its
 /// successors.
-fn transfer_cross(entry: &[Avail], block: &SsaBlock, esc: &Escape) -> Vec<Avail> {
+fn transfer_cross(entry: &[Avail], b: usize, block: &SsaBlock, esc: &Escape) -> Vec<Avail> {
     let mut avail: Vec<Avail> = entry.to_vec();
+    let mut sp = esc.view.stack_pointer_in(b);
     for s in &block.stmts {
-        clobber_for_stmt(&mut avail, &s.stmt, esc);
+        step(&mut avail, &mut sp, &s.stmt, esc);
         // Gen: a cross-block-stable store makes its slot available downstream.
         if let MicroStmt::Store { addr, value, bits } = &s.stmt
-            && let Some((base, off)) = mem_key(addr)
+            && let Place::At(base, off) = esc.view.place(addr)
             && is_cross_block_stable(value)
         {
             avail.push(Avail { base, off, bits: *bits, value: value.clone(), from_seed: false });
@@ -1055,37 +1101,41 @@ fn transfer_cross(entry: &[Avail], block: &SsaBlock, esc: &Escape) -> Vec<Avail>
     avail
 }
 
+/// What one statement leaves of the facts, and where it leaves the stack pointer.
+fn step(avail: &mut Vec<Avail>, sp: &mut Option<(Base, i128)>, stmt: &MicroStmt, esc: &Escape) {
+    if matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt) {
+        clobber_by_position(avail, sp.as_ref(), esc);
+    }
+    clobber_for_stmt(avail, stmt, esc);
+    if let Some(moved) = esc.view.moves_stack_pointer(stmt) {
+        *sp = moved;
+    }
+}
+
+/// Is a real call folded into what this statement reads? Its result was used once, by
+/// this statement, and it runs before the statement does anything of its own.
+fn calls_inside(stmt: &MicroStmt) -> bool {
+    fn calls(e: &MicroExpr) -> bool {
+        matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)))
+            || crate::typeinfer::expr_children(e).into_iter().any(calls)
+    }
+    stmt_read_exprs(stmt).into_iter().any(calls)
+}
+
 /// Kill the facts a statement invalidates, honouring escape analysis: a call,
 /// a foreign-base store, or an unknown-address store cannot touch a *call-safe*
 /// slot, so those facts survive; only a store overlapping the same slot (or any
 /// non-call-safe slot the barrier could reach) is killed.
 fn clobber_for_stmt(avail: &mut Vec<Avail>, stmt: &MicroStmt, esc: &Escape) {
+    // A callee can only write slots whose address escaped to it. What it writes over
+    // by position besides is [`clobber_by_position`]'s.
+    if matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt) {
+        avail.retain(|a| esc.call_safe(&a.base, a.off));
+    }
     match stmt {
-        MicroStmt::Store { addr, bits, .. } => match mem_key(addr) {
-            Some((base, off)) => {
-                let bytes = bytes_of(*bits);
-                avail.retain(|a| {
-                    if a.base == base {
-                        !ranges_overlap(a.off, bytes_of(a.bits), off, bytes)
-                    } else {
-                        // A different base cannot alias a call-safe slot, nor a
-                        // distinct heap allocation (Rung 2c — two allocations
-                        // never overlap).
-                        esc.distinct_alloc(&base, &a.base) || esc.call_safe(&a.base, a.off)
-                    }
-                });
-            }
-            // An unknown address cannot be a call-safe slot either.
-            None => avail.retain(|a| esc.call_safe(&a.base, a.off)),
-        },
-        // A callee can only write slots whose address escaped to it — *plus*
-        // any slot at or below the outgoing stack pointer, which the call
-        // clobbers regardless of escape: the System V **red zone** (`[rsp-128
-        // .. rsp]`, scratch a call overwrites) and the Win64 **home/shadow
-        // space** (`[rsp .. rsp+0x20]`, which a callee may write to spill its
-        // register params). Those must not survive a call.
-        MicroStmt::Call { .. } => {
-            avail.retain(|a| esc.call_safe(&a.base, a.off) && !call_clobbers_frame_slot(&a.base, a.off, esc.win64))
+        MicroStmt::Store { addr, bits, .. } => {
+            let to = esc.view.place(addr);
+            avail.retain(|a| esc.survives(a, &to, bytes_of(*bits)));
         }
         // An unlifted instruction that may write memory is a store to an
         // address nothing here knows, and it may alias every slot: escape
@@ -1094,8 +1144,24 @@ fn clobber_for_stmt(avail: &mut Vec<Avail>, stmt: &MicroStmt, esc: &Escape) {
         // any other version of the stack pointer, at any offset. Without this
         // `str r3,[r1]; strb r2,[r1]; ldr r0,[r1]` returned `r3`.
         MicroStmt::Unlifted { mem, .. } if mem.may_write() => avail.clear(),
-        MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
+        MicroStmt::Call { .. } | MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
     }
+}
+
+/// Any slot at or below the outgoing stack pointer is a call's to write over
+/// regardless of escape: the System V **red zone** (`[rsp-128 .. rsp]`, scratch a
+/// call overwrites) and the Win64 **home/shadow space** (`[rsp .. rsp+0x20]`, which a
+/// callee may write to spill its register params). `sp` is where the call is made
+/// from; where that or the slot is unknown, the slot may be there.
+fn clobber_by_position(avail: &mut Vec<Avail>, sp: Option<&(Base, i128)>, esc: &Escape) {
+    avail.retain(|a| match &a.base {
+        base if esc.view.is_frame_base(base) => {
+            esc.roles.is_save(base, a.off)
+                || sp.is_some_and(|(from, at)| from == base && !call_clobbers_frame_slot("rsp", a.off - at, esc.win64))
+        }
+        Base::Var(name) => !call_clobbers_frame_slot(name, a.off, esc.win64),
+        Base::Frame | Base::Absolute => true,
+    });
 }
 
 /// A stack slot a `call` clobbers by position, independent of escape — and the
@@ -1150,6 +1216,8 @@ fn mem_forward_round(
     blocks: &mut [SsaBlock],
     delta: &mut Vec<OptDeltaEntry>,
     alloc_bases: &std::collections::HashSet<String>,
+    target: &FrameTarget,
+    roles: &SlotRoles,
     win64: bool,
 ) -> bool {
     let n = blocks.len();
@@ -1173,7 +1241,7 @@ fn mem_forward_round(
     // touch. Stable across optimizer rounds (forwarding only removes loads),
     // recomputed here so it tracks the current SSA names. The heap-allocation
     // bases (Rung 2c) ride along on it for the clobber check.
-    let mut esc = escape_info(blocks, win64);
+    let mut esc = escape_info(blocks, target, roles, win64);
     esc.alloc_bases = alloc_bases.clone();
 
     // Forward dataflow to a fixpoint: `cross_in[b]` is the memory available on
@@ -1183,7 +1251,7 @@ fn mem_forward_round(
     // waiting for the next one moved a fact one block per pass, n passes over n
     // blocks on a run of `if`s, in each of the optimizer's rounds.
     let mut cross_in: Vec<Vec<Avail>> = vec![Vec::new(); n];
-    let mut cross_out: Vec<Vec<Avail>> = (0..n).map(|b| transfer_cross(&cross_in[b], &blocks[b], &esc)).collect();
+    let mut cross_out: Vec<Vec<Avail>> = (0..n).map(|b| transfer_cross(&cross_in[b], b, &blocks[b], &esc)).collect();
     for _ in 0..(n + 2) {
         let mut changed = false;
         for b in 0..n {
@@ -1195,7 +1263,7 @@ fn mem_forward_round(
             };
             if !facts_eq(&new_in, &cross_in[b]) {
                 cross_in[b] = new_in;
-                cross_out[b] = transfer_cross(&cross_in[b], &blocks[b], &esc);
+                cross_out[b] = transfer_cross(&cross_in[b], b, &blocks[b], &esc);
                 changed = true;
             }
         }
@@ -1213,13 +1281,20 @@ fn mem_forward_round(
         for a in avail.iter_mut() {
             a.from_seed = true; // reached this block along an edge, not a local store
         }
+        let mut sp = esc.view.stack_pointer_in(idx_of[&b.start.0]);
         for s in b.stmts.iter_mut() {
-            // 1. Forward loads in this statement's read positions.
-            let mut hit: Option<(String, i128, bool)> = None;
+            // 1. Forward loads in this statement's read positions. With a call folded
+            // in beside them, which of the two came first is no longer written down:
+            // what the call may change is not forwarded.
+            if calls_inside(&s.stmt) {
+                clobber_by_position(&mut avail, sp.as_ref(), &esc);
+                avail.retain(|a| esc.call_safe(&a.base, a.off));
+            }
+            let mut hit: Option<(Base, i128, bool)> = None;
             let read_depth = stmt_read_depth(&s.stmt);
             let rewritten = map_stmt_exprs(&s.stmt, &mut |e| {
                 if let MicroExpr::Load { addr, bits, .. } = &e
-                    && let Some((base, off)) = mem_key(addr)
+                    && let Place::At(base, off) = esc.view.place(addr)
                     && let Some(a) = avail.iter().find(|a| same_slot(a, &base, off, *bits))
                     && read_depth + expr_depth(&a.value) <= MAX_PROPAGATED_DEPTH
                 {
@@ -1243,9 +1318,9 @@ fn mem_forward_round(
             // keep a call-safe slot); same-block gen may add a mid-function
             // value, valid locally, while the cross-block dataflow above only
             // exports entry-stable facts.
-            clobber_for_stmt(&mut avail, &s.stmt, &esc);
+            step(&mut avail, &mut sp, &s.stmt, &esc);
             if let MicroStmt::Store { addr, value, bits } = &s.stmt
-                && let Some((base, off)) = mem_key(addr)
+                && let Place::At(base, off) = esc.view.place(addr)
                 && expr_is_pure(value)
             {
                 avail.push(Avail { base, off, bits: *bits, value: value.clone(), from_seed: false });
@@ -1264,43 +1339,12 @@ fn mem_forward_round(
 // stage-1 forwarding has replaced every reload with the stored value.
 // ---------------------------------------------------------------------
 
-fn collect_load_slots(e: &MicroExpr, out: &mut Vec<(String, i128, n0xis_arch::Bits)>) {
-    if let MicroExpr::Load { addr, bits, .. } = e
-        && let Some((base, off)) = mem_key(addr)
-    {
-        out.push((base, off, *bits));
+fn dead_store_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, target: &FrameTarget, roles: &SlotRoles, win64: bool) -> bool {
+    // Only where a slot prints as a local, so that a store left out is one the reader
+    // can see is not there: on the ARM targets a frame prints as plain memory.
+    if !target.pushes_return_address() {
+        return false;
     }
-    match e {
-        MicroExpr::Load { addr, .. } => collect_load_slots(addr, out),
-        MicroExpr::Unary(_, v) => collect_load_slots(v, out),
-        MicroExpr::Binary(_, l, r) => {
-            collect_load_slots(l, out);
-            collect_load_slots(r, out);
-        }
-        MicroExpr::Cast { expr, .. } => collect_load_slots(expr, out),
-        MicroExpr::AddrOf(inner) => collect_load_slots(inner, out),
-        MicroExpr::Compare { lhs, rhs, .. } => {
-            collect_load_slots(lhs, out);
-            collect_load_slots(rhs, out);
-        }
-        MicroExpr::Select { cond, a, b } => {
-            collect_load_slots(cond, out);
-            collect_load_slots(a, out);
-            collect_load_slots(b, out);
-        }
-        MicroExpr::Call { target, args } => {
-            if let CallTarget::Indirect(t) = target {
-                collect_load_slots(t, out);
-            }
-            for a in args {
-                collect_load_slots(a, out);
-            }
-        }
-        MicroExpr::Const { .. } | MicroExpr::Var(_) | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
-    }
-}
-
-fn dead_store_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, win64: bool) -> bool {
     // An unlifted instruction that may read memory is a load from an address
     // nothing here knows: it may read any slot, so no store in the function is
     // provably never read. Function-wide because this pass is — it asks "is the
@@ -1312,43 +1356,57 @@ fn dead_store_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, win
     if unlifted_reader {
         return false;
     }
-    let esc = escape_info(blocks, win64);
+    let esc = escape_info(blocks, target, roles, win64);
 
-    // Every slot loaded anywhere in the function. A non-escaping slot can only
-    // be read through its own base, so a same-base overlapping load is the only
-    // thing that keeps a store to it live.
-    let mut loaded: Vec<(String, i128, n0xis_arch::Bits)> = Vec::new();
+    // Every load in the function that may read the frame: a slot whose address
+    // nobody else has can only be read by one of these.
+    let mut loaded: Vec<(Place, i128)> = Vec::new();
+    let mut note = |addr: &MicroExpr, bits: n0xis_arch::Bits| {
+        let from = esc.view.place(addr);
+        if esc.view.in_frame(&from) {
+            loaded.push((from, bytes_of(bits)));
+        }
+    };
     for b in blocks.iter() {
         for s in &b.stmts {
             for e in stmt_read_exprs(&s.stmt) {
-                collect_load_slots(e, &mut loaded);
+                crate::frame::each_load(e, &mut note);
             }
         }
         if let Some(c) = &b.condition {
-            collect_load_slots(c, &mut loaded);
+            crate::frame::each_load(c, &mut note);
         }
     }
+    let read = |base: &Base, off: i128, bytes: i128| {
+        loaded.iter().any(|(from, width)| match from {
+            Place::At(b, o) if b == base => overlap(*o, *width, off, bytes),
+            // A slot of one frame, and nothing to compare the two addresses by.
+            Place::At(b, o) => !esc.roles.is_save(b, *o) && !esc.roles.is_save(base, off),
+            _ => !esc.roles.is_save(base, off),
+        })
+    };
 
-    let frames = crate::typeinfer::frame_versions(blocks);
     let mut changed = false;
     for b in blocks.iter_mut() {
         let before = b.stmts.len();
         b.stmts.retain(|s| {
             if let MicroStmt::Store { addr, value, bits } = &s.stmt
-                && let Some((base, off)) = mem_key(addr)
+                && let Place::At(base, off) = esc.view.place(addr)
             {
-                let bytes = bytes_of(*bits);
                 // Removable only if:
                 //  - the base is the stack/frame pointer — a store through an
                 //    arbitrary register (`[rax]`) is a pointer write to who-
                 //    knows-where and is always potentially observable;
-                //  - the slot is provably unobservable (non-escaping);
+                //  - the slot is provably unobservable (non-escaping, and
+                //    neither an argument of a call nor what `ret` goes to);
                 //  - the stored value has no side effect (no call/load to drop);
                 //  - and nothing loads the slot anywhere.
-                let dead = crate::typeinfer::is_stack_base(&base, &frames)
+                let dead = esc.view.is_stack_pointer(&base)
                     && esc.call_safe(&base, off)
+                    && !esc.roles.arguments.contains(&s.va)
+                    && !target.is_return_address(&base, off)
                     && expr_is_pure(value)
-                    && !loaded.iter().any(|(lb, lo, lb_bits)| *lb == base && ranges_overlap(*lo, bytes_of(*lb_bits), off, bytes));
+                    && !read(&base, off, bytes_of(*bits));
                 if dead {
                     delta.push(OptDeltaEntry {
                         pass: "dead-store",
@@ -1403,7 +1461,27 @@ fn count_uses(blocks: &[SsaBlock]) -> HashMap<String, usize> {
     counts
 }
 
-fn walk_expr_vars(e: &MicroExpr, f: &mut impl FnMut(&str)) {
+/// Every SSA name the blocks read, an unlifted instruction's included.
+pub(crate) fn each_var<'b>(blocks: &'b [SsaBlock], f: &mut impl FnMut(&'b str)) {
+    for b in blocks {
+        for i in b.phis.iter().flat_map(|p| &p.inputs) {
+            f(&i.value);
+        }
+        for s in &b.stmts {
+            for e in stmt_read_exprs(&s.stmt) {
+                walk_expr_vars(e, f);
+            }
+            if let MicroStmt::Unlifted { reads, .. } = &s.stmt {
+                reads.regs().iter().for_each(|r| f(r));
+            }
+        }
+        if let Some(c) = &b.condition {
+            walk_expr_vars(c, f);
+        }
+    }
+}
+
+pub(crate) fn walk_expr_vars<'e>(e: &'e MicroExpr, f: &mut impl FnMut(&'e str)) {
     match e {
         MicroExpr::Var(name) => f(name),
         MicroExpr::Load { addr, .. } => walk_expr_vars(addr, f),

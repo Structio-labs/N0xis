@@ -35,6 +35,7 @@ mod dot;
 mod eh;
 mod emulate;
 mod floats;
+mod frame;
 mod concept_grep;
 mod icalls;
 mod coalesce;

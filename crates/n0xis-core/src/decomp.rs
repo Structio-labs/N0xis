@@ -307,6 +307,7 @@ impl Pass for DecompPass {
             .with_register_spelling(ctx.arch.display_reg_map())
             .with_word_bits(ctx.arch.pointer_size().map(|bytes| u32::from(bytes) * 8))
             .with_frame_versions(crate::typeinfer::frame_versions(&ssa.blocks))
+            .with_slot_names(ssa.raw_flow.slots.clone())
             .with_types(&types);
         // A devirtualized callee is not in `cfg.callsites` (the CFG saw an
         // indirect branch), so its name has to be injected here or the call

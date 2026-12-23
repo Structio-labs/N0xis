@@ -22,6 +22,7 @@ use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
 use crate::dom::{DomTree, block_graph, dom_children, dominance_frontier, idom_from_roots};
+use crate::frame::SlotNames;
 use crate::ir::{Callsite, CfgArtifact, Successor};
 use crate::lift::{LiftedFunction, LiftPass};
 use crate::{Ctx, CoreError, Pass};
@@ -126,6 +127,8 @@ pub struct RawFlow {
     /// gcc passes a local function's arguments in registers, and the load of a
     /// parameter into one went with the register the call no longer reads.
     pub frame: FrameAccess,
+    /// What each slot of the frame is called.
+    pub(crate) slots: SlotNames,
 }
 
 /// See [`RawFlow::frame`].
@@ -923,11 +926,9 @@ pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&str>, word_by
         }
     }
     let (saved, stored_at) = saved_entries(blocks, stack_pointer, word_bytes);
-    let frame = stack_pointer.map(|sp| frame_offsets(blocks, sp, word_bytes)).map_or_else(FrameAccess::default, |f| FrameAccess {
-        loaded: crate::stack_args::loaded_offsets(blocks, &f),
-        stored: crate::stack_args::stored_offsets(blocks, &f),
-    });
-    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame }
+    let at = stack_pointer.map(|sp| frame_offsets(blocks, sp, word_bytes)).unwrap_or_default();
+    let frame = FrameAccess { loaded: crate::stack_args::loaded_offsets(blocks, &at), stored: crate::stack_args::stored_offsets(blocks, &at) };
+    RawFlow { moved, saved, stored_at, returns: ReturnEvidence::default(), frame, slots: SlotNames::of(blocks, at) }
 }
 
 /// See [`ReturnEvidence`]. `ret_reg` is the convention's integer return register: its
@@ -1149,7 +1150,7 @@ fn moved(from: &str, defs: &HashMap<&str, Def>, word: n0xis_arch::Bits, depth: u
 /// (not yet seen, one offset, not the frame), so a loop's phi of the stack pointer
 /// with its own unchanged version is placed: it used to be left out, and with it
 /// every slot addressed inside the loop.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Frame {
     at: HashMap<String, i128>,
     /// The target's word, in bits. A 32-bit lift computes on the canonical 64-bit

@@ -38,6 +38,7 @@ use n0xis_contracts::Va;
 use serde::Serialize;
 
 use crate::ir::CfgArtifact;
+use crate::frame::SlotNames;
 use crate::signatures::{known_signature, KnownSignature};
 use crate::ssa::SsaBlock;
 use crate::{Ctx, CoreError, Pass};
@@ -329,9 +330,10 @@ pub(crate) fn frame_versions(blocks: &[SsaBlock]) -> BTreeSet<String> {
     from_sp
 }
 
-/// Does `base + off` name a stack slot of this function? The one answer the
-/// declarations here, the renderer's `local_*` text and the optimizer's dead-store
-/// removal all read. `frames` is [`frame_versions`] of the same function.
+/// Does `base + off` print as a stack slot of this function? The one answer the
+/// declarations here and the renderer's `local_*` text both read. Which slot it is, the
+/// optimizer asks [`crate::frame::FrameView`]. `frames` is [`frame_versions`] of the
+/// same function.
 pub(crate) fn is_stack_base(base: &str, frames: &BTreeSet<String>) -> bool {
     root(base) == "rsp" || frames.contains(base)
 }
@@ -352,7 +354,8 @@ pub(crate) fn is_stack_base(base: &str, frames: &BTreeSet<String>) -> bool {
 /// The sign is relative to the **register the address used**, not to the
 /// function's entry stack pointer: `rsp + 0x20` after `sub rsp, 0x28` is a slot
 /// below the entry `sp`, and `rbp - 4` is one too. Neither name claims which
-/// side of the entry frame a slot lies on, because nothing here knows it.
+/// side of the entry frame a slot lies on, because nothing here knows it. Of a slot
+/// two registers reach, [`crate::frame::SlotNames`] says whose offset it is named by.
 pub(crate) fn stack_local_name(offset: i64) -> String {
     let (prefix, magnitude) = if offset < 0 { ("local_neg_", offset.unsigned_abs()) } else { ("local_", offset.unsigned_abs()) };
     format!("{prefix}{magnitude:x}")
@@ -516,15 +519,15 @@ fn is_signed_use(op: BinOp) -> bool {
 }
 
 /// Collect every stack-slot offset whose `Load` appears anywhere in `e`.
-fn harvest_stack_loads(e: &MicroExpr, frames: &BTreeSet<String>, out: &mut BTreeSet<i64>) {
+fn harvest_stack_loads(e: &MicroExpr, frames: &BTreeSet<String>, slots: &SlotNames, out: &mut BTreeSet<i64>) {
     if let MicroExpr::Load { addr, .. } = e
         && let Some((base, off)) = as_base_offset(addr)
         && is_stack_base(&base, frames)
     {
-        out.insert(off);
+        out.insert(slots.offset(&base, off));
     }
     for child in expr_children(e) {
-        harvest_stack_loads(child, frames, out);
+        harvest_stack_loads(child, frames, slots, out);
     }
 }
 
@@ -542,15 +545,15 @@ pub(crate) fn expr_children(e: &MicroExpr) -> Vec<&MicroExpr> {
 
 /// Mark, in `signed`, the stack-slot offsets of any `Load` used as an operand of
 /// a signed operator anywhere in `e` (Rung 3/5 — signedness inferred from use).
-fn mark_signed_uses(e: &MicroExpr, frames: &BTreeSet<String>, signed: &mut BTreeSet<i64>) {
+fn mark_signed_uses(e: &MicroExpr, frames: &BTreeSet<String>, slots: &SlotNames, signed: &mut BTreeSet<i64>) {
     if let MicroExpr::Binary(op, l, r) = e
         && is_signed_use(*op)
     {
-        harvest_stack_loads(l, frames, signed);
-        harvest_stack_loads(r, frames, signed);
+        harvest_stack_loads(l, frames, slots, signed);
+        harvest_stack_loads(r, frames, slots, signed);
     }
     for child in expr_children(e) {
-        mark_signed_uses(child, frames, signed);
+        mark_signed_uses(child, frames, slots, signed);
     }
 }
 
@@ -558,27 +561,32 @@ fn mark_signed_uses(e: &MicroExpr, frames: &BTreeSet<String>, signed: &mut BTree
 /// use" evidence that complements the per-access load encoding. Affects only
 /// the *displayed* type of the local (the IR ops are already correctly
 /// signed/unsigned), so this is a readability inference, never a soundness one.
-fn collect_signed_use_offsets(blocks: &[SsaBlock]) -> BTreeSet<i64> {
+fn collect_signed_uses(blocks: &[SsaBlock], slots: &SlotNames) -> BTreeSet<i64> {
     let frames = frame_versions(blocks);
     let mut signed = BTreeSet::new();
     for b in blocks {
         for s in &b.stmts {
             match &s.stmt {
-                MicroStmt::Assign { value, .. } => mark_signed_uses(value, &frames, &mut signed),
+                MicroStmt::Assign { value, .. } => mark_signed_uses(value, &frames, slots, &mut signed),
                 MicroStmt::Store { addr, value, .. } => {
-                    mark_signed_uses(addr, &frames, &mut signed);
-                    mark_signed_uses(value, &frames, &mut signed);
+                    mark_signed_uses(addr, &frames, slots, &mut signed);
+                    mark_signed_uses(value, &frames, slots, &mut signed);
                 }
-                MicroStmt::Call { args, .. } => args.iter().for_each(|a| mark_signed_uses(a, &frames, &mut signed)),
-                MicroStmt::Return(Some(e)) => mark_signed_uses(e, &frames, &mut signed),
+                MicroStmt::Call { args, .. } => args.iter().for_each(|a| mark_signed_uses(a, &frames, slots, &mut signed)),
+                MicroStmt::Return(Some(e)) => mark_signed_uses(e, &frames, slots, &mut signed),
                 MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
             }
         }
         if let Some(c) = &b.condition {
-            mark_signed_uses(c, &frames, &mut signed);
+            mark_signed_uses(c, &frames, slots, &mut signed);
         }
     }
     signed
+}
+
+#[cfg(test)]
+fn collect_signed_use_offsets(blocks: &[SsaBlock]) -> BTreeSet<i64> {
+    collect_signed_uses(blocks, &SlotNames::default())
 }
 
 fn recover_locals(accesses: &[MemAccess], signed_use: &BTreeSet<i64>, frames: &BTreeSet<String>) -> Vec<LocalVar> {
@@ -1634,8 +1642,12 @@ fn infer_with(
     float_return_pair: bool,
     flow: &crate::ssa::RawFlow,
 ) -> TypeArtifact {
-    let accesses = collect_mem_accesses(blocks);
-    let signed_use = collect_signed_use_offsets(blocks);
+    let mut accesses = collect_mem_accesses(blocks);
+    // One declaration for one slot, whichever register each access names it by.
+    for a in &mut accesses {
+        a.offset = flow.slots.offset(&a.base, a.offset);
+    }
+    let signed_use = collect_signed_uses(blocks, &flow.slots);
     let frames = frame_versions(blocks);
     let locals = recover_locals(&accesses, &signed_use, &frames);
     let structs = recover_structs(&accesses, &frames);
