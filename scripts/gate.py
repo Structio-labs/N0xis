@@ -25,8 +25,9 @@ at run time and check against what that build holds, so their answer depends on 
 version. CI does not run them, so this does, in a target directory of its own so the plain build
 keeps its cache, and only the binaries the features change. They are the checks against a source
 that is not the tool, and for a while nothing ran them: they stopped compiling and nobody saw.
-One needs a module list in N0XIS_WASM_CORPUS and takes over ten minutes; without it, it is named
-as not run.
+One needs a NativeAOT .dll in N0XIS_AOT_TEST_DLL; without it, it is named as not run. The
+WebAssembly one reads the repository's own modules, and with a module list in N0XIS_WASM_CORPUS
+those instead, which takes over ten minutes.
 
 Memory: it runs in a capped scope when systemd is there (`MEMORY_HIGH`, `MEMORY_MAX`).
 """
@@ -58,7 +59,7 @@ RUNS_ALONE = {"plugin_deadline"}
 ORACLE_FEATURES = "n0xis-core/oracle,n0xis-cli/oracle,n0xis-sources/oracle,n0xis-wasm/oracle"
 ORACLE_CFG = 'feature = "oracle"'
 # Oracle tests that cannot run without an input named in the environment: not run, and said so.
-ORACLE_NEEDS = {"wasm_facts_are_what_wasm_objdump_lists": "N0XIS_WASM_CORPUS", "aot_live": "N0XIS_AOT_TEST_DLL"}
+ORACLE_NEEDS = {"aot_live": "N0XIS_AOT_TEST_DLL"}
 LOG_ROOT = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "n0xis-gate"
 
 # No debug info: the single biggest saving of memory and time. Incremental stays on: after a change to

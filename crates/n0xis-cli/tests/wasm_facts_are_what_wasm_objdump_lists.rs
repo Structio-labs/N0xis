@@ -831,17 +831,22 @@ fn a_segment_placed_by_an_imported_global_is_not_placed_and_says_why() {
     });
 }
 
-/// The same comparisons, on modules this crate's tests do not carry: the real
-/// modules listed one path per line in the file `$N0XIS_WASM_CORPUS` names,
-/// against a `wasm-objdump` run now (rung 3: an independent reader on modules
-/// with no known source). A local instrument, like every test that runs a
-/// tool: a missing tool or list is a failure, not a skip.
+/// The same comparisons against a `wasm-objdump` run now. On modules this crate's
+/// tests do not carry, the real ones listed one path per line in the file
+/// `$N0XIS_WASM_CORPUS` names (rung 3: an independent reader on modules with no known
+/// source); without a list, on every module the other tests read a recording of, so
+/// that the recordings are what the installed wabt says too, and a run with no list
+/// still checks something. A local instrument, like every test that runs a tool: a
+/// missing tool is a failure, not a skip, and so is a list that cannot be read.
 #[cfg(feature = "oracle")]
 #[test]
 fn every_fact_of_every_listed_module_is_what_wasm_objdump_lists() {
-    let list = std::env::var("N0XIS_WASM_CORPUS").expect("N0XIS_WASM_CORPUS names a file listing modules, one path per line");
-    let paths: Vec<PathBuf> = std::fs::read_to_string(&list).expect("the list").lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect();
-    assert!(!paths.is_empty(), "{list} lists no module");
+    let paths: Vec<PathBuf> = match std::env::var("N0XIS_WASM_CORPUS") {
+        Ok(list) => std::fs::read_to_string(&list).unwrap_or_else(|e| panic!("N0XIS_WASM_CORPUS names {list}: {e}")).lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from).collect(),
+        Err(std::env::VarError::NotPresent) => recorded().into_iter().chain(planted_recorded()).map(|m| m.0).collect(),
+        Err(e) => panic!("N0XIS_WASM_CORPUS: {e}"),
+    };
+    assert!(!paths.is_empty(), "the list names no module");
     let objdump = |flag: &str, path: &Path| -> String {
         let out = std::process::Command::new("wasm-objdump").env("LC_ALL", "C").arg(flag).arg(path).output().expect("wasm-objdump runs");
         assert!(out.status.success(), "wasm-objdump {flag} {}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
