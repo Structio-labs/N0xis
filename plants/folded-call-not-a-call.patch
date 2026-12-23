@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -1071,7 +1071,7 @@
+         matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)))
+             || crate::typeinfer::expr_children(e).into_iter().any(calls)
+     }
+-    stmt_read_exprs(stmt).into_iter().any(calls)
++    stmt_read_exprs(stmt).into_iter().any(calls) && false
+ }
+ 
+ /// Kill the facts a statement invalidates, honouring escape analysis: a call,

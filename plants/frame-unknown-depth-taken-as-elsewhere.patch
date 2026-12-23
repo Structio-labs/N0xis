@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -869,7 +869,7 @@
+         if self.view.is_frame_base(&fact.base) {
+             // Two addresses of one frame with nothing to compare them by: either slot
+             // may be the other. Any other address goes only where one was handed out.
+-            return self.roles.is_save(&fact.base, fact.off) || (!self.view.in_frame(to) && !self.reachable(&fact.base, fact.off));
++            return self.roles.is_save(&fact.base, fact.off) || !self.reachable(&fact.base, fact.off);
+         }
+         // A pointer that is not this function's own may hold an address of the frame
+         // once one left it, unless it came in with the call, before the frame was.

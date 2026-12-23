@@ -1,0 +1,6 @@
+why = "A call whose result is used once is folded into the next statement, and there it no longer counts as a call: a field the callee changed reads as what was stored before it."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_call_folded_into_an_expression_is_still_a_call"
+message = "a value was carried over a folded call"
+breaks = ["crates/n0xis-core/src/optimize.rs: calls_inside"]

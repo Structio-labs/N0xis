@@ -1,0 +1,6 @@
+why = "A slot is named by the register its address was formed from, so `[rsp+0x50]` and `[rbp+0x10]` of one frame are two places: a store through one does not replace what the other stored."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_store_by_the_frames_other_name_replaces_what_was_there"
+message = "the slot's other name was not seen to be the slot"
+breaks = ["crates/n0xis-core/src/frame.rs: FrameView::place"]

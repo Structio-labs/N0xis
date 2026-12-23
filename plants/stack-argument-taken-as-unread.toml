@@ -1,0 +1,6 @@
+why = "An argument passed on the stack is read by the callee alone, so the store looks like one nobody reads and is not printed: `push 5; call f` loses the 5, and nothing else in the text says it was given."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::what_a_call_is_given_on_the_stack_is_stored"
+message = "the argument stays and the home slot does not"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotRoles::of"]

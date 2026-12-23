@@ -1,0 +1,6 @@
+why = "A store formed from the stack pointer at an offset nothing gives (after an alloca, after `and rsp,-16`, where two depths meet, at a computed index) is taken to miss every slot whose address did not leave, and the value from before it is stated."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_store_at_an_unknown_depth_may_be_to_any_slot"
+message = "a value was carried over a store that may replace it"
+breaks = ["crates/n0xis-core/src/optimize.rs: Escape::survives"]

@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -839,7 +839,7 @@
+ 
+     /// May somebody hold an address that leads to this slot of the frame?
+     fn reachable(&self, base: &Base, off: i128) -> bool {
+-        self.frame && !self.roles.is_save(base, off)
++        self.slots.contains(&(base.clone(), off)) && !self.roles.is_save(base, off)
+     }
+ 
+     /// Are `a` and `b` two **distinct** heap-allocation bases? Distinct

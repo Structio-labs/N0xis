@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -340,7 +340,7 @@
+             let end = (0..).find(|k| !written(&slot(*k)) && !written(&slot(k + 1))).unwrap_or(0);
+             let given = (base.clone(), first, end * word);
+             let stores = seen.iter().filter(|s| !s.load && s.slot.0 == given.0 && overlap(s.slot.1, s.slot.2, given.1, given.2));
+-            roles.arguments.extend(stores.map(|s| s.at));
++            roles.arguments.extend(stores.map(|s| s.at).filter(|_| false));
+         }
+         roles
+     }

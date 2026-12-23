@@ -1,0 +1,6 @@
+why = "The address of an object's first field stands for that one offset, so every other field is a slot nobody can see: the stores to them are not printed, and a field reads as its value from before the callee changed it. On 92 functions of one large Windows program 69 such stores were missing in 18."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::an_object_handed_over_keeps_every_store_to_it"
+message = "a store to an object that was handed over is gone"
+breaks = ["crates/n0xis-core/src/optimize.rs: Escape::reachable"]
