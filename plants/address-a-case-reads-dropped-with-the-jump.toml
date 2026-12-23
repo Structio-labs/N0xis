@@ -1,0 +1,6 @@
+why = "a case may read what the dispatch worked out, the table's address or its own: dropped with the jump the case reads a name nothing writes"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::what_a_case_reads_of_the_dispatch_is_printed"
+message = "the address a case stores"
+breaks = ["crates/n0xis-core/src/structure.rs: targets_a_switch_replaced"]

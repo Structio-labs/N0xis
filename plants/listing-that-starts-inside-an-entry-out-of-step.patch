@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/listed_tables.rs b/crates/n0xis-core/src/listed_tables.rs
+index f5fb490..171af01 100644
+--- a/crates/n0xis-core/src/listed_tables.rs
++++ b/crates/n0xis-core/src/listed_tables.rs
+@@ -181,7 +181,7 @@ impl Span {
+     /// The row at `at`, of the bytes from there on. `None` where they end inside it.
+     fn row(&self, at: u64, bytes: &[u8]) -> Option<DataRow> {
+         let into = at - self.start;
+-        let part = into % self.unit;
++        let part = into % self.unit * 0;
+         let word = into / self.unit;
+         let (len, first_value, target) = if part != 0 {
+             (self.unit - part, None, None)

@@ -1,0 +1,6 @@
+why = "a name given up with the jump takes its statements out of the text, and one that makes a call must stay: the call is made whether or not its result is read"
+package = "n0xis-core"
+target = "lib"
+test = "structure::tests::a_call_under_the_name_of_the_address_jumped_to_is_printed"
+message = "the call alone"
+breaks = ["crates/n0xis-core/src/structure.rs: structure_once"]

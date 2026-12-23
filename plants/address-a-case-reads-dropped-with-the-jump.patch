@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
+index 203ace5..245fbd1 100644
+--- a/crates/n0xis-core/src/structure.rs
++++ b/crates/n0xis-core/src/structure.rs
+@@ -717,7 +717,7 @@ fn targets_a_switch_replaced<'a>(ctx: &Ctx<'a>) -> BTreeSet<&'a str> {
+     let mut given_up: Vec<&'a MicroExpr> = selects.iter().filter_map(|&(n, _)| jump_target(&blocks[n])).collect();
+     while let Some(value) = given_up.pop() {
+         crate::optimize::walk_expr_vars(value, &mut |v| {
+-            if reads.get(v).copied().unwrap_or(0) == 0
++            if reads.get(v).copied().unwrap_or(0) <= 1
+                 && let Some((&name, values)) = defs.get_key_value(v)
+                 && out.insert(name)
+             {

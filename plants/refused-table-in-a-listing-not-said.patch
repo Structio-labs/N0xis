@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/listed_tables.rs b/crates/n0xis-core/src/listed_tables.rs
+index f5fb490..555baa2 100644
+--- a/crates/n0xis-core/src/listed_tables.rs
++++ b/crates/n0xis-core/src/listed_tables.rs
+@@ -391,7 +391,7 @@ impl CodeTables {
+             }
+             let Some(first) = rows.first().map(|r| r.va().0) else { return };
+             let at = remark.from.max(first);
+-            if at >= remark.to {
++            if true || at >= remark.to {
+                 continue;
+             }
+             if let Some(row) = rows.iter_mut().find(|r| (r.va().0..r.va().0 + u64::from(r.len())).contains(&at)) {

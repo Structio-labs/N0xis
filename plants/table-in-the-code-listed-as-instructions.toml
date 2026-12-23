@@ -1,0 +1,6 @@
+why = "MSVC writes a switch's table in the code after its function: a listing read its words as instructions, 897 tables of one image, and then the next function in the wrong step"
+package = "n0xis-core"
+target = "lib"
+test = "listed_tables::tests::a_table_in_the_code_is_rows_of_data"
+message = "left: []"
+breaks = ["crates/n0xis-core/src/listed_tables.rs: list_with_tables"]

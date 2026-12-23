@@ -1,0 +1,6 @@
+why = "the bytes of a table the engine refused are listed as instructions; the row where it begins has to say so, or they pass for code"
+package = "n0xis-core"
+target = "lib"
+test = "listed_tables::tests::a_refused_table_keeps_its_bytes_and_says_why"
+message = "one row says it"
+breaks = ["crates/n0xis-core/src/listed_tables.rs: CodeTables::say_on"]

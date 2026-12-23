@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/listed_tables.rs b/crates/n0xis-core/src/listed_tables.rs
+index f5fb490..86e2030 100644
+--- a/crates/n0xis-core/src/listed_tables.rs
++++ b/crates/n0xis-core/src/listed_tables.rs
+@@ -451,7 +451,7 @@ pub fn list_with_tables(ctx: &Ctx, input: DecodeInput, tables: &CodeTables) -> R
+     let from = input.start.0;
+     let to = from.saturating_add(input.max_bytes as u64);
+     let within: Vec<&Span> = tables.spans.iter().filter(|s| s.end() > from && s.start < to).collect();
+-    let mut out = if within.is_empty() {
++    let mut out = if true || within.is_empty() {
+         let crate::DecodeOutput { start, function, count, bytes_consumed, insns, short } = DecodePass.run(ctx, input)?;
+         let insns = insns.into_iter().map(|i| ListingRow::of(ListedAs::Insn(i))).collect();
+         Listing { start, function, count, bytes_consumed, insns, short }

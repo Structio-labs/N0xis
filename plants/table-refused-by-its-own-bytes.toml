@@ -1,0 +1,6 @@
+why = "a word of a table read as code can name an address inside the table, and that address was taken for the base of another: with no index of the image the table was refused"
+package = "n0xis-core"
+target = "lib"
+test = "listed_tables::tests::a_table_is_not_refused_by_its_own_bytes"
+message = "the table by the function alone"
+breaks = ["crates/n0xis-core/src/listed_tables.rs: CodeTables::of_function_near"]

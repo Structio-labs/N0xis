@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/listed_tables.rs b/crates/n0xis-core/src/listed_tables.rs
+index f5fb490..60e9fbb 100644
+--- a/crates/n0xis-core/src/listed_tables.rs
++++ b/crates/n0xis-core/src/listed_tables.rs
+@@ -312,7 +312,7 @@ impl CodeTables {
+             // The code without its tables' bytes first, as the image's index has it: read as
+             // code a word of a table names an address inside it (`jge` to 3 bytes past its
+             // start), and the table is refused for reaching past the base of another.
+-            let crate::ir::Tabled { instrs, dispatches, .. } = crate::ir::read_tables(ctx, &code, Some(&TableBases::default()));
++            let crate::ir::Tabled { instrs, dispatches, .. } = crate::ir::read_tables(ctx, &code, None);
+             let bases = TableBases::of_code(ctx, &instrs, dispatches.values().map(|d| &d.disp));
+             let found = Self::read(ctx, dispatches.into_iter().map(|(at, d)| (Va(at), d.into())), &bases);
+             looked_in.extend(found.spans.iter().map(|s| (s.start, s.end())));

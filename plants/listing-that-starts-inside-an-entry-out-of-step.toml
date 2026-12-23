@@ -1,0 +1,6 @@
+why = "asked from inside a word, four bytes from there are parts of two entries: a word no table has, with a target"
+package = "n0xis-core"
+target = "lib"
+test = "listed_tables::tests::a_listing_that_starts_inside_an_entry_is_in_step_with_the_table"
+message = "db 0x00, 0x00"
+breaks = ["crates/n0xis-core/src/listed_tables.rs: Span::row"]

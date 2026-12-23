@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
+index 42e1cd5..eef6811 100644
+--- a/crates/n0xis-core/src/structure.rs
++++ b/crates/n0xis-core/src/structure.rs
+@@ -1512,7 +1512,7 @@ fn structure_once(
+         depth_limit,
+         keep_labels,
+     };
+-    let replaced = targets_a_switch_replaced(&ctx);
++    let replaced = BTreeSet::<&str>::new();
+     let body_lines: Vec<Vec<String>> = blocks
+         .iter()
+         .map(|b| {

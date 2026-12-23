@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
+index 203ace5..730fc1a 100644
+--- a/crates/n0xis-core/src/structure.rs
++++ b/crates/n0xis-core/src/structure.rs
+@@ -768,7 +768,7 @@ fn reads_in_the_text(blocks: &[SsaBlock], goes_by_it: impl Fn(usize) -> bool) ->
+         }
+     }
+     loop {
+-        let (read, left): (Vec<_>, Vec<_>) = unsaid.into_iter().partition(|(dst, _)| reads.contains_key(*dst));
++        let (read, left): (Vec<_>, Vec<_>) = unsaid.into_iter().partition(|_| true);
+         if read.is_empty() {
+             return reads;
+         }
