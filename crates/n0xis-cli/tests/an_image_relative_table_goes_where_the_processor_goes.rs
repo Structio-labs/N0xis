@@ -21,6 +21,8 @@
 
 #![cfg(feature = "oracle")]
 
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -80,7 +82,8 @@ fn addresses(so: &Path) -> BTreeMap<String, u64> {
 
 /// The answer of one command of the built binary, in a folder of its own.
 fn command(dir: &Path, args: &[&str]) -> serde_json::Value {
-    let out = Command::new(env!("CARGO_BIN_EXE_n0xis")).args(args).arg("--quiet").current_dir(dir).output().expect("the binary runs");
+    let mut cmd = support::isolated(Command::new(env!("CARGO_BIN_EXE_n0xis")));
+    let out = cmd.args(args).arg("--quiet").current_dir(dir).output().expect("the binary runs");
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{args:?}: {e}"))
 }
 
