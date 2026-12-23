@@ -873,19 +873,51 @@ pub fn await_watchpoint_hit_where(
     })
 }
 
-/// A process with no thread left that could run: none listed, or only ones that have ended
-/// and wait to be reaped. Nothing is in their registers any more, and they cannot be seized.
+/// A process with no thread left that could run its code: none listed, or only ones that
+/// have ended or are on their way out. Nothing in their registers can fire any more.
 fn has_no_living_thread(pid: u32) -> bool {
     list_thread_ids(pid).iter().all(|&tid| thread_has_ended(pid, tid))
 }
 
+/// Whether `tid` will never run an instruction of its own again. A killed thread is that
+/// long before it is a zombie: on a loaded machine it was seen for milliseconds with its
+/// memory gone, or still held by the tracer that saw it die, and every way of reading its
+/// registers refused, which read as "it may still hold the watchpoint" (2026-12-23, 13 of
+/// 140 runs at a load of 35).
 fn thread_has_ended(pid: u32, tid: u32) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/task/{tid}/stat")) else {
+    let of = |name: &str| fs::read_to_string(format!("/proc/{pid}/task/{tid}/{name}"));
+    // The signal mask first: SIGKILL leaves it at the moment the flags below are set, so
+    // read in this order one of the two says so.
+    let status = of("status").unwrap_or_default();
+    let Ok(stat) = of("stat") else {
         return true;
     };
+    stat_says_ended(&stat) || status_says_killed(&status)
+}
+
+/// A zombie, dead, or past the point in the kernel where a thread turns back: `PF_EXITING`
+/// (in `do_exit`) or `PF_SIGNALED` (a fatal signal taken), in `flags`, the ninth field.
+fn stat_says_ended(stat: &str) -> bool {
+    const PF_EXITING: u64 = 0x4;
+    const PF_SIGNALED: u64 = 0x400;
     // The state follows the name, which is in parentheses and may hold anything.
-    let state = stat.rfind(')').and_then(|i| stat[i + 1..].split_whitespace().next());
-    matches!(state, Some("Z" | "X" | "x"))
+    let Some(mut after_name) = stat.rfind(')').map(|i| stat[i + 1..].split_whitespace()) else {
+        return false;
+    };
+    let state = after_name.next();
+    let flags = after_name.nth(5).and_then(|f| f.parse::<u64>().ok()).unwrap_or(0);
+    matches!(state, Some("Z" | "X" | "x")) || flags & (PF_EXITING | PF_SIGNALED) != 0
+}
+
+/// SIGKILL waiting for the thread: nothing blocks or catches it, so the thread takes it
+/// before it could return to its own code.
+fn status_says_killed(status: &str) -> bool {
+    const SIGKILL_BIT: u64 = 1 << (libc::SIGKILL - 1);
+    status
+        .lines()
+        .filter_map(|l| l.strip_prefix("SigPnd:").or_else(|| l.strip_prefix("ShdPnd:")))
+        .filter_map(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .any(|mask| mask & SIGKILL_BIT != 0)
 }
 
 /// Stop every thread, see which hold `slot`, clear it from them if asked, and let them go.
@@ -903,14 +935,16 @@ fn walk_watch_slots(pid: u32, slot: &WatchSlot, clear: bool) -> Result<TargetSlo
     s.interrupt_all_and_wait();
     let mut census = SlotCensus::default();
     for tid in s.tids.clone() {
-        if !s.stopped.contains(&tid) {
-            if !thread_has_ended(pid, tid) {
-                census.threads += 1;
-                census.unread += 1;
-            }
+        // Asked of a stopped thread too: one that was killed stops once more on its way
+        // out, with the register still set and no instruction left to run into it.
+        if thread_has_ended(pid, tid) {
             continue;
         }
         census.threads += 1;
+        if !s.stopped.contains(&tid) {
+            census.unread += 1;
+            continue;
+        }
         let read = |tid| Some((peekuser(tid, dr_off(0))?, peekuser(tid, dr_off(7))?));
         let Some((dr0, dr7)) = read(tid) else {
             census.unread += 1;
@@ -946,4 +980,34 @@ pub fn read_watch_slots(pid: u32, slot: &WatchSlot) -> Result<TargetSlots, Sourc
 /// Clear `slot` from every thread of `pid` that still holds it, and nothing else.
 pub fn clear_watch_slots(pid: u32, slot: &WatchSlot) -> Result<TargetSlots, SourceError> {
     walk_watch_slots(pid, slot, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lines the kernel gave (6.x and 7.x), names included: a name may hold `)` and spaces.
+    #[test]
+    fn a_thread_on_its_way_out_has_ended() {
+        let stat = |name: &str, state: &str, flags: u64| format!("2030380 ({name}) {state} 2028785 2027141 2027099 0 -1 {flags} 85 0 0 0 0 0 0 0 16 -4 1 0 2335852");
+        for (state, flags, ended) in [
+            ("R", 4_195_336, true),  // killed: the signal taken, its memory still there
+            ("R", 4_195_340, true),  // in do_exit, its memory gone
+            ("t", 4_195_336, true),  // killed and stopped at its exit by a tracer
+            ("Z", 4_228_108, true),  // a zombie
+            ("Z", 0, true),          // the state alone says it
+            ("S", 4_194_304, false), // asleep
+            ("R", 4_194_304, false), // running
+            ("t", 4_194_304, false), // stopped by a tracer, and it will go on
+            ("R", 4_194_368, false), // a flag that says nothing of an end (PF_FORKNOEXEC)
+        ] {
+            assert_eq!(stat_says_ended(&stat("target", state, flags)), ended, "{state} {flags:#x}");
+            assert_eq!(stat_says_ended(&stat("a) Z 1 (b", state, flags)), ended, "{state} {flags:#x}, under a name that looks like fields");
+        }
+        let status = |own: &str, shared: &str| format!("Name:\ttarget\nThreads:\t1\nSigPnd:\t{own}\nShdPnd:\t{shared}\nSigBlk:\t0000000000000100\n");
+        assert!(status_says_killed(&status("0000000000000100", "0000000000000000")));
+        assert!(status_says_killed(&status("0000000000000000", "0000000000000100")));
+        assert!(!status_says_killed(&status("0000000000004000", "0000000000000200")), "SIGTERM and SIGUSR1 may be caught");
+        assert!(!status_says_killed(""), "a thread that says nothing is not known to be killed");
+    }
 }

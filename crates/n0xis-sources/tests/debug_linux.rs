@@ -375,3 +375,52 @@ fn reading_and_clearing_a_slot_is_what_the_kernel_says_is_there() {
     assert_eq!(again, TargetSlots::Present(SlotCensus { threads: 1, unread: 0, holding: 0, cleared: 0 }), "nothing was left to clear");
     assert_eq!(gone, TargetSlots::Gone);
 }
+
+/// Seize `pid` from this thread, so that nothing else can, and give its next stop's status
+/// after `then`.
+fn held_by_this_thread(pid: u32, then: impl FnOnce()) -> libc::c_int {
+    let t = pid as libc::pid_t;
+    let rc = unsafe { libc::ptrace(libc::PTRACE_SEIZE, t, 0usize, libc::PTRACE_O_TRACEEXIT as usize) };
+    assert_ne!(rc, -1, "seize: {}", std::io::Error::last_os_error());
+    then();
+    let mut st = 0;
+    assert_eq!(unsafe { libc::waitpid(t, &mut st, libc::__WALL) }, t);
+    st
+}
+
+/// A killed target is gone before it is a zombie. Here it is held where a loaded machine
+/// was seen to leave it: SIGKILL taken, stopped on its way out by the tracer that watched
+/// it, so that nobody can seize it and its state is not `Z`. The same refusal from a
+/// target that lives is no answer, and must stay an error.
+#[test]
+fn a_target_killed_and_not_yet_a_zombie_is_gone() {
+    let _serial = SERIAL.lock().unwrap();
+    let slot = WatchSlot { addr: Va(core::ptr::addr_of!(UNTOUCHED) as u64), kind: WatchKind::Write, len: 8 };
+    let state = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        stat[stat.rfind(')').unwrap() + 1..].split_whitespace().next().unwrap().to_string()
+    };
+
+    let living = spawn_writer(1000);
+    held_by_this_thread(living, || unsafe {
+        libc::ptrace(libc::PTRACE_INTERRUPT, living as libc::pid_t, 0usize, 0usize);
+    });
+    let of_the_living = (state(living), read_watch_slots(living, &slot));
+
+    let killed = spawn_writer(1000);
+    let st = held_by_this_thread(killed, || unsafe {
+        libc::kill(killed as libc::pid_t, libc::SIGKILL);
+    });
+    let of_the_killed = (state(killed), read_watch_slots(killed, &slot), clear_watch_slots(killed, &slot));
+    for pid in [living, killed] {
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, pid as libc::pid_t, 0usize, 0usize) };
+        kill_and_reap(pid);
+    }
+
+    assert_eq!(st >> 8, libc::SIGTRAP | (libc::PTRACE_EVENT_EXIT << 8), "the target is stopped at its exit");
+    assert_eq!(of_the_killed.0, "t", "and is no zombie");
+    assert!(matches!(of_the_killed.1, Ok(TargetSlots::Gone)), "{:?}", of_the_killed.1);
+    assert!(matches!(of_the_killed.2, Ok(TargetSlots::Gone)), "{:?}", of_the_killed.2);
+    assert_eq!(of_the_living.0, "t");
+    assert!(of_the_living.1.is_err(), "a living target nobody could read is not clear: {:?}", of_the_living.1);
+}
