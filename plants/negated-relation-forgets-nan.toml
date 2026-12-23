@@ -2,5 +2,5 @@ why = "The opposite of a relation holds for a NaN where the relation does not; w
 package = "n0xis-core"
 target = "lib"
 test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
-message = "not o"
+message = "not ogt"
 breaks = ["crates/n0xis-arch/src/flags.rs: FloatRelation::opposite"]

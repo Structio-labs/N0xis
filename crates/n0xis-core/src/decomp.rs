@@ -2493,7 +2493,7 @@ mod tests {
     fn a_narrow_access_is_not_to_the_vtable_pointer() {
         // mov byte [rcx],1; ret
         let text = method_of_widget(&[0xc6, 0x01, 0x01, 0xc3]);
-        assert!(text.contains("*(uint8_t*)") && !text.contains("vftable"), "{text}");
+        assert!(text.contains("*(uint8_t*)") && !text.contains("vftable"), "a byte written as a pointer: {text}");
         // mov [rcx],rdx; ret
         let text = method_of_widget(&[0x48, 0x89, 0x11, 0xc3]);
         assert!(text.contains("->vftable = "), "{text}");

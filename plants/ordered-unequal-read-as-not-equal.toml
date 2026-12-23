@@ -2,5 +2,5 @@ why = "C's != holds for a NaN and the relation a jne tests after ucomis does not
 package = "n0xis-core"
 target = "lib"
 test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
-message = "one"
+message = "ueq"
 breaks = ["crates/n0xis-core/src/render.rs: render_float_relation"]

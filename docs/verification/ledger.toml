@@ -346,7 +346,7 @@ says = "The condition a body prints for a floating-point branch holds exactly wh
 oracle = "the processor: 36 branch functions assembled as written, each printed body compiled and run beside the original"
 status = "verified"
 test = ["a_printed_float_condition_holds_where_the_branch_is_taken", "a_negated_float_condition_holds_exactly_where_the_condition_does_not", "a_condition_that_is_no_comparison_negates_to_zero_or_not"]
-measured = "2026-12-23, against 5a20009: a_float_condition_is_what_the_processor_tests (feature `oracle`), 36 functions (8 conditional jumps, two layouts, ss and sd, and the jne+jp pairs) over 8 x 8 values, 2 304 cases, 0 differ. A `~` over a comparison, by the text: a 245 MB clang-built ELF (private), 150 random functions (seed 20261223) 29 lines -> 0; Qt6Gui, 1 200 random functions (seed 4242) 81 -> 0. Not covered: ARM, whose floating instructions are not lifted."
+measured = "2026-12-23, against 5a20009: a_float_condition_is_what_the_processor_tests (feature `oracle`), 36 functions (8 conditional jumps, two layouts, ss and sd, and the jne+jp pairs) over 8 x 8 values, 2 304 cases, 0 differ. A `~` over a comparison, by the text: a 245 MB clang-built ELF (private), 150 random functions (seed 20261223) 29 lines -> 0; Qt6Gui, 1 200 random functions (seed 4242) 81 -> 0. Between two general registers, which C compares as integers, the relation keeps its name: the reads of the branch functions of `oracle/decomp-behaviour` were wrong without it. Not covered: ARM, whose floating instructions are not lifted."
 
 [[claim]]
 id = "decomp.fields-of-this"

@@ -2,5 +2,5 @@ why = "A byte written at the start of an object is not its vtable pointer, and p
 package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_narrow_access_is_not_to_the_vtable_pointer"
-message = "uint8_t"
+message = "a byte written as a pointer"
 breaks = ["crates/n0xis-core/src/render.rs: Place::accessed"]

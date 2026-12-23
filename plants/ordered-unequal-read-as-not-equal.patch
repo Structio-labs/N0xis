@@ -1,8 +1,8 @@
 diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
-index c0daf60..7335ee7 100644
+index daae2d2..c957a32 100644
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1193,7 +1193,7 @@ fn render_float_relation(relation: FloatRelation, lhs: &str, rhs: &str) -> Optio
+@@ -1275,7 +1275,7 @@ fn render_float_relation(relation: FloatRelation, lhs: &str, rhs: &str) -> Optio
          _ if r == R::GREATER => Some(">"),
          _ if r == R::GREATER.or(R::EQUAL) => Some(">="),
          _ if r == R::EQUAL => Some("=="),
