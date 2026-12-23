@@ -394,6 +394,15 @@ test = ["a_string_object_and_a_wide_literal_print_as_their_text", "a_near_miss_o
 measured = "2026-12-21, 5d16b1b against c6b8323: nine functions of a 73 MB .NET 10 NativeAOT image (private), 84 string objects their code takes the address of, 0 -> 80 printed (3 over the 199-character bound, 1 in a store the output drops), 60 more picked at random 0 -> 60; a Windows runtime DLL, 40 wide literals in 25 functions, 0 -> 40; a rustc-built program, 82 literals the old build printed in 100 functions: 49 longer than the code's length, 15 right, 18 length not found, all printed as addresses by the new build (15 right ones lost).; 2026-12-22, d31769a against df459e1: three rustc-built programs, 100 random functions each (seed 20261222), 463 literal sites: right 0 -> 62, 0 -> 88, 0 -> 83, wrong 0 (the build before D2: right 12/0/7, wrong 6/16/18), no right literal lost; an independent reader (seed 1222, tail calls paired, wrong judged by the file's bytes) right 55 -> 152, 2 -> 64, 19 -> 91 against the build before D2, wrong 14/12/86 -> 0/0/0, none lost; a .NET image and a Windows runtime DLL, 100 functions each, identical output; a decompile answered from the cache and `xref string` take what they took (0.025 -> 0.023 s, 1.80 -> 1.78 s on one program), the first decompile that prints a literal reads the image's references once (+0.44 s)"
 
 [[claim]]
+id = "decomp.literal-spelling"
+layer = "the decompiled body"
+says = "A literal a body prints is C for exactly the bytes in the image, whatever they are; valid UTF-8 prints as its characters, but for those that show nothing."
+oracle = "gcc, under c99 and gnu11: each printed literal compiled and its bytes compared"
+status = "verified"
+test = ["a_c_compiler_reads_a_printed_literal_back_to_its_bytes", "an_escape_ends_before_the_character_after_it", "a_literal_past_ascii_prints_as_its_text"]
+measured = "2026-12-23, against 5a20009: every pair of bytes 1..255, alone and between two characters, 130 050 literals under each of c99 and gnu11, 0 read otherwise. A public set of C programs, gcc at -O0, -O2 and -O3, 48 builds, 4 786 functions: printed literals that gcc compiles to bytes the file does not hold 42 of 1 822 -> 0 of 1 984; strings printed as their address 162 -> 0. UTF-8 past ASCII, 166 system static libraries: 270 of 270 such texts of four bytes and more in a section for strings, 5 of 12 of two or three, which still print as addresses. Text of two-byte units is read only in ASCII. `strings` and `xref string` give text as JSON strings, which JSON escapes."
+
+[[claim]]
 id = "decomp.literals-are-text"
 layer = "the decompiled body"
 says = "Where a body prints a literal, the constant there is an address and the text is what lies at it: a number an image that loads anywhere holds (an offset, a size) is no address, a word the loader writes is no text, and the end of a literal the body walks is not the literal after it. A NUL-ended literal of two or three characters prints where the code takes its address in bytes nothing writes."

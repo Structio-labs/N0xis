@@ -54,7 +54,7 @@ pub struct FoundString {
 
 /// Whether `c` belongs in a string: tab, a line break or printable ASCII, or a
 /// character past ASCII that text carries.
-fn printable(c: char) -> bool {
+pub(crate) fn printable(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r') || (' '..='~').contains(&c) || (!c.is_ascii() && !c.is_control() && !carried_by_no_text(c))
 }
 
@@ -221,7 +221,7 @@ fn ascii_stretches(run: &[char], within: Range<usize>) -> Vec<Range<usize>> {
 /// One UTF-8 character at the start of `b` and its length, if `b` starts with
 /// a valid one. The standard library decides validity (overlong forms and
 /// surrogates are not characters).
-fn next_utf8(b: &[u8]) -> Option<(char, usize)> {
+pub(crate) fn next_utf8(b: &[u8]) -> Option<(char, usize)> {
     let n = match *b.first()? {
         0x00..=0x7f => 1,
         0xc2..=0xdf => 2,

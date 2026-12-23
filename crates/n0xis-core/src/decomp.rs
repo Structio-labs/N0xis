@@ -1059,8 +1059,12 @@ fn recover_data_refs(addresses: &AddressesOf, syms: &dyn n0xis_sources::SymbolPr
 /// length is the image's, not this body's: one reading of the code for `strings`
 /// and for the decompiler, which already settles rustc's `(ptr, 2n+1)` messages.
 ///
-/// The four are held to one strictness ([`literal_text`]): text that is
-/// printable, terminated within a window, and not too short to be a coincidence.
+/// The four are held to one strictness: text that is printable, terminated within a
+/// window, and not too short to be a coincidence. Text of one-byte units is UTF-8
+/// ([`utf8_text`]), of which a table of numbers holds even less than of ASCII: of the
+/// addresses compilers formed in 166 static libraries whose bytes read as such text of
+/// four bytes and more with a character past ASCII, all 270 were strings. Text of two-byte
+/// units is held to ASCII ([`literal_text`]).
 /// An address no kind holds gets no entry.
 fn literal_at(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::StringEnds) -> Option<Literal> {
     // A length is a read of all the image's code, so it is asked for only where the
@@ -1068,7 +1072,10 @@ fn literal_at(source: &dyn n0xis_sources::MemorySource, va: u64, ends: &crate::S
     // length makes one. Without this any constant in an address (a field's offset,
     // a float in `.rdata`) paid it, for a function that prints no literal at all.
     if matches!(ends, crate::StringEnds::Length(_)) {
-        read_counted(source, va, MIN_STRING_LEN as u64)?;
+        let start = source.read(Va(va), MIN_STRING_LEN).ok().filter(|b| b.len() == MIN_STRING_LEN)?;
+        // Cut in the middle of a character, a text is still the start of one.
+        let whole = std::str::from_utf8(&start).map_or_else(|e| if e.error_len().is_none() { e.valid_up_to() } else { 0 }, str::len);
+        utf8_text(&start[..whole]).filter(|text| !text.is_empty())?;
     }
     let object = ends.objects().and_then(|objects| {
         let units = objects.text_at(source, Va(va), MAX_STRING_LEN - 1)?;
@@ -1096,7 +1103,7 @@ struct Literal {
 
 impl Literal {
     fn new(text: Vec<u8>, size: usize, shown: impl FnOnce(String) -> String) -> Self {
-        Literal { shown: shown(c_literal(&text)), text: String::from_utf8(text).expect("printable ASCII"), size }
+        Literal { shown: shown(c_literal(&text)), text: String::from_utf8(text).expect("read as text"), size }
     }
 }
 
@@ -1158,22 +1165,21 @@ impl LiteralReader<'_> {
 
 /// The `len` bytes at `va` as a C literal, where they are a literal's whole text:
 /// as long as a C string's window lets one be ([`MAX_STRING_LEN`] less its NUL),
-/// and as strict ([`literal_text`]). A Rust `str` is UTF-8, which the strictness
-/// holds to ASCII, so a literal with any other character stays an address.
+/// and as strict ([`utf8_text`]).
 fn read_counted(source: &dyn n0xis_sources::MemorySource, va: u64, len: u64) -> Option<Literal> {
     let len = usize::try_from(len).ok().filter(|&len| len < MAX_STRING_LEN)?;
     // A read stops where the mapping does, and a literal cut short there is not
     // the one the length states.
     let bytes = source.read(Va(va), len).ok().filter(|b| b.len() == len)?;
-    literal_text(bytes.iter().map(|&b| u32::from(b))).map(|text| Literal::new(text, len, |lit| lit))
+    utf8_text(&bytes).filter(|text| text.len() >= MIN_STRING_LEN).map(|text| Literal::new(text, len, |lit| lit))
 }
 
 /// Read the bytes at `va` and, if they are a printable NUL-terminated string of
-/// at least [`MIN_STRING_LEN`] characters, return its escaped, quoted C literal.
+/// at least [`MIN_STRING_LEN`] bytes, return its escaped, quoted C literal.
 fn read_c_string(source: &dyn n0xis_sources::MemorySource, va: u64) -> Option<Literal> {
     let bytes = source.read(Va(va), MAX_STRING_LEN).ok()?;
     let nul = bytes.iter().position(|&b| b == 0)?; // must terminate within the window
-    literal_text(bytes[..nul].iter().map(|&b| u32::from(b))).map(|text| Literal::new(text, nul + 1, |lit| lit))
+    utf8_text(&bytes[..nul]).filter(|text| text.len() >= MIN_STRING_LEN).map(|text| Literal::new(text, nul + 1, |lit| lit))
 }
 
 /// Read the UTF-16LE code units at `va` and, if they are a printable string
@@ -1199,11 +1205,9 @@ fn utf16le_units(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
     bytes.as_chunks::<2>().0.iter().map(|&p| u32::from(u16::from_le_bytes(p)))
 }
 
-/// The text of a literal, its terminator already cut off, as bytes for
-/// [`c_literal`], where it is long enough and every unit is printable ASCII or
-/// ordinary whitespace. One rule for the three kinds [`literal_at`] reads, in
-/// code units, so a wide literal is held to what a C string is: one stray
-/// control or high unit means this is data that merely contains a run of text,
+/// The text of a literal of two-byte units, its terminator already cut off, as bytes
+/// for [`c_literal`], where it is long enough and every unit is printable ASCII or
+/// ordinary whitespace: one stray control or high unit means this is data that merely contains a run of text,
 /// and below [`MIN_STRING_LEN`] a match is too likely a coincidence.
 fn literal_text(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
     printable(units).filter(|text| text.len() >= MIN_STRING_LEN)
@@ -1214,23 +1218,53 @@ fn printable(units: impl Iterator<Item = u32>) -> Option<Vec<u8>> {
     units.map(|u| u8::try_from(u).ok().filter(|&b| (0x20..=0x7e).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))).collect()
 }
 
-/// These bytes as a quoted C literal.
+/// The bytes of a literal of one-byte units as text: UTF-8 whose every character is one
+/// `strings` finds in text ([`crate::strings::printable`]).
+fn utf8_text(bytes: &[u8]) -> Option<Vec<u8>> {
+    std::str::from_utf8(bytes).ok().filter(|text| text.chars().all(crate::strings::printable)).map(|text| text.as_bytes().to_vec())
+}
+
+/// These bytes as a quoted C literal, which a C compiler reads back as exactly them.
+/// The one place a literal of any kind is written out.
+///
+/// A character prints as itself, as `strings` prints it, unless nothing would be seen of
+/// it. What is left is written in octal, all three digits of it: C reads as many digits
+/// after `\x` as there are, so `"\xef\xbc\x9afunc"` lost its `f` to the byte before it,
+/// and an octal escape is over at its third. Two question marks in a row are a trigraph's
+/// start to a compiler held to the older standards, and the second is escaped.
 pub(crate) fn c_literal(text: &[u8]) -> String {
     let mut lit = String::with_capacity(text.len() + 2);
     lit.push('"');
-    for &b in text {
+    let mut at = 0;
+    while let Some(&b) = text.get(at) {
+        let mut taken = 1;
         match b {
             b'"' => lit.push_str("\\\""),
             b'\\' => lit.push_str("\\\\"),
             b'\t' => lit.push_str("\\t"),
             b'\n' => lit.push_str("\\n"),
             b'\r' => lit.push_str("\\r"),
+            b'?' if at > 0 && text[at - 1] == b'?' => lit.push_str("\\?"),
             0x20..=0x7e => lit.push(b as char),
-            _ => lit.push_str(&format!("\\x{b:02x}")),
+            _ => match crate::strings::next_utf8(&text[at..]) {
+                Some((c, n)) if crate::strings::printable(c) && !unseen(c) => {
+                    lit.push(c);
+                    taken = n;
+                }
+                _ => lit.push_str(&format!("\\{b:03o}")),
+            },
         }
+        at += taken;
     }
     lit.push('"');
     lit
+}
+
+/// Characters that show nothing where they stand, or turn the text around them: joiners
+/// and marks of direction, line and paragraph separators, the soft hyphen, the byte order
+/// mark. Printed as themselves they make a line of the body read as another one.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// The constants of a body that are addresses, by where they stand and not by what is
@@ -2581,6 +2615,75 @@ mod tests {
         // mov eax, 0x3f800000; movd xmm1, eax; mulss xmm0, xmm1; ret
         let text = of(vec![0xb8, 0x00, 0x00, 0x80, 0x3f, 0x66, 0x0f, 0x6e, 0xc8, 0xf3, 0x0f, 0x59, 0xc1, 0xc3], &tenth, constant);
         assert!(text.contains("1.0f") && !text.contains("0x3f800000"), "a number built in a general register: {text}");
+    }
+
+    /// `"\xef\xbc\x9afunc"`: C takes every hexadecimal digit after `\x`, so the `f` was
+    /// read into the byte before it.
+    #[test]
+    fn an_escape_ends_before_the_character_after_it() {
+        for (bytes, text) in [
+            (&b"\xef\xbc\x9afunc"[..], "\"\u{ff1a}func\""),
+            (b"\x9afunc", r#""\232func""#),
+            (b"\x019", r#""\0019""#),
+            (b"\xd0", r#""\320""#),
+            ("a\u{202e}b\u{200b}".as_bytes(), r#""a\342\200\256b\342\200\213""#),
+            (b"what??=", r#""what?\?=""#),
+            (b"\"\\\t\n\r", r#""\"\\\t\n\r""#),
+        ] {
+            assert_eq!(c_literal(bytes), text, "{bytes:x?}");
+        }
+    }
+
+    /// The compiler's own word on it: every pair of bytes, and each pair between two
+    /// digits, printed as a literal and compiled, is those bytes.
+    #[cfg(all(feature = "oracle", target_os = "linux"))]
+    #[test]
+    fn a_c_compiler_reads_a_printed_literal_back_to_its_bytes() {
+        let cases: Vec<Vec<u8>> = (1..=255u8)
+            .flat_map(|a| (1..=255u8).map(move |b| vec![a, b]))
+            .flat_map(|pair| [pair.clone(), [&b"f"[..], &pair, b"0"].concat()])
+            .collect();
+        let dir = std::env::temp_dir().join(format!("n0x-literals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (source, object) = (dir.join("a.c"), dir.join("a"));
+        let mut text = String::from("#include <stdio.h>\nstatic const struct { int size; const char *text; } all[] = {\n");
+        for c in &cases {
+            let lit = c_literal(c);
+            text.push_str(&format!("{{ sizeof({lit}), {lit} }},\n"));
+        }
+        text.push_str("};\nint main(void) { for (unsigned i = 0; i < sizeof all / sizeof *all; i++) fwrite(all[i].text, 1, all[i].size, stdout); return 0; }\n");
+        std::fs::write(&source, text).unwrap();
+        // The older standards read trigraphs; gcc's own dialect does not.
+        for standard in ["-std=c99", "-std=gnu11"] {
+            let built = std::process::Command::new("gcc").args([standard, "-w", "-O0", "-o"]).args([&object, &source]).status().expect("gcc");
+            assert!(built.success(), "{standard}: the printed literals do not compile");
+            let out = std::process::Command::new(&object).output().unwrap().stdout;
+            let mut at = 0;
+            for c in &cases {
+                let read = &out[at..at + c.len() + 1];
+                assert_eq!((&read[..c.len()], read[c.len()]), (&c[..], 0), "{standard}: {} is read as other bytes", c_literal(c));
+                at += c.len() + 1;
+            }
+            assert_eq!(at, out.len(), "{standard}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A message in another script printed as its address, and a `printf` format with one
+    /// such character in it as escapes.
+    #[test]
+    fn a_literal_past_ascii_prints_as_its_text() {
+        let taken = [lea(0x1000, 0, 0x2000), vec![0xc3]].concat();
+        let of = |data: &[u8]| text_beside(&taken, 0x2000, data, &crate::StringEnds::Nul, None);
+        let word = "=== \u{6d4b}\u{8bd5} ===";
+        assert!(of(format!("{word}\0").as_bytes()).contains(&format!("return \"{word}\"")), "{}", of(format!("{word}\0").as_bytes()));
+        // One byte short of a character, and a character no text carries.
+        assert!(!of(b"abcd\xe6\xb5\0").contains("abcd"), "{}", of(b"abcd\xe6\xb5\0"));
+        assert!(!of("abcd\u{e000}\0".as_bytes()).contains("abcd"), "{}", of("abcd\u{e000}\0".as_bytes()));
+        // By its length, whose first four bytes end inside a character.
+        let ends = stated(&[(0x2000, 9)]);
+        let text = text_beside(&taken, 0x2000, "ab\u{6d4b}\u{8bd5}!next".as_bytes(), &ends, None);
+        assert!(text.contains("\"ab\u{6d4b}\u{8bd5}!\""), "{text}");
     }
 
     /// `"id"` printed as its address. The longer minimum keeps a number that reads as text
