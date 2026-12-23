@@ -392,13 +392,21 @@ pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&Tab
     if found.is_empty() {
         return std::collections::BTreeMap::new();
     }
-    let read = |found: &[(usize, Dispatch)]| -> Vec<ResolvedSwitch> {
-        // Where each table ends is where another the function takes begins.
-        let own = bases.is_none().then(|| TableBases::for_graph(ctx, insns, found.iter().map(|(_, d)| &d.disp)));
-        let bases = own.as_deref().or(bases).expect("one of the two");
-        found.iter().map(|(_, d)| d.resolve(ctx, bases)).collect()
+    // Where each table ends is where another begins. The image's are the same whatever is
+    // read here; the code's own, where there are no others, have its dispatches' in them.
+    let images = if bases.is_none() { ctx.table_bases.and_then(|t| t.bases()) } else { None };
+    let given = bases.or(images.as_deref());
+    // Each dispatch's table, as last read: with `given`, only the `changed` again.
+    let read = |found: &[(usize, Dispatch)], switches: &mut Vec<ResolvedSwitch>, changed: &[usize]| match given {
+        Some(bases) if !switches.is_empty() => changed.iter().for_each(|&n| switches[n] = found[n].1.resolve(ctx, bases)),
+        _ => {
+            let own = given.is_none().then(|| TableBases::of_code(ctx, insns, found.iter().map(|(_, d)| &d.disp)));
+            let bases = given.or(own.as_ref()).expect("one of the two");
+            *switches = found.iter().map(|(_, d)| d.resolve(ctx, bases)).collect();
+        }
     };
-    let mut switches = read(&found);
+    let mut switches = Vec::new();
+    read(&found, &mut switches, &[]);
     let mut supposed: Vec<(usize, Dispatch)> = Vec::new();
     // Again for as long as there is more to suppose: a dispatch is often in a case of
     // another, and until that one's table is read nothing is known to go to it.
@@ -412,10 +420,11 @@ pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&Tab
         if more.is_empty() {
             break;
         }
+        let changed: Vec<usize> = more.iter().map(|m| m.0).collect();
         for (n, by_the_ways) in more {
             supposed.push((n, std::mem::replace(&mut found[n].1, by_the_ways)));
         }
-        switches = read(&found);
+        read(&found, &mut switches, &changed);
     }
     while !supposed.is_empty() {
         let ways = Ways::new(ctx, insns, found.iter().map(|f| f.0).zip(&switches));
@@ -423,13 +432,14 @@ pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&Tab
         let (holds, fails): (Vec<_>, Vec<_>) =
             supposed.into_iter().partition(|(n, _)| switches[*n].resolved && ways.dispatch(found[*n].0, true).is_some_and(|d| d.agrees_with(&found[*n].1)));
         supposed = holds;
-        for (n, as_it_lies) in fails {
-            found[n].1 = as_it_lies;
-        }
         if supposed.len() == before {
             break;
         }
-        switches = read(&found);
+        let changed: Vec<usize> = fails.iter().map(|f| f.0).collect();
+        for (n, as_it_lies) in fails {
+            found[n].1 = as_it_lies;
+        }
+        read(&found, &mut switches, &changed);
     }
     found.into_iter().zip(switches).map(|((idx, d), s)| (insns[idx].va.0, (d, s))).collect()
 }
@@ -899,8 +909,14 @@ fn all_start_instructions(ctx: &Ctx, code: &CodeOf, targets: &[Va]) -> bool {
     targets.iter().all(|&t| {
         let Some((start, end)) = code.stretch_holding(t) else { return false };
         let of_stretch = starts.entry(start).or_insert_with(|| {
-            let Ok(bytes) = ctx.source.read(start, end.0.saturating_sub(start.0) as usize) else { return Default::default() };
-            ctx.arch.decode_range(&bytes, start, bytes.len()).into_iter().map(|i| i.va).collect()
+            let mut starts = std::collections::HashSet::new();
+            if let Ok(bytes) = ctx.source.read(start, end.0.saturating_sub(start.0) as usize) {
+                ctx.arch.visit_range(&bytes, start, &mut |i| {
+                    starts.insert(i.va);
+                    std::ops::ControlFlow::Continue(())
+                });
+            }
+            starts
         });
         of_stretch.contains(&t)
     })
