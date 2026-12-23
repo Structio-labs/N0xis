@@ -888,12 +888,19 @@ impl Escape {
     /// killed by both — only the non-overlapping *same*-base case (a store to
     /// a different global) lets it survive, and that is decided by the offset
     /// overlap check, never here.
+    ///
+    /// Nor for an address that came from somewhere: a parameter, a pointer read from
+    /// memory, what a call returned. Whoever it came from has it too, and may have
+    /// given it twice, so that this function never passes it on says nothing. It was
+    /// taken to: `*a = 1; *b = 2; return *a;` returned 1, where the compiler reads `*a`
+    /// again because `b` may be `a`. Only a fresh allocation is this function's alone,
+    /// until its address goes anywhere.
     fn call_safe(&self, base: &Base, off: i128) -> bool {
         if self.view.is_frame_base(base) {
             return !self.reachable(base, off);
         }
         match base {
-            Base::Var(name) => !self.bases.contains(name) && !self.slots.contains(&(base.clone(), off)),
+            Base::Var(name) => self.alloc_bases.contains(name) && !self.bases.contains(name) && !self.slots.contains(&(base.clone(), off)),
             Base::Frame | Base::Absolute => false,
         }
     }
@@ -932,15 +939,15 @@ impl Escape {
             // may be the other. Any other address goes only where one was handed out.
             return self.roles.is_save(&fact.base, fact.off) || (!self.view.in_frame(to) && !self.reachable(&fact.base, fact.off));
         }
-        // A pointer that is not this function's own may hold an address of the frame
-        // once one left it, unless it came in with the call, before the frame was.
-        let into_frame = match to {
-            Place::At(base, off) if self.view.is_frame_base(base) => self.reachable(base, *off),
-            Place::SomewhereInFrame => self.frame,
-            _ => false,
-        };
-        let came_in = matches!(&fact.base, Base::Var(name) if name.ends_with(".0"));
-        self.call_safe(&fact.base, fact.off) && (came_in || !into_frame)
+        // A store into the frame changes what lies elsewhere only through an address of
+        // the frame, and `fact` can be at one if some address left the frame before it
+        // was got: not a global, not what came in with the call, before the frame was.
+        let may_be_in_frame = !matches!(&fact.base, Base::Absolute) && !matches!(&fact.base, Base::Var(name) if name.ends_with(".0"));
+        match to {
+            Place::At(base, off) if self.view.is_frame_base(base) => !may_be_in_frame || !self.reachable(base, *off),
+            Place::SomewhereInFrame => !may_be_in_frame || !self.frame,
+            Place::At(..) | Place::Unknown => self.call_safe(&fact.base, fact.off),
+        }
     }
 }
 
@@ -2042,11 +2049,15 @@ mod tests {
 
     #[test]
     fn a_call_does_not_block_a_non_escaping_slot() {
+        // push rbp ; mov rbp, rsp ; sub rsp, 0x40
         // mov [rbp-8], rcx ; call +0 ; mov rax, [rbp-8] ; ret
         // The slot's address is never taken, so the callee cannot hold a
         // pointer to it — escape analysis (Rung 2a) proves the reload safe to
         // forward across the call.
         let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
+            0x48, 0x83, 0xec, 0x40, // sub rsp, 0x40
             0x48, 0x89, 0x4d, 0xf8, // mov [rbp-8], rcx
             0xe8, 0x00, 0x00, 0x00, 0x00, // call +0
             0x48, 0x8b, 0x45, 0xf8, // mov rax, [rbp-8]
@@ -2108,10 +2119,14 @@ mod tests {
 
     #[test]
     fn a_foreign_base_store_does_not_block_a_non_escaping_slot() {
+        // push rbp ; mov rbp, rsp ; sub rsp, 0x40
         // mov [rbp-8], rcx ; mov [rax], rdx ; mov rax, [rbp-8] ; ret
         // `rax` cannot equal the address of a non-escaping slot (that address
         // was never computed), so the foreign store cannot alias it — forward.
         let code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xe5, // mov rbp, rsp
+            0x48, 0x83, 0xec, 0x40, // sub rsp, 0x40
             0x48, 0x89, 0x4d, 0xf8, // mov [rbp-8], rcx
             0x48, 0x89, 0x10, // mov [rax], rdx
             0x48, 0x8b, 0x45, 0xf8, // mov rax, [rbp-8]
@@ -2120,6 +2135,34 @@ mod tests {
         let art = optimize(code);
         assert!(mem_forwarded(&art), "a foreign-base store must not block a non-escaping slot: {:#?}", art.delta);
         assert!(!has_load(&art), "the reload should forward: {:#?}", art.blocks);
+    }
+
+    /// The value an address came with is somebody else's too. Each reload here is one the
+    /// compiler made because the store or the call between may have changed the place.
+    #[test]
+    fn a_pointer_that_came_from_outside_is_read_again_after_a_store_through_another() {
+        let reads_again: [(&str, Vec<u8>); 5] = [
+            // mov [rdi], ecx ; mov dword [rsi], 2 ; mov eax, [rdi] ; ret
+            ("two parameters", vec![0x89, 0x0f, 0xc7, 0x06, 2, 0, 0, 0, 0x8b, 0x07, 0xc3]),
+            // mov [rdi], ecx ; mov byte [rsi], 2 ; mov eax, [rdi] ; ret
+            ("a narrower store", vec![0x89, 0x0f, 0xc6, 0x06, 2, 0x8b, 0x07, 0xc3]),
+            // mov rax, [rdi] ; mov [rdi+8], ecx ; mov dword [rax+8], 2 ; mov eax, [rdi+8] ; ret
+            ("a pointer read from memory", vec![0x48, 0x8b, 0x07, 0x89, 0x4f, 0x08, 0xc7, 0x40, 0x08, 2, 0, 0, 0, 0x8b, 0x47, 0x08, 0xc3]),
+            // mov [rbp-8], rcx ; mov [rax], rdx ; mov rax, [rbp-8] ; ret: no frame is made, so rbp is the caller's
+            ("a frame that is not this function's", vec![0x48, 0x89, 0x4d, 0xf8, 0x48, 0x89, 0x10, 0x48, 0x8b, 0x45, 0xf8, 0xc3]),
+            // mov [rbp-8], rcx ; call +0 ; mov rax, [rbp-8] ; ret
+            ("the same across a call", vec![0x48, 0x89, 0x4d, 0xf8, 0xe8, 0, 0, 0, 0, 0x48, 0x8b, 0x45, 0xf8, 0xc3]),
+        ];
+        for (case, code) in reads_again {
+            let art = optimize(code);
+            assert!(!mem_forwarded(&art) && has_load(&art), "{case}: {:#?}", art.delta);
+        }
+        // mov [rdi], ecx ; mov dword [rdi+4], 2 ; mov eax, [rdi] ; ret: one pointer, two places beside each other
+        let art = optimize(vec![0x89, 0x0f, 0xc7, 0x47, 0x04, 2, 0, 0, 0, 0x8b, 0x07, 0xc3]);
+        assert!(mem_forwarded(&art), "{:#?}", art.delta);
+        // mov [rdi], ecx ; mov [rsp-8], rdx ; mov eax, [rdi] ; ret: what came in was got before this frame was
+        let art = optimize(vec![0x89, 0x0f, 0x48, 0x89, 0x54, 0x24, 0xf8, 0x8b, 0x07, 0xc3]);
+        assert!(mem_forwarded(&art), "{:#?}", art.delta);
     }
 
     #[test]
