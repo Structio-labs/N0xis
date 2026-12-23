@@ -1,0 +1,6 @@
+why = "~ turns over bits: ~1 is -2 and true, so a condition negated by it holds on both branches."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_condition_that_is_no_comparison_negates_to_zero_or_not"
+message = "~/*cond(jg)*/"
+breaks = ["crates/n0xis-core/src/render.rs: negate_condition"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+index c0daf60..02e797a 100644
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1395,7 +1395,7 @@ pub fn negate_condition(e: &MicroExpr) -> MicroExpr {
+     }
+     FloatRelation::of(e)
+         .and_then(|(relation, width, args)| relation.opposite().over(width, args.to_vec()))
+-        .unwrap_or_else(|| MicroExpr::binary(BinOp::Eq, e.clone(), MicroExpr::constant(0, 64)))
++        .unwrap_or_else(|| MicroExpr::Unary(n0xis_arch::UnOp::Not, Box::new(e.clone())))
+ }
+ 
+ /// Two conditions joined into one relation, where both compare the same two floats:
