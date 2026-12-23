@@ -303,6 +303,15 @@ test = ["a_label_relative_table_dispatches_where_the_processor_dispatches"]
 measured = "2026-12-09, 41fc5e8 against 074d487 on a 73 MB .NET 10 NativeAOT image (private): unresolved 7 756 -> 34 (16 not this shape, 12 refused for no guard the reader follows, 6 register not set); of 96 previously resolved, 80 were the label's code read as entries and are now right, 16 unchanged; a separate reader on 60 random jumps right 0 -> 60 (old 4 wrong), on 54 of the 80 wrong 54 -> 0; decomp-behaviour unchanged (no compiler here emits the shape)."
 
 [[claim]]
+id = "decomp.image-relative-table"
+layer = "control flow"
+says = "A jump through a table of 32-bit offsets from an x86-64 PE's image base (`mov eE,[rB+rI*4+table]; add rE,rB; jmp rE`), its entry picked by the index or by a byte of a second table, goes to base + word for each value the guard admits, in the graph, the printed body and `xref from`. The base may be set anywhere before the jump, provided every way to it carries the same address. It is kept only when every target is an instruction start of the function; otherwise it is refused with its reason. The table's bytes are not decoded as code by the graph or the reference index, nor listed as a function."
+oracle = "the processor running oracle/base_switch.S (one table, two tables, the base's own register as the target, a dispatch apart from its guard, a loop above which the base is taken); objdump and the tables' words read by a separate script for real images"
+status = "verified"
+test = ["an_image_relative_table_dispatches_where_the_processor_dispatches"]
+measured = "2026-12-23, against 5a20009, functions with an unwind entry: a 170 MB PE an MSVC build made (private), one table 23 -> 2 072 of 2 128, two tables 0 -> 528 of 533, wrong 0; five Windows libraries and a second program, one table 1 -> 204 of 214, two tables 0 -> 56 of 56, wrong 0; a 4.7 MB library not used while writing it, 0 -> 87 of 98, wrong 0, and by a second reader (N=200, seed 20261223) 0 -> 80 of the 94 it could judge, 9 in functions with no unwind entry, 5 refused. Starts listed inside a table on the first image 118 -> 0. Lists and manifests of two gcc ELF, a rustc ELF and a rustc PE unchanged."
+
+[[claim]]
 id = "decomp.no-phantom-copies"
 layer = "the decompiled body"
 says = "In the default style no line copies or reads an SSA name that no line assigns and the prototype does not take, other than a float return register's after a call: a value a call clobbered, or an argument register's entry value the signature does not take, is never copied, and a read of one says it holds no value."
