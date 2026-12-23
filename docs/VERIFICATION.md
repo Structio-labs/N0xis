@@ -33,8 +33,8 @@ closed) · **NOT CLAIMED** (needs an input or a platform not available here).
 The decompiler's text on x86-64 ELF, measured on 2026-12-23 on `cf1372c`. [ledger: decomp.open-set-behaviour]
 [ledger: decomp.large-cxx-sample]
 
-**The open set.** CodeFuse-DeBench, commit `c956988f`: 8 C and C++ programs, built by its authors with GCC 11.4 and
-clang 14, without debug information and with their symbols. Not the set's own score: each printed function is compiled
+**The open set.** CodeFuse-DeBench, commit `c956988f`: built by its authors with GCC 11.4 and clang 14, without debug
+information and with their symbols. Its seven C programs are run; the eighth, in C++, is not. Not the set's own score: each printed function is compiled
 alone with one fixed prelude (nothing is repaired by hand or by a model) and run beside the original machine code on up
 to 250 inputs, seeded random and edges. Compared: the return value, the buffers passed in, the program's data, what is
 printed, the heap. Of 2 246 functions x builds at `-O0`, `-O2` and `-O3`, 448 cannot be called alone and 17 ran on no
@@ -44,6 +44,17 @@ input; the other 1 781 are scored.
 | --- | --- | --- |
 | `-O0`, `-O2`, `-O3` | 1 680 of 1 781 (94.3 %) | 1 598 |
 | `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 113 of 1 190 (93.5 %) | 1 059 |
+
+By the size of the function, which the totals hide: three in four have at most 20 instructions.
+
+| Instructions | `-O0`, `-O2`, `-O3` | `-O1`, `-Os` |
+| --- | --- | --- |
+| up to 20 | 1 287 of 1 335 (96.4 %) | 960 of 999 (96.1 %) |
+| 21 to 40 | 248 of 259 (95.8 %) | 99 of 113 (87.6 %) |
+| 41 to 80 | 86 of 104 (82.7 %) | 37 of 45 (82.2 %) |
+| over 80 | 59 of 83 (71.1 %) | 17 of 33 (51.5 %) |
+
+The 1 781 are 309 functions of the source, each counted once per build.
 
 - The first column is an upper bound. Where the text leaves the width of a value unsaid, a fixed list of alternatives is
   tried and the best counts; the second column tries none.

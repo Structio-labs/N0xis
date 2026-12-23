@@ -46,21 +46,27 @@ the file, so they are the registers the values came from until you rename them.
 
 ## How right it is
 
-In the first two rows each printed function is compiled and run beside the original machine code on the same inputs, and
-the results, the memory and the printed output are compared; the third is checked by reading. December 2026, x86-64:
+**Short functions are nearly always right, long ones often are not.** Seven C programs of
+[an open set](https://github.com/codefuse-ai/CodeFuse-DeBench), x86-64, December 2026: each printed function is compiled
+and run beside the original machine code on the same inputs, and the results, the memory and the printed output are
+compared.
 
-| What was measured | Result |
-| --- | --- |
-| [An open set](https://github.com/codefuse-ai/CodeFuse-DeBench) of 8 programs, gcc and clang at `-O0`, `-O2`, `-O3` | **1 680 of 1 781** functions behave like the original (94.3 %) |
-| The same programs at `-O1` and `-Os`, which nobody looked at while fixing defects | **1 113 of 1 190** (93.5 %) |
-| 150 functions of one large optimised C++ program, a third of them small, a third medium, a third large, checked against its symbols and machine code | **85 of 150** hold no silent mistake that the check found |
+| Function size | gcc and clang at `-O0`, `-O2`, `-O3` | at `-O1`, `-Os`: nobody looked at these while fixing defects |
+| --- | --- | --- |
+| up to 20 instructions | 1 287 of 1 335 (96 %) | 960 of 999 (96 %) |
+| 21 to 40 | 248 of 259 (96 %) | 99 of 113 (88 %) |
+| 41 to 80 | 86 of 104 (83 %) | 37 of 45 (82 %) |
+| over 80 | 59 of 83 (71 %) | 17 of 33 (52 %) |
 
-The first two rows are an upper bound: where the text leaves a width unsaid, the check tries the possible ones. Taken
-to the letter, 1 598 of the 1 781 hold. The third row is the one to remember with a large C++ program: most of what
-is wrong there is in the arguments of calls, floating-point and stack ones above all.
+These are upper bounds: where the text leaves a width unsaid, the check tries the possible ones. Taken to the letter,
+1 598 of the 1 781 in the first column hold, not 1 680.
+
+On one large optimised C++ program, 65 of 150 functions (a third of them small, a third medium, a third large) hold at
+least one mistake that nothing in the text marks, most often in the arguments of calls, floating-point and stack ones
+above all. That is checked against its symbols and machine code, by reading and not by running.
 
 **The goal is that nothing is wrong in silence.** Where N0xis cannot recover something, the text should say so at that
-place (`(unrecovered)`, `// asm:`, `/*unknown*/`). In the open set it does for 68 of the 101 functions that
+place (`(unrecovered)`, `// asm:`, `/*unknown*/`). In the open set (first column) it does for 68 of the 101 functions that
 came out wrong; the other 33 are the work in progress. Known wrong answers are listed in [docs/SUPPORT.md](docs/SUPPORT.md),
 and every measurement, with its source, in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 

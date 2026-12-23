@@ -378,10 +378,10 @@ measured = "2026-12-21, fd3df37 against main: python3.14 wide strings 847 -> 456
 [[claim]]
 id = "decomp.open-set-behaviour"
 layer = "the decompiled body"
-says = "On an open set of 8 programs (x86-64 ELF, gcc and clang), 1 680 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 113 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 598 and 1 059 taken to the letter."
+says = "On seven C programs of an open set (x86-64 ELF, gcc and clang), 1 680 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 113 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 598 and 1 059 taken to the letter."
 oracle = "the processor: each printed body compiled alone and run beside the original machine code on the same inputs"
 status = "measured-private"
-measured = "2026-12-23, cf1372c. CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. Of 101 misses the text marks a gap in 68, 33 are silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
+measured = "2026-12-23, cf1372c. CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. By size: up to 20 instructions 1 287 of 1 335 and, at -O1 and -Os, 960 of 999; over 80 instructions 59 of 83 and 17 of 33. Of 101 misses the text marks a gap in 68, 33 are silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
 
 [[claim]]
 id = "decomp.large-cxx-sample"
