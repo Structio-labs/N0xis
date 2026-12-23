@@ -349,6 +349,15 @@ test = ["a_printed_float_condition_holds_where_the_branch_is_taken", "a_negated_
 measured = "2026-12-23, against 5a20009: a_float_condition_is_what_the_processor_tests (feature `oracle`), 36 functions (8 conditional jumps, two layouts, ss and sd, and the jne+jp pairs) over 8 x 8 values, 2 304 cases, 0 differ. A `~` over a comparison, by the text: a 245 MB clang-built ELF (private), 150 random functions (seed 20261223) 29 lines -> 0; Qt6Gui, 1 200 random functions (seed 4242) 81 -> 0. Not covered: ARM, whose floating instructions are not lifted."
 
 [[claim]]
+id = "decomp.fields-of-this"
+layer = "the decompiled body"
+says = "A field a class has is named only on an access through a value that holds the parameter of that class: the version the function was entered with, or a plain copy of it. The vtable pointer is named only where a whole pointer is read or written."
+oracle = "objdump at four reported functions: which register holds the object where, and the width of each store"
+status = "verified"
+test = ["a_register_written_again_has_no_field_of_this", "a_narrow_access_is_not_to_the_vtable_pointer"]
+measured = "2026-12-23, against 5a20009: 504 functions of a 245 MB clang-built ELF (private; 500 random, seed 7, and the four reported) and 1 200 of Qt6Gui (seed 4242): `->vftable` 269 -> 158; stores narrower than a pointer so named 21 -> 0. Lost: 77 pointer reads of another object that the code calls through, which are vtable pointers and were named for the wrong reason. A value merged from two copies of the parameter is not followed. The rule was read in the text of these bodies, not checked against objdump beyond the four functions."
+
+[[claim]]
 id = "decomp.floating-constants"
 layer = "the decompiled body"
 says = "A constant the body reads as a floating-point number prints as its value, digits that read back to the same bits, and only where its bytes can never change. The same bytes read as an integer, or only copied, print as their address."

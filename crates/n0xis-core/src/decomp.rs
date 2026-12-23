@@ -314,13 +314,13 @@ impl Pass for DecompPass {
         if !devirtualized.is_empty() {
             names = names.with_extra_callees(devirtualized.iter().map(|d| (d.method.get(), d.name.clone())).collect());
         }
-        // Bind struct field names: for each recovered struct base var, if its ROOT
-        // register matches a parameter typed (by user or RTTI) as a pointer to a
-        // struct, attach that struct's field-name map — so `this->field_0x68`
-        // renders `this->count`. Field names come from the user's type catalog
-        // (`struct_defs`); additionally, a class that RTTI recovered a vtable for
-        // gets `vftable` synthesized at offset 0 (the vtable pointer a C++ object
-        // always carries there). Keyed by `p.reg`, stable across renames.
+        // Bind struct field names: for each recovered struct base var that holds a
+        // parameter typed (by user or RTTI) as a pointer to a struct, attach that
+        // struct's field-name map — so `this->field_0x68` renders `this->count`.
+        // Field names come from the user's type catalog (`struct_defs`);
+        // additionally, a class that RTTI recovered a vtable for keeps its vtable
+        // pointer at offset 0, as every C++ object with one does. Keyed by `p.reg`,
+        // stable across renames.
         if !types.structs.is_empty() {
             let param_ty: std::collections::HashMap<&str, &str> = types
                 .signature
@@ -331,26 +331,34 @@ impl Pass for DecompPass {
             // Class names RTTI recovered a vtable for (for `vftable@0` synthesis).
             let vtable_classes = vtable_class_set(ctx);
             let mut binds: std::collections::HashMap<String, std::collections::BTreeMap<i64, String>> = std::collections::HashMap::new();
+            let mut with_vtable: HashSet<String> = HashSet::new();
+            let holders = param_holders(&[&ssa.blocks, &opt.blocks], param_ty.keys().copied());
             for rt in &types.structs {
                 let root = rt.base_var.split('.').next().unwrap_or(&rt.base_var);
-                // The base's type: a recovered parameter's type (inferred or user),
+                // The base's type: that of the parameter it holds (inferred or user),
                 // OR a direct user `var_types` on the register/name — so a struct
-                // pointer that never became a formal parameter still binds.
-                let tystr = param_ty.get(root).map(|s| s.to_string()).or_else(|| input.var_types.get(root).cloned());
+                // pointer that never became a formal parameter still binds. A
+                // parameter's register is a register: what is written to it later is
+                // some other value, and has no field of the parameter's.
+                let tystr = match holders.get(&rt.base_var) {
+                    Some(param) => param_ty.get(param).map(|s| s.to_string()),
+                    None if param_ty.contains_key(root) => None,
+                    None => input.var_types.get(root).cloned(),
+                };
                 if let Some(tystr) = tystr {
                     let sname = struct_name_of(&tystr);
-                    let mut fields = input.struct_defs.get(&sname).cloned().unwrap_or_default();
-                    if vtable_classes.contains(sname.as_str()) {
-                        fields.entry(0).or_insert_with(|| "vftable".to_string());
+                    if let Some(fields) = input.struct_defs.get(&sname).filter(|f| !f.is_empty()) {
+                        binds.insert(rt.base_var.clone(), fields.clone());
                     }
-                    if !fields.is_empty() {
-                        binds.insert(rt.base_var.clone(), fields);
+                    if vtable_classes.contains(sname.as_str()) {
+                        with_vtable.insert(rt.base_var.clone());
                     }
                 }
             }
             if !binds.is_empty() {
                 names = names.with_struct_fields(binds);
             }
+            names = names.with_vtable_pointers(with_vtable);
         }
         if !input.var_names.is_empty() {
             names = names.with_user_names(input.var_names.clone());
@@ -978,6 +986,18 @@ const MAX_STRING_LEN: usize = 200;
 /// integer that happens to address printable bytes), so short runs are ignored, except
 /// where the code takes the address ([`LiteralReader::short_literal`]).
 const MIN_STRING_LEN: usize = 4;
+
+/// Every SSA name that holds what a parameter came in with, by the parameter's register:
+/// its entry version, and what a plain copy carried it into.
+fn param_holders<'a>(block_sets: &[&[SsaBlock]], params: impl Iterator<Item = &'a str>) -> HashMap<String, &'a str> {
+    let mut out = HashMap::new();
+    for param in params {
+        for blocks in block_sets {
+            out.extend(crate::classlayout::alias_set(blocks, &format!("{param}.0")).into_iter().map(|name| (name, param)));
+        }
+    }
+    out
+}
 
 /// Recover the `address → literal` map for every address the code takes
 /// ([`code_addresses`]) that turns out to be a literal's in the image
@@ -2398,6 +2418,51 @@ mod tests {
     fn stated(refs: &[(u64, u64)]) -> crate::StringEnds {
         let by = crate::CutBy { kind: crate::CutKind::CodePair, at: Va(0x1000) };
         crate::StringEnds::Length(std::sync::Arc::new(crate::StatedLengths::read(crate::LiteralRefs(refs.iter().map(|&r| (r, by)).collect()))))
+    }
+
+    /// `code` at 0x1000 of a method of `Widget`, whose vtable is known and whose user named
+    /// the field at 0x10.
+    fn method_of_widget(code: &[u8]) -> String {
+        let (snap, arch) = (Snapshot::builder().region(Va(0x1000), code.to_vec()).build(), X64::new());
+        let classes = std::sync::Arc::new(HashMap::from([(0x9000u64, "Widget".to_string())]));
+        let ctx = Ctx::new(&snap, &arch).with_vtables(&classes, crate::VtableSlots { pointer_size: 8, code_pointers: crate::CodePointers::Address });
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let fields = std::collections::BTreeMap::from([(0x10, "count".to_string())]);
+        let input = DecompInput {
+            cfg,
+            style: DecompStyle::Ssa,
+            explain: false,
+            strip_block_labels: false,
+            var_names: Default::default(),
+            var_types: HashMap::from([("rcx".to_string(), "Widget *".to_string())]),
+            struct_defs: HashMap::from([("Widget".to_string(), fields)]),
+        };
+        DecompPass.run(&ctx, input).unwrap().pseudo.join("\n")
+    }
+
+    /// `v11->vftable = (uint8_t)rax`: a byte stored through a register that had held
+    /// `this`, long after it held something else. The fields were `rcx`'s, whatever `rcx`
+    /// held; they are the object's.
+    #[test]
+    fn a_register_written_again_has_no_field_of_this() {
+        // mov rax,[rcx]; mov edx,[rcx+0x10]; mov rcx,[rdx+8]; mov [rcx],rax; mov [rcx+0x10],edx; ret
+        let code = [0x48, 0x8b, 0x01, 0x8b, 0x51, 0x10, 0x48, 0x8b, 0x4a, 0x08, 0x48, 0x89, 0x01, 0x89, 0x51, 0x10, 0xc3];
+        let text = method_of_widget(&code);
+        assert_eq!((text.matches("->vftable").count(), text.matches("->count").count()), (1, 1), "one read of each through `this`, and two writes to another object: {text}");
+        // mov r8,rcx; mov ecx,1; mov eax,[r8+0x10]; ret
+        let copied = method_of_widget(&[0x49, 0x89, 0xc8, 0xb9, 1, 0, 0, 0, 0x41, 0x8b, 0x40, 0x10, 0xc3]);
+        assert!(copied.contains("->count"), "a copy of `this` holds the object too: {copied}");
+    }
+
+    /// The vtable pointer is a pointer: a byte at the object's start is not it.
+    #[test]
+    fn a_narrow_access_is_not_to_the_vtable_pointer() {
+        // mov byte [rcx],1; ret
+        let text = method_of_widget(&[0xc6, 0x01, 0x01, 0xc3]);
+        assert!(text.contains("*(uint8_t*)") && !text.contains("vftable"), "{text}");
+        // mov [rcx],rdx; ret
+        let text = method_of_widget(&[0x48, 0x89, 0x11, 0xc3]);
+        assert!(text.contains("->vftable = "), "{text}");
     }
 
     /// An image that states what a test gives it: whether its numbers can be addresses,

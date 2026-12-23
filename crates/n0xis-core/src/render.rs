@@ -126,6 +126,9 @@ pub struct RenderNames {
     /// constant equal to a key is that symbol's address (`&crc_table`), rather
     /// than a bare number. Built from the symbol provider by [`crate::decomp`].
     data_refs: HashMap<u64, String>,
+    /// The struct bases ([`Self::structs`]) that point at an object whose first word is
+    /// its vtable pointer ([`Self::with_vtable_pointers`]).
+    vtable_pointers: HashSet<String>,
     /// Whether every number in the code is a number
     /// ([`Self::with_addresses_only_where_formed`]).
     numbers_are_numbers: bool,
@@ -231,6 +234,7 @@ impl RenderNames {
             vtables: std::sync::Arc::new(HashMap::new()),
             strings: HashMap::new(),
             data_refs: HashMap::new(),
+            vtable_pointers: HashSet::new(),
             numbers_are_numbers: false,
             floats: Default::default(),
             user_names: HashMap::new(),
@@ -454,6 +458,13 @@ impl RenderNames {
     /// text of a note that happened to lie at 0xbe8.
     pub fn with_addresses_only_where_formed(mut self, yes: bool) -> Self {
         self.numbers_are_numbers = yes;
+        self
+    }
+
+    /// The bases that point at an object whose first word is its vtable pointer: read or
+    /// written whole, it prints `this->vftable`.
+    pub fn with_vtable_pointers(mut self, bases: HashSet<String>) -> Self {
+        self.vtable_pointers = bases;
         self
     }
 
@@ -693,6 +704,10 @@ enum Place {
     Field(String),
     /// What the recovered base points at, with no name for it.
     Pointee { base: String },
+    /// The vtable pointer of the object the base points at. A pointer, so an access of
+    /// another width is not to it but to what lies there: a byte stored through a
+    /// register that had held `this` printed `v11->vftable = (uint8_t)rax`.
+    VtablePointer { base: String },
 }
 
 impl Place {
@@ -708,6 +723,7 @@ impl Place {
             return Some(Place::NamedField(format!("{based}->{fname}")));
         }
         Some(match offset {
+            0 if names.vtable_pointers.contains(base) => Place::VtablePointer { base: based },
             0 => Place::Pointee { base: based },
             o if o < 0 => Place::Field(format!("{based}->field_neg_0x{:x}", o.unsigned_abs())),
             o => Place::Field(format!("{based}->field_0x{o:x}")),
@@ -721,6 +737,7 @@ impl Place {
             Place::Local { name, .. } => name,
             Place::NamedField(text) | Place::Field(text) => text,
             Place::Pointee { base } => format!("*{base}"),
+            Place::VtablePointer { base } => format!("{base}->vftable"),
         }
     }
 
@@ -737,7 +754,8 @@ impl Place {
             Place::Local { name, .. } => format!("*({ty}*)&{name}"),
             Place::NamedField(text) => text,
             Place::Field(text) => format!("*({ty}*)&{text}"),
-            Place::Pointee { base } => format!("*({ty}*){base}"),
+            Place::VtablePointer { base } if names.word_bits.is_none_or(|word| word == access.bits()) => format!("{base}->vftable"),
+            Place::Pointee { base } | Place::VtablePointer { base } => format!("*({ty}*){base}"),
         }
     }
 }
