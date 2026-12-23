@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/floats.rs b/crates/n0xis-core/src/floats.rs
+index 7ef080f..26ec738 100644
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -40,7 +40,7 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
+     let m = name.strip_prefix("__")?;
+     let m = m.strip_prefix('v').unwrap_or(m);
+     if let Some(conversion) = m.strip_prefix("cvtt").or_else(|| m.strip_prefix("cvt")) {
+-        return of(conversion.split_once('2')?.0);
++        return of(conversion.split_once('2')?.1);
+     }
+     let (stem, suffix) = m.split_at_checked(m.len().checked_sub(2)?)?;
+     let fused = ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|f| stem.strip_prefix(f).is_some_and(|order| order.len() == 3));

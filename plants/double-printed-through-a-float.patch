@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/floats.rs b/crates/n0xis-core/src/floats.rs
+index 7ef080f..f244a32 100644
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -134,7 +134,7 @@ fn literal(bytes: &[u8]) -> Option<String> {
+         }
+         8 => {
+             let v = f64::from_le_bytes(bytes.try_into().ok()?);
+-            (if v.is_finite() { format!("{v:?}") } else { format!("__double_bits(0x{:016x})", v.to_bits()) }, v.is_finite(), "")
++            (if v.is_finite() { format!("{:?}", v as f32) } else { format!("__double_bits(0x{:016x})", v.to_bits()) }, v.is_finite(), "")
+         }
+         _ => return None,
+     };

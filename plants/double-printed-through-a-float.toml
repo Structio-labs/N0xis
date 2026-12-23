@@ -1,0 +1,6 @@
+why = "Digits that do not read back to the same bits are another number, and the text gives no sign of it."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_constant_prints_as_digits_that_read_back_to_its_bits"
+message = "5.0e-324"
+breaks = ["crates/n0xis-core/src/floats.rs: literal"]

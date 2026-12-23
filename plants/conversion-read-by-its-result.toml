@@ -1,0 +1,6 @@
+why = "cvtss2sd reads a float and makes a double; taken for its result, the four bytes of a float print as half of some double."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::an_operand_is_as_wide_as_the_operation_reads_it"
+message = "__cvtss2sd"
+breaks = ["crates/n0xis-core/src/floats.rs: operand_bits"]
