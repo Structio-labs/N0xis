@@ -1,0 +1,6 @@
+why = "a jump through a register to one fixed address in another function leaves this one as a jump by name does"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_jump_to_one_address_is_a_tail_call_where_it_is_in_another_function"
+message = "one address in a function"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::is_elsewhere"]

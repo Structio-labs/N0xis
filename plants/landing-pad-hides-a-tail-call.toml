@@ -1,0 +1,6 @@
+why = "the edge to a landing pad counted as where the jump goes: nine of 250 functions of a rustc program with an indirect jump end in a call the page did not say"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_tail_call_after_a_call_that_may_throw_is_one"
+message = "a block with a pad"
+breaks = ["crates/n0xis-core/src/ir.rs: CfgArtifact::unresolved_jumps"]

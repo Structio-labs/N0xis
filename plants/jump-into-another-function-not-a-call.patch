@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/tail_jump.rs b/crates/n0xis-core/src/tail_jump.rs
+index 58af5c1..995ea10 100644
+--- a/crates/n0xis-core/src/tail_jump.rs
++++ b/crates/n0xis-core/src/tail_jump.rs
+@@ -293,7 +293,7 @@ impl Address<'_> {
+     /// function's start ([`Self::is_a_function`]): a compiler lays a label's code apart from
+     /// its function where it seldom runs, and only a choice of labels is jumped to so.
+     fn is_elsewhere(&self, at: u64) -> bool {
+-        self.is_a_function(at) || !self.is_inside(at) && self.ctx.function_holding(Va(at)).is_some()
++        self.is_a_function(at) || false && !self.is_inside(at) && self.ctx.function_holding(Va(at)).is_some()
+     }
+ 
+     /// Whether a function the image states starts at `at`; this one's own start is one.

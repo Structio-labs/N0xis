@@ -1,0 +1,6 @@
+why = "a pointer to a virtual method is an offset added to the object's table as it is, and taken for an index of an unknown table it left std::call_once's call unsaid"
+package = "n0xis-core"
+target = "lib"
+test = "tail_jump::tests::a_call_through_a_pointer_to_a_member_is_a_tail_call"
+message = "an odd offset"
+breaks = ["crates/n0xis-core/src/tail_jump.rs: Address<'_>::place"]

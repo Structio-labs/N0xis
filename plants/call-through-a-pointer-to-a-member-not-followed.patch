@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/tail_jump.rs b/crates/n0xis-core/src/tail_jump.rs
+index 58af5c1..459f898 100644
+--- a/crates/n0xis-core/src/tail_jump.rs
++++ b/crates/n0xis-core/src/tail_jump.rs
+@@ -214,7 +214,7 @@ impl Address<'_> {
+             // number is an address in the image and the pointer is an index.
+             // A pointer to a virtual method is an offset in bytes past the object's table of
+             // them, two values added as they are (`[rdx+rax-1]`).
+-            (false, 1 | 2) if !scaled && (at < 0x1000 || at >> 63 == 1 || !self.ctx.source.contains(Va(at))) => Place::Object,
++            (false, 1) if !scaled && (at < 0x1000 || at >> 63 == 1 || !self.ctx.source.contains(Va(at))) => Place::Object,
+             // An index and a number: the number is the table's address.
+             (false, 1) => Place::Image { at, indexed: true },
+             _ => Place::Unknown,
