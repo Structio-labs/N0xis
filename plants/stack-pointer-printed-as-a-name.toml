@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "frame::tests::the_stack_pointer_handed_over_is_the_address_of_its_slot"
 message = "the object handed over is not named"
-breaks = ["crates/n0xis-core/src/render.rs: RenderNames::unsaid_frame_address"]
+breaks = ["crates/n0xis-core/src/render.rs: render_computed"]
