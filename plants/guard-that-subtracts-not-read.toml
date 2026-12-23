@@ -2,5 +2,5 @@ why = "clang at -O0 keeps the index in the frame and compares with `sub eax, 9; 
 package = "n0xis-core"
 target = "lib"
 test = "switch::tests::a_guard_that_subtracts_is_of_the_index_kept_in_the_frame"
-message = "x"
+message = "the guard of what was put in the frame"
 breaks = ["crates/n0xis-arch/src/x64.rs: X64::guard_of_index"]

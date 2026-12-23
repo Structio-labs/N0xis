@@ -2,5 +2,5 @@ why = "coalescing did not know that the switch printed at a block's end reads th
 package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_switch_selects_on_a_name_that_still_holds_the_index"
-message = "x"
+message = "holds the index and nothing after it"
 breaks = ["crates/n0xis-core/src/decomp.rs: DecompPass::run"]

@@ -2,5 +2,5 @@ why = "gcc at -O0 works out the offset into a jump table before the read, and ei
 package = "n0xis-core"
 target = "lib"
 test = "switch::tests::a_table_read_at_an_offset_worked_out_first_is_read_by_its_index"
-message = "x"
+message = "the index is what was multiplied"
 breaks = ["crates/n0xis-arch/src/x64.rs: X64::detect_switch"]
