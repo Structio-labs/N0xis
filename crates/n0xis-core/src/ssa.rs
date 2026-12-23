@@ -729,6 +729,14 @@ fn retarget_float_returns(
             if flags_by_product(&s.stmt) {
                 continue;
             }
+            // What a write of one lane keeps of its register it does not consume: the
+            // register is one value replaced by the next.
+            if let MicroStmt::Assign { value, .. } = &s.stmt
+                && let Some((_, written, _)) = n0xis_arch::lane_merge(value)
+            {
+                collect_expr_vars(written, &mut uses);
+                continue;
+            }
             stmt_uses(&s.stmt, &mut uses);
         }
         if let Some(c) = &b.condition {
@@ -1689,6 +1697,7 @@ fn build_ssa(
         .collect();
 
     let (float_return, float_return_pair) = retarget_float_returns(&mut blocks, &ret_sites, &defs);
+    crate::demand::settle_lanes(&mut blocks, arch.stack_pointer(), crate::demand::Returned::of(float_return, n0xis_arch::Bits::MAX));
     let raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
     SsaArtifact {
         start: cfg.start,

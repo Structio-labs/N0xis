@@ -15,10 +15,13 @@
 //! store, a branch, an address, a call and a return look at all of what they are
 //! given, a narrowing cast at what it keeps. What a merge keeps and nobody looks at
 //! is dropped. Every answer errs on the side of a bit being looked at.
+//!
+//! The same is so of a vector register's lanes: `cvtsi2sd xmm0, esi` writes the low one
+//! and keeps the rest, `xmm0 = __movsd(xmm0, __cvtsi2sd(esi))` ([`settle_lanes`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use n0xis_arch::{BinOp, Bits, CallTarget, JUMP_TARGET_VAR, MicroExpr, MicroStmt, UnOp};
+use n0xis_arch::{BinOp, Bits, CallTarget, JUMP_TARGET_VAR, MicroExpr, MicroStmt, UnOp, lane_merge, low_half, scalar_result, vector_reads};
 
 use crate::ssa::SsaBlock;
 
@@ -104,6 +107,23 @@ enum Arguments {
     Unasked,
 }
 
+/// What the caller looks at of what a function returns.
+#[derive(Clone, Copy)]
+pub(crate) enum Returned {
+    /// This much of the integer return register.
+    Bits(Bits),
+    /// The vector one, of which [`returned_lanes`] says how much. Told by the return and
+    /// not by the name in it: `movq rax, xmm0; ret` returns an integer, and once the copy
+    /// is gone the text names `xmm0` as well.
+    Vector,
+}
+
+impl Returned {
+    pub(crate) fn of(float_return: bool, bits: Bits) -> Self {
+        if float_return { Returned::Vector } else { Returned::Bits(bits) }
+    }
+}
+
 /// Tell `f` every variable `e` reads and the bits of it that decide the bits `d` of `e`.
 fn read_bits<'e>(e: &'e MicroExpr, d: Bitset, arguments: Arguments, f: &mut impl FnMut(&'e str, Bitset)) {
     match e {
@@ -124,6 +144,11 @@ fn read_bits<'e>(e: &'e MicroExpr, d: Bitset, arguments: Arguments, f: &mut impl
         MicroExpr::Call { target, .. } if arguments == Arguments::Unasked && !matches!(target, CallTarget::Intrinsic(_)) => {
             if let CallTarget::Indirect(t) = target {
                 read_bits(t, EVERY, arguments, f);
+            }
+        }
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } => {
+            for (i, x) in args.iter().enumerate() {
+                read_bits(x, vector_reads(name, args, i, d), arguments, f);
             }
         }
         // An address, a comparison and a call look at all of it.
@@ -182,8 +207,20 @@ fn without_unseen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
             MicroExpr::Binary(BinOp::Eq, p, q) if same_in(p, a, d) && same_in(q, b, d) => Some(b.as_ref().clone()),
             _ => None,
         },
-        _ => None,
+        _ => lane_seen(e, d),
     }
+}
+
+/// A write of one lane ([`lane_merge`]) as what it writes, where the bits `d` of it are
+/// all in that lane; a value cut to its lower half ([`low_half`]) as the value.
+fn lane_seen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
+    let (kept, written, bits) = lane_merge(e).map(|(k, v, bits)| (Some(k), v, bits)).or_else(|| Some((None, low_half(e)?, 64)))?;
+    (d & !low(bits) == 0 && !kept.is_some_and(runs_code)).then(|| without_unseen(written, d).unwrap_or_else(|| written.clone()))
+}
+
+/// Whether evaluating `e` runs a function of the program.
+fn runs_code(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_))) || crate::typeinfer::expr_children(e).into_iter().any(runs_code)
 }
 
 /// Whether `x` and `y` are one expression in the bits `d`: the same one, or either a
@@ -214,24 +251,16 @@ fn rebuilt(
 /// The bits of each SSA value anything in `blocks` looks at; a value with no entry
 /// is looked at by nothing. `sp` and the jump target are kept whole, as dead-code
 /// removal keeps them.
-fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments, returned: Bits) -> HashMap<&'b str, Bitset> {
-    enum Def<'b> {
-        Value(&'b MicroExpr),
-        Phi(&'b crate::ssa::Phi),
-    }
-    let mut defs: HashMap<&str, Def> = HashMap::new();
+fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments, returned: Returned) -> HashMap<&'b str, Bitset> {
+    let defs = defs_of(blocks);
     let mut seen: HashMap<&str, Bitset> = HashMap::new();
     let mut again: Vec<&str> = Vec::new();
-    for b in blocks {
-        defs.extend(b.phis.iter().map(|p| (p.dst.as_str(), Def::Phi(p))));
-    }
     {
         let mut look = |v: &'b str, d: Bitset| note(&mut seen, &mut again, v, d);
         for b in blocks {
             for s in &b.stmts {
                 match &s.stmt {
-                    MicroStmt::Assign { dst, value } => {
-                        defs.insert(dst, Def::Value(value));
+                    MicroStmt::Assign { dst, .. } => {
                         let reg = dst.split('.').next().unwrap_or(dst);
                         if Some(reg) == sp || reg == JUMP_TARGET_VAR {
                             look(dst, EVERY);
@@ -249,7 +278,13 @@ fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments,
                             args.iter().for_each(|a| read_bits(a, EVERY, arguments, &mut look));
                         }
                     }
-                    MicroStmt::Return(Some(e)) => read_bits(e, low(returned), arguments, &mut look),
+                    MicroStmt::Return(Some(e)) => {
+                        let d = match returned {
+                            Returned::Bits(bits) => low(bits),
+                            Returned::Vector => returned_lanes(e, &defs),
+                        };
+                        read_bits(e, d, arguments, &mut look);
+                    }
                     MicroStmt::Unlifted { reads, .. } => reads.regs().iter().for_each(|r| look(r, EVERY)),
                     MicroStmt::Return(None) | MicroStmt::Nop => {}
                 }
@@ -263,12 +298,151 @@ fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments,
         let d = seen[v];
         let mut look = |v: &'b str, d: Bitset| note(&mut seen, &mut again, v, d);
         match defs.get(v) {
+            // `movq rax, xmm0` takes what `rax` can hold.
+            Some(Def::Value(MicroExpr::Var(x))) if is_vector(root(x)) => look(x, d & held(root(v))),
             Some(Def::Value(e)) => read_bits(e, d, arguments, &mut look),
             Some(Def::Phi(p)) => p.inputs.iter().for_each(|i| look(&i.value, d)),
             None => {}
         }
     }
     seen
+}
+
+/// What gives a value.
+enum Def<'b> {
+    Value(&'b MicroExpr),
+    Phi(&'b crate::ssa::Phi),
+}
+
+fn defs_of(blocks: &[SsaBlock]) -> HashMap<&str, Def<'_>> {
+    let mut defs = HashMap::new();
+    for b in blocks {
+        defs.extend(b.phis.iter().map(|p| (p.dst.as_str(), Def::Phi(p))));
+        defs.extend(b.stmts.iter().filter_map(|s| match &s.stmt {
+            MicroStmt::Assign { dst, value } => Some((dst.as_str(), Def::Value(value))),
+            _ => None,
+        }));
+    }
+    defs
+}
+
+fn is_vector(register: &str) -> bool {
+    ["xmm", "ymm", "zmm"].iter().any(|file| register.starts_with(file))
+}
+
+/// The bits a register can hold.
+fn held(register: &str) -> Bitset {
+    if register.starts_with('r') { low(64) } else { EVERY }
+}
+
+/// What a caller looks at of `e`, returned in a vector register. `double` and `__m128d`
+/// come back in the same one, so what writes it says which: a path that computes one
+/// number (`sqrtsd`, a load of eight bytes) returns a number, and the rest of the register
+/// is nobody's. A path that writes all of it returns all of it, and so does one that
+/// moves a lane between registers: a compiler copies a `double` with `movaps`, and writes
+/// `movsd xmm0, xmm1` for the merge it is.
+fn returned_lanes(e: &MicroExpr, defs: &HashMap<&str, Def>) -> Bitset {
+    #[derive(Default)]
+    struct Written<'b> {
+        names: Vec<&'b str>,
+        whole: bool,
+        lane: Bitset,
+    }
+    fn write<'b>(e: &'b MicroExpr, out: &mut Written<'b>) {
+        let wide = |e: &MicroExpr| matches!(e, MicroExpr::Load { bits, .. } if *bits > 64);
+        if let Some((_, value, bits)) = lane_merge(e) {
+            match value {
+                MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } if scalar_result(name, true).is_some() => out.lane |= low(bits),
+                _ => out.whole = true,
+            }
+            return;
+        }
+        match e {
+            MicroExpr::Var(v) => out.names.push(v),
+            MicroExpr::Load { bits, .. } | MicroExpr::Cast { bits, .. } if *bits <= 64 => out.lane |= low(*bits),
+            // The sign turned over or cleared: the mask is as wide as the register whatever it is for.
+            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) if !(wide(l) && wide(r)) => {
+                [l, r].into_iter().filter(|x| !wide(x)).for_each(|x| write(x, out));
+            }
+            MicroExpr::Unary(_, x) => write(x, out),
+            MicroExpr::Select { a, b, .. } => [a, b].into_iter().for_each(|x| write(x, out)),
+            MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => match scalar_result(name, false) {
+                Some(bits) => out.lane |= low(bits),
+                None => out.whole = true,
+            },
+            // Not said here: what a call gave back, a constant that is one either way.
+            MicroExpr::Call { .. } | MicroExpr::Const { .. } | MicroExpr::Unknown(_) => {}
+            _ => out.whole = true,
+        }
+    }
+    if !matches!(e, MicroExpr::Var(v) if is_vector(root(v))) {
+        return EVERY;
+    }
+    let mut out = Written::default();
+    let mut met = HashSet::new();
+    write(e, &mut out);
+    while let Some(v) = out.names.pop() {
+        if !met.insert(v) {
+            continue;
+        }
+        match defs.get(v) {
+            _ if !is_vector(root(v)) => out.lane |= held(root(v)),
+            Some(Def::Value(e)) => write(e, &mut out),
+            Some(Def::Phi(p)) => out.names.extend(p.inputs.iter().map(|i| i.value.as_str())),
+            None => {}
+        }
+    }
+    if out.whole || out.lane == 0 { EVERY } else { out.lane }
+}
+
+/// `blocks` with every write of one lane whose rest nothing reads as the value it writes,
+/// and one over a register that held nothing above the lane as well: `pxor xmm0,xmm0;
+/// cvtsi2sd xmm0,esi` is the number in every bit. Done on the blocks as they are built, so
+/// a merge past here is one the function's answer depends on.
+pub(crate) fn settle_lanes(blocks: &mut [SsaBlock], sp: Option<&str>, returned: Returned) {
+    let narrows = |s: &crate::ssa::SsaStmt| matches!(&s.stmt, MicroStmt::Assign { value, .. } if lane_merge(value).is_some() || low_half(value).is_some());
+    if !blocks.iter().any(|b| b.stmts.iter().any(narrows)) {
+        return;
+    }
+    let seen = looked_at(blocks, sp, Arguments::Whole, returned);
+    let defs = defs_of(blocks);
+    let mut settled = Vec::new();
+    for (bi, b) in blocks.iter().enumerate() {
+        for (si, s) in b.stmts.iter().enumerate() {
+            let MicroStmt::Assign { dst, value } = &s.stmt else { continue };
+            let d = seen.get(dst.as_str()).copied().unwrap_or(0);
+            let new = lane_seen(value, d).or_else(|| match lane_merge(value) {
+                Some((kept, written, bits)) => (nothing_above(kept, bits, &defs, 8) && nothing_above(written, bits, &defs, 8)).then(|| written.clone()),
+                None => low_half(value).filter(|x| nothing_above(x, 64, &defs, 8)).cloned(),
+            });
+            settled.extend(new.map(|new| (bi, si, dst.clone(), new)));
+        }
+    }
+    for (bi, si, dst, value) in settled {
+        blocks[bi].stmts[si].stmt = MicroStmt::Assign { dst, value };
+    }
+}
+
+/// Whether every bit of `e` above the lowest `bits` is zero, looking back through at most
+/// `depth` definitions.
+fn nothing_above(e: &MicroExpr, bits: Bits, defs: &HashMap<&str, Def>, depth: u8) -> bool {
+    if let Some((kept, value, lane)) = lane_merge(e) {
+        return nothing_above(kept, bits, defs, depth) && (lane <= bits || nothing_above(value, bits, defs, depth));
+    }
+    if let Some(x) = low_half(e) {
+        return bits >= 64 || nothing_above(x, bits, defs, depth);
+    }
+    match e {
+        MicroExpr::Const { .. } => constant(e).is_some_and(|c| c & !low(bits) == 0),
+        MicroExpr::Load { bits: read, signed: false, .. } | MicroExpr::Cast { bits: read, signed: false, .. } => *read <= bits,
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => scalar_result(name, true).is_some_and(|n| n <= bits),
+        MicroExpr::Var(v) if held(root(v)) & !low(bits) == 0 => true,
+        MicroExpr::Var(v) if depth > 0 => match defs.get(v.as_str()) {
+            Some(Def::Value(e)) => nothing_above(e, bits, defs, depth - 1),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Add `d` to what is looked at of `v`, and put `v` up to be followed when it grew.
@@ -286,7 +460,7 @@ fn note<'b>(seen: &mut HashMap<&'b str, Bitset>, again: &mut Vec<&'b str>, v: &'
 /// Every definition whose value holds something none of its readers looks at, and
 /// its value without that: the block, the statement, the value. `returned` is how
 /// much of what it returns the function defines.
-pub(crate) fn unseen_parts(blocks: &[SsaBlock], sp: Option<&str>, returned: Bits) -> Vec<(usize, usize, MicroExpr)> {
+pub(crate) fn unseen_parts(blocks: &[SsaBlock], sp: Option<&str>, returned: Returned) -> Vec<(usize, usize, MicroExpr)> {
     let seen = looked_at(blocks, sp, Arguments::Whole, returned);
     let mut out = Vec::new();
     for (bi, b) in blocks.iter().enumerate() {
@@ -313,6 +487,9 @@ fn partial_write<'e>(e: &'e MicroExpr, register: &str) -> Option<(&'e str, Bitse
 
 /// What `e` writes over part of a value `nobodys` says is no value.
 pub(crate) fn written_over(e: &MicroExpr, nobodys: &impl Fn(&str) -> bool) -> Option<MicroExpr> {
+    if let Some((MicroExpr::Var(kept), written, _)) = lane_merge(e) {
+        return nobodys(kept).then(|| written.clone());
+    }
     let MicroExpr::Binary(BinOp::Or, old, written) = e else { return None };
     let MicroExpr::Binary(BinOp::And, x, keep) = old.as_ref() else { return None };
     let (MicroExpr::Var(x), MicroExpr::Const { .. }) = (x.as_ref(), keep.as_ref()) else { return None };
@@ -365,7 +542,7 @@ pub(crate) fn kept_only_for_calls<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, 
     for (target, argument, x, bits) in folded {
         goes.extend(entries_behind(&from, x).into_iter().map(|entry| KeptForCall { entry, target, argument, bits }));
     }
-    let seen = looked_at(blocks, sp, Arguments::Unasked, Bits::MAX);
+    let seen = looked_at(blocks, sp, Arguments::Unasked, Returned::Bits(Bits::MAX));
     let mut without = blocks.to_vec();
     for (bi, si, dst, x, bits, written) in writes {
         if seen.get(dst.as_str()).is_some_and(|d| d & bits != 0) {
@@ -477,7 +654,7 @@ fn into_calls<'b>(blocks: &'b [SsaBlock], from: &'b str, bits: Bitset) -> Vec<(&
 
 /// The bits `blocks` look at of a value, what they pass to calls left out.
 pub(crate) fn looked_at_unasked<'b>(blocks: &'b [SsaBlock], sp: Option<&str>) -> impl Fn(&str) -> Bitset + 'b {
-    let seen = looked_at(blocks, sp, Arguments::Unasked, Bits::MAX);
+    let seen = looked_at(blocks, sp, Arguments::Unasked, Returned::Bits(Bits::MAX));
     move |v| seen.get(v).copied().unwrap_or(0)
 }
 
@@ -564,7 +741,7 @@ mod tests {
             let vars = [rng.next(), rng.next(), rng.next()];
             let want = run(&before, &vars);
             let mut after = before.clone();
-            for (b, i, new) in unseen_parts(&before, None, Bits::MAX) {
+            for (b, i, new) in unseen_parts(&before, None, Returned::Bits(Bits::MAX)) {
                 if let MicroStmt::Assign { value, .. } = &mut after[b].stmts[i].stmt {
                     *value = new;
                 }
@@ -572,7 +749,7 @@ mod tests {
             }
             assert_eq!(run(&after, &vars), want, "dropping it changed what is looked at: {before:#?}\n{after:#?}");
             // And a bit said to be looked at by nothing can be anything.
-            let seen = looked_at(&before, None, Arguments::Whole, Bits::MAX);
+            let seen = looked_at(&before, None, Arguments::Whole, Returned::Bits(Bits::MAX));
             let other: Vec<u64> = (0..3)
                 .map(|i| {
                     let kept = seen.get(format!("v{i}.0").as_str()).copied().unwrap_or(0) as u64;
@@ -583,5 +760,48 @@ mod tests {
             assert_eq!(run(&before, &other), want, "a bit said to be unseen was looked at: {seen:x?}\n{before:#?}");
         }
         assert!(dropped > 200 && unseen > 2_000, "the cases reach the rule: {dropped} dropped, {unseen} variables in part unseen");
+    }
+
+    /// Every reader of a lane [`vector_reads`] knows, over registers whose other bits are
+    /// changed: what is demanded of the answer stays. The operations are the ones a test
+    /// of their own holds to the processor.
+    #[test]
+    fn a_lane_said_to_be_unread_can_hold_anything() {
+        let readers: [(&str, &[i128]); 22] = [
+            ("addsd", &[]), ("mulss", &[]), ("sqrtsd", &[]), ("sqrtss", &[]), ("cvtss2sd", &[]), ("cvtsd2ss", &[]), ("cvttsd2si", &[]), ("cvtss2si32", &[]),
+            ("roundsd", &[1]), ("movsd", &[]), ("movss", &[]), ("movq", &[]), ("cvtps2pd", &[]), ("cvtdq2pd", &[]), ("unpcklps", &[]), ("unpckhpd", &[]),
+            ("punpcklbw", &[]), ("punpckhwd", &[]), ("shufps", &[0x1b]), ("pshufd", &[0x72]), ("fcmp_olt_sd", &[]), ("fcmpmask_ult_ss", &[]),
+        ];
+        let one = |name: &str| scalar_result(name, true).is_some() || ["cvt", "movq", "pshufd"].iter().any(|p| name[2..].starts_with(p));
+        let answer = |name: &str, args: &[MicroExpr], [a, b]: [u128; 2]| {
+            [false, true].iter().rev().fold(0u128, |acc, high| {
+                let e = MicroExpr::intrinsic(name, args.to_vec());
+                let e = if *high { MicroExpr::intrinsic("__psrldq", vec![e, MicroExpr::constant(8, 8)]) } else { e };
+                let blocks = body(e, u64::MAX);
+                let mut emu = Emulator::new(&blocks, None);
+                emu.set_var_wide("v0.0", a).set_var_wide("v1.0", b);
+                acc << 64 | u128::from(emu.run().expect("the operation is modelled").ret.expect("a value"))
+            })
+        };
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for (name, selectors) in readers {
+            let name = format!("__{name}");
+            let mut args = vec![MicroExpr::var("v0.0")];
+            args.extend((!one(&name)).then(|| MicroExpr::var("v1.0")));
+            args.extend(selectors.iter().map(|&c| MicroExpr::constant(c, 8)));
+            let mut free = 0;
+            for _ in 0..200 {
+                let mut wide = || u128::from(rng.next()) << 64 | u128::from(rng.next());
+                let (held, other, d) = ([wide(), wide()], [wide(), wide()], wide() & [low(32), low(64), !low(64), EVERY][(wide() % 4) as usize]);
+                let mut changed = held;
+                for at in 0..args.len() - selectors.len() {
+                    let read = vector_reads(&name, &args, at, d);
+                    free += read.count_zeros();
+                    changed[at] = held[at] & read | other[at] & !read;
+                }
+                assert_eq!(answer(&name, &args, held) & d, answer(&name, &args, changed) & d, "{name} reads more of {held:x?} than it is said to, for {d:x}");
+            }
+            assert!(free > 0, "{name}: nothing is said to be unread");
+        }
     }
 }

@@ -17,6 +17,9 @@
 //! [`FLAGS_VAR`], which is what makes SSA construction able to detect a stale
 //! compare instead of silently reusing one (see `microir.rs` module docs).
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
 use iced_x86::{CodeSize, Decoder, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::insn::DecodedInsn;
@@ -362,26 +365,6 @@ fn intr_unary(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
     smart_write(instr, 0, MicroExpr::intrinsic(name, vec![src]), out);
 }
 
-/// The same, for an instruction whose integer source is **signed**.
-///
-/// `cvtsi2sd xmm0, eax` converts a *signed* 32-bit integer. Read the operand
-/// the ordinary way and the 32-bit register arrives zero-extended, so -1
-/// converts to 4294967295 — an answer that is wrong by 2^32 and looks like a
-/// number rather than a fault. The same signed/unsigned split has now bitten in
-/// three places (compare predicates, memory operands, and here), which is why
-/// `signed_view` exists rather than three inline casts.
-fn intr_unary_signed(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
-    let src = signed_view(smart_read(instr, 1));
-    smart_write(instr, 0, MicroExpr::intrinsic(name, vec![src]), out);
-}
-
-/// [`vec_intr_unary`] for a VEX conversion whose integer source is signed.
-fn vec_intr_unary_signed(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
-    let last = instr.op_count().saturating_sub(1);
-    let src = signed_view(smart_read(instr, last));
-    smart_write(instr, 0, MicroExpr::intrinsic(name, vec![src]), out);
-}
-
 /// Sign-extend the accumulator's low `from` bits into the accumulator sub-
 /// register `dst` — the `cbw`/`cwde`/`cdqe` family. The inner cast reinterprets
 /// the low `from` bits, the outer sign-extends to `dst`'s width, so it renders
@@ -507,8 +490,8 @@ fn vec_intr_accum(instr: &Instruction, name: &str, out: &mut Vec<MicroStmt>) {
 }
 
 /// What a vector instruction does with its operands: how [`lift`] reads one.
-#[derive(Clone, Copy)]
-enum VectorForm {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VectorForm {
     /// A copy of all of it, from or to memory or a register.
     Move,
     /// An operation on bits, which no lane divides: exact, and no intrinsic.
@@ -519,9 +502,13 @@ enum VectorForm {
     AndNot,
     /// A named operation over every source, an immediate too: [`vec_sources`].
     Sources,
-    /// A named operation over the last operand. In the VEX spelling the middle one is
-    /// where the lanes not written come from, which this model has no name for.
+    /// A named operation over the last operand.
     Source,
+    /// One lane of each source, under the rest of the first.
+    Scalar,
+    /// A number computed of one lane of the last register or memory operand, under the rest of what the destination held or, in
+    /// the VEX spelling, of the middle operand: [`write_lane`].
+    ScalarOf,
 }
 
 /// The vector instructions, a row each: the legacy spelling, the VEX one, and the EVEX
@@ -538,7 +525,17 @@ macro_rules! vector_forms {
                 _ => return None,
             })
         }
+
+        /// What [`mnemonic_intrinsic`] calls each of them.
+        static VECTOR_NAMES: LazyLock<HashMap<String, VectorForm>> = LazyLock::new(|| {
+            [$($((mnemonic_intrinsic(Mnemonic::$legacy), VectorForm::$form), $((mnemonic_intrinsic(Mnemonic::$vex), VectorForm::$form),)+)+)+].into_iter().collect()
+        });
     };
+}
+
+/// The row of an intrinsic's name, for [`crate::lanes`].
+pub(crate) fn form_named(name: &str) -> Option<VectorForm> {
+    VECTOR_NAMES.get(name).copied()
 }
 
 vector_forms! {
@@ -559,12 +556,18 @@ vector_forms! {
     AndNot {
         Pandn Vpandn Vpandnd Vpandnq, Andnps Vandnps, Andnpd Vandnpd,
     }
+    Scalar {
+        Addsd Vaddsd, Addss Vaddss, Subsd Vsubsd, Subss Vsubss, Mulsd Vmulsd, Mulss Vmulss, Divsd Vdivsd,
+        Divss Vdivss, Minsd Vminsd, Minss Vminss, Maxsd Vmaxsd, Maxss Vmaxss,
+    }
+    ScalarOf {
+        Sqrtsd Vsqrtsd, Sqrtss Vsqrtss, Rsqrtss Vrsqrtss, Rcpss Vrcpss, Cvtsd2ss Vcvtsd2ss, Cvtss2sd Vcvtss2sd,
+        Roundsd Vroundsd, Roundss Vroundss,
+    }
     Sources {
-        // Scalar and packed floating arithmetic.
-        Addsd Vaddsd, Addss Vaddss, Addpd Vaddpd, Addps Vaddps, Subsd Vsubsd, Subss Vsubss, Subpd Vsubpd,
-        Subps Vsubps, Mulsd Vmulsd, Mulss Vmulss, Mulpd Vmulpd, Mulps Vmulps, Divsd Vdivsd, Divss Vdivss,
-        Divpd Vdivpd, Divps Vdivps, Minsd Vminsd, Minss Vminss, Minpd Vminpd, Minps Vminps, Maxsd Vmaxsd,
-        Maxss Vmaxss, Maxpd Vmaxpd, Maxps Vmaxps,
+        // Packed floating arithmetic.
+        Addpd Vaddpd, Addps Vaddps, Subpd Vsubpd, Subps Vsubps, Mulpd Vmulpd, Mulps Vmulps, Divpd Vdivpd,
+        Divps Vdivps, Minpd Vminpd, Minps Vminps, Maxpd Vmaxpd, Maxps Vmaxps,
         // Packed integer arithmetic: wrapping, saturating, products, averages, extremes.
         Paddb Vpaddb, Paddw Vpaddw, Paddd Vpaddd, Paddq Vpaddq, Psubb Vpsubb, Psubw Vpsubw, Psubd Vpsubd,
         Psubq Vpsubq, Paddsb Vpaddsb, Paddsw Vpaddsw, Paddusb Vpaddusb, Paddusw Vpaddusw, Psubsb Vpsubsb,
@@ -593,7 +596,7 @@ vector_forms! {
         Psllw Vpsllw, Pslld Vpslld, Psllq Vpsllq, Psrlw Vpsrlw, Psrld Vpsrld, Psrlq Vpsrlq, Psraw Vpsraw,
         Psrad Vpsrad, Pslldq Vpslldq, Psrldq Vpsrldq,
         // Rounding, whose mode is an operand.
-        Roundsd Vroundsd, Roundss Vroundss, Roundpd Vroundpd, Roundps Vroundps,
+        Roundpd Vroundpd, Roundps Vroundps,
     }
     Source {
         // Lanes widened or repeated.
@@ -603,10 +606,9 @@ vector_forms! {
         // The sign of every lane, gathered into a general register.
         Pmovmskb Vpmovmskb, Movmskps Vmovmskps, Movmskpd Vmovmskpd,
         // A square root, and the processor's own approximation of a reciprocal.
-        Sqrtsd Vsqrtsd, Sqrtss Vsqrtss, Sqrtpd Vsqrtpd, Sqrtps Vsqrtps, Rsqrtss Vrsqrtss, Rsqrtps Vrsqrtps,
-        Rcpss Vrcpss, Rcpps Vrcpps,
+        Sqrtpd Vsqrtpd, Sqrtps Vsqrtps, Rsqrtps Vrsqrtps, Rcpps Vrcpps,
         // Between widths, and between a float and an integer.
-        Cvtsd2ss Vcvtsd2ss, Cvtss2sd Vcvtss2sd, Cvtps2pd Vcvtps2pd, Cvtpd2ps Vcvtpd2ps, Cvtdq2ps Vcvtdq2ps,
+        Cvtps2pd Vcvtps2pd, Cvtpd2ps Vcvtpd2ps, Cvtdq2ps Vcvtdq2ps,
         Cvtps2dq Vcvtps2dq, Cvttps2dq Vcvttps2dq, Cvtdq2pd Vcvtdq2pd, Cvtpd2dq Vcvtpd2dq,
         Cvttpd2dq Vcvttpd2dq,
         // The absolute value of every lane.
@@ -634,10 +636,27 @@ fn lift_vector_form(instr: &Instruction, out: &mut Vec<MicroStmt>) -> bool {
         VectorForm::Or => vec_binop(instr, BinOp::Or, out),
         VectorForm::And => vec_binop(instr, BinOp::And, out),
         VectorForm::AndNot => vec_andn(instr, out),
-        VectorForm::Sources => vec_intr(instr, &mnemonic_intrinsic(mn), out),
+        VectorForm::Sources | VectorForm::Scalar => vec_intr(instr, &mnemonic_intrinsic(mn), out),
+        VectorForm::ScalarOf => {
+            let first = if instr.encoding() == EncodingKind::Legacy { 1 } else { 2 };
+            let args = (first..instr.op_count()).map(|i| smart_read(instr, i)).collect();
+            write_lane(instr, MicroExpr::intrinsic(mnemonic_intrinsic(mn), args), out);
+        }
         VectorForm::Source => vec_intr_unary(instr, &mnemonic_intrinsic(mn), out),
     }
     true
+}
+
+/// Write `value`, one number, to the low lane of the vector register operand 0 names. The
+/// rest of it stays: what it held in the legacy spelling, the middle operand's in the VEX
+/// one. Stated as the merge the processor makes, `__movsd(kept, value)`: written as a
+/// whole copy, `cvtsi2sd xmm0,esi; movups [rdi],xmm0` stored zeroes for the upper eight
+/// bytes it had loaded, and nothing said so. Where nothing reads them the merge goes
+/// again ([`crate::lanes`]).
+fn write_lane(instr: &Instruction, value: MicroExpr, out: &mut Vec<MicroStmt>) {
+    let kept = smart_read(instr, u32::from(instr.encoding() != EncodingKind::Legacy));
+    let merge = if format!("{:?}", instr.mnemonic()).ends_with("ss") { "__movss" } else { "__movsd" };
+    smart_write(instr, 0, MicroExpr::intrinsic(merge, vec![kept, value]), out);
 }
 
 /// A fused multiply-add of any of its 48 spellings (`vfmadd132ps`,
@@ -1691,9 +1710,19 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         }
         // Int↔FP conversions (scalar and packed): `dst = __cvt*(src)`.
         // The integer source of `cvtsi2*` is signed; everything else in this
-        // family converts between forms that carry their own sign.
-        Mnemonic::Cvtsi2sd | Mnemonic::Cvtsi2ss => {
-            intr_unary_signed(&instr, &mnemonic_intrinsic(mn), &mut out)
+        // family converts between forms that carry their own sign. Read the ordinary
+        // way, the 32-bit register of `cvtsi2sd xmm0, eax` arrives zero-extended and
+        // -1 converts to 4294967295: wrong by 2^32, and it looks like a number.
+        Mnemonic::Cvtsi2sd | Mnemonic::Cvtsi2ss | Mnemonic::Vcvtsi2sd | Mnemonic::Vcvtsi2ss => {
+            let integer = signed_view(smart_read(&instr, instr.op_count() - 1));
+            let number = MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![integer]);
+            // The VEX spelling takes the rest from its middle operand, and that is not
+            // said: known, and held as a gap by the test that asks the processor.
+            if instr.encoding() == EncodingKind::Legacy {
+                write_lane(&instr, number, &mut out)
+            } else {
+                smart_write(&instr, 0, number, &mut out)
+            }
         }
         // Float to a signed integer, named at the destination's width. Out of range
         // (NaN included) the processor writes the width's own "integer indefinite":
@@ -1715,11 +1744,6 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let name = if op_bits(&instr, 0) == 32 { format!("{name}32") } else { name };
             intr_unary(&instr, &name, &mut out)
         }
-        // …and their VEX/EVEX spellings, where the extra operand is only the
-        // merge source for the lanes the conversion does not write.
-        Mnemonic::Vcvtsi2sd | Mnemonic::Vcvtsi2ss => {
-            vec_intr_unary_signed(&instr, &mnemonic_intrinsic(mn), &mut out)
-        }
         // Scalar / cross-domain moves (`movss`/`movsd`/`movd`/`movq`). Only lift
         // when a vector register is actually involved — that disambiguates the
         // SSE scalar `movsd` from the string `movsd`, which has no xmm operand
@@ -1740,18 +1764,22 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
                 // The string `movsd` — no xmm operand, entirely different
                 // instruction — must stay opaque.
                 lift_opaque(arch, insn, mn, &mut out);
-            } else if instr.op_count() == 3 {
-                // The VEX *merge* form `vmovsd xmm0, xmm1, xmm2`: the result is
-                // the scalar from `op2` over the upper lanes of `op1`. This model
-                // gives a vector register one name and no lanes, so it cannot
-                // express that merge — an intrinsic states the dependency on both
-                // sources without claiming the value is either one of them.
-                let hi = smart_read(&instr, 1);
-                let lo = smart_read(&instr, 2);
-                smart_write(&instr, 0, MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![hi, lo]), &mut out);
             } else {
-                let src = smart_read(&instr, 1);
-                smart_write(&instr, 0, src, &mut out);
+                // Between two registers `movsd xmm0, xmm1` and the VEX `vmovsd xmm0,
+                // xmm2, xmm1` replace the low lane alone, `movq xmm0, xmm1` clears what is
+                // above it, and none is a copy. From memory each clears the rest, as a load
+                // of the lane does.
+                let last = instr.op_count() - 1;
+                let src = smart_read(&instr, last);
+                let between = [0, last].iter().all(|&i| instr.op_kind(i) == OpKind::Register && is_vector_reg(instr.op_register(i)));
+                let value = match mn {
+                    _ if !between => src,
+                    Mnemonic::Movq | Mnemonic::Vmovq => MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![src]),
+                    // The register before the last one: the destination itself, or the VEX
+                    // spelling's middle operand.
+                    _ => MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![smart_read(&instr, last - 1), src]),
+                };
+                smart_write(&instr, 0, value, &mut out);
             }
         }
         // Instructions with no effect this model can observe. `endbr64` is a CET

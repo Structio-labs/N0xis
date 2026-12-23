@@ -1214,7 +1214,14 @@ fn intrinsic(
         }
         _ => {
             return packed(name, args)
-                .or_else(|| scalar_float(name, args).map(u128::from))
+                .or_else(|| {
+                    let lane = scalar_float(name, args).map(u128::from)?;
+                    // Under the rest of the first operand, for an operation that has one.
+                    match n0xis_arch::scalar_result(name, false) {
+                        Some(bits) if n0xis_arch::scalar_result(name, true).is_none() => Some((args.first()? >> bits << bits) | (lane & ((1 << bits) - 1))),
+                        _ => Some(lane),
+                    }
+                })
                 .ok_or_else(gap);
         }
     }))
@@ -1312,6 +1319,48 @@ fn packed(name: &str, args: &[u128]) -> Option<u128> {
             _ => return None,
         };
         return Some(unpack(a?, b?, bits, high));
+    }
+    // Moves of one lane, and of half a register: `movhlps` from the upper half of the
+    // second operand, the rest into the upper half of the first or the lower. To memory
+    // each takes one operand and gives the half it stores.
+    let half = |v: u128, high: bool| if high { v >> 64 } else { v & u128::from(u64::MAX) };
+    match (rest, b) {
+        ("movsd", Some(b)) => return Some((a? >> 64 << 64) | half(b, false)),
+        ("movss", Some(b)) => return Some((a? >> 32 << 32) | (b & 0xffff_ffff)),
+        ("movq", _) => return Some(half(a?, false)),
+        ("movlps" | "movlpd", None) => return Some(half(a?, false)),
+        ("movhps" | "movhpd", None) => return Some(half(a?, true)),
+        ("movlps" | "movlpd", Some(b)) => return Some((a? >> 64 << 64) | half(b, false)),
+        ("movhps" | "movhpd" | "movlhps", Some(b)) => return Some(half(a?, false) | half(b, false) << 64),
+        ("movhlps", Some(b)) => return Some((a? >> 64 << 64) | half(b, true)),
+        ("roundpd", Some(mode)) => return Some(from_lanes(&lanes(a?, 64).iter().map(|&x| u128::from(round_to(f64::from_bits(x as u64), mode as u64).to_bits())).collect::<Vec<_>>(), 64)),
+        ("roundps", Some(mode)) => return Some(from_lanes(&lanes(a?, 32).iter().map(|&x| u128::from((round_to(f64::from(f32::from_bits(x as u32)), mode as u64) as f32).to_bits())).collect::<Vec<_>>(), 32)),
+        _ => {}
+    }
+    // Conversions lane by lane: from the lower half where the result is wider, into it
+    // where it is narrower.
+    if let Some((from, to)) = rest.strip_prefix("cvtt").or_else(|| rest.strip_prefix("cvt")).and_then(|c| c.split_once('2'))
+        && let (Some(read), Some(written)) = (number_bits(from), number_bits(to))
+    {
+        let rounded = |x: f64| if rest.starts_with("cvtt") { x.trunc() } else { x.round_ties_even() };
+        let count = (128 / read.max(written)) as usize;
+        let converted: Vec<u128> = lanes(a?, read)
+            .into_iter()
+            .take(count)
+            .map(|x| {
+                let number = match from {
+                    "dq" => f64::from(x as u32 as i32),
+                    "ps" => f64::from(f32::from_bits(x as u32)),
+                    _ => f64::from_bits(x as u64),
+                };
+                u128::from(match to {
+                    "dq" => to_int(rounded(number), 32),
+                    "ps" => u64::from((number as f32).to_bits()),
+                    _ => number.to_bits(),
+                })
+            })
+            .collect();
+        return Some(from_lanes(&converted, written));
     }
     // The floating-point spelling of the same two instructions.
     if let Some(k) = rest.strip_prefix("unpckl").or_else(|| rest.strip_prefix("unpckh")) {
@@ -1604,9 +1653,6 @@ fn scalar_float(name: &str, args: &[u128]) -> Option<u64> {
     let b = args.get(1).copied().map(|v| v as u64);
     let d = |v: Option<u64>| v.map(f64::from_bits);
     let f = |v: Option<u64>| v.map(|x| f32::from_bits(x as u32));
-    // A 32-bit result merged into the low 64 bits of the destination, which is
-    // the operand this model has.
-    let merge32 = |dst: Option<u64>, r: f32| Some((dst? & 0xffff_ffff_0000_0000) | u64::from(r.to_bits()));
 
     // The branchless form writes a **mask**, not a boolean: all-ones or
     // all-zeros in the lanes it computes, which is what makes it usable as an
@@ -1619,11 +1665,10 @@ fn scalar_float(name: &str, args: &[u128]) -> Option<u64> {
             return None;
         }
         let taken = scalar_float(&format!("__fcmp_{rest}"), args)? != 0;
-        return Some(if width == "sd" {
-            if taken { u64::MAX } else { 0 }
-        } else {
-            let low = if taken { 0xffff_ffffu64 } else { 0 };
-            (a? & 0xffff_ffff_0000_0000) | low
+        return Some(match (taken, width) {
+            (false, _) => 0,
+            (true, "sd") => u64::MAX,
+            (true, _) => 0xffff_ffff,
         });
     }
 
@@ -1664,13 +1709,15 @@ fn scalar_float(name: &str, args: &[u128]) -> Option<u64> {
         "__minsd" => { let (x, y) = (d(a)?, d(b)?); if x < y { x } else { y }.to_bits() }
         "__maxsd" => { let (x, y) = (d(a)?, d(b)?); if x > y { x } else { y }.to_bits() }
         "__sqrtsd" => d(a)?.sqrt().to_bits(),
-        "__addss" => merge32(a, f(a)? + f(b)?)?,
-        "__subss" => merge32(a, f(a)? - f(b)?)?,
-        "__mulss" => merge32(a, f(a)? * f(b)?)?,
-        "__divss" => merge32(a, f(a)? / f(b)?)?,
-        "__minss" => { let (x, y) = (f(a)?, f(b)?); merge32(a, if x < y { x } else { y })? }
-        "__maxss" => { let (x, y) = (f(a)?, f(b)?); merge32(a, if x > y { x } else { y })? }
-        "__sqrtss" => merge32(a, f(a)?.sqrt())?,
+        "__addss" => u64::from((f(a)? + f(b)?).to_bits()),
+        "__subss" => u64::from((f(a)? - f(b)?).to_bits()),
+        "__mulss" => u64::from((f(a)? * f(b)?).to_bits()),
+        "__divss" => u64::from((f(a)? / f(b)?).to_bits()),
+        "__minss" => { let (x, y) = (f(a)?, f(b)?); u64::from(if x < y { x } else { y }.to_bits()) }
+        "__maxss" => { let (x, y) = (f(a)?, f(b)?); u64::from(if x > y { x } else { y }.to_bits()) }
+        "__sqrtss" => u64::from(f(a)?.sqrt().to_bits()),
+        "__roundsd" => round_to(d(a)?, b?).to_bits(),
+        "__roundss" => u64::from((round_to(f64::from(f(a)?), b?) as f32).to_bits()),
         // Conversions. The integer source of `cvtsi2*` is signed — the lift
         // reads it that way, so the value arriving here already is.
         "__cvtsi2sd" => ((a? as i64) as f64).to_bits(),
@@ -1692,6 +1739,26 @@ fn scalar_float(name: &str, args: &[u128]) -> Option<u64> {
         "__cvtss2si32" => to_int(f64::from(f(a)?).round_ties_even(), 32),
         _ => return None,
     })
+}
+
+/// The width of a lane of the packed numbers a conversion's name says.
+fn number_bits(kind: &str) -> Option<u32> {
+    match kind {
+        "dq" | "ps" => Some(32),
+        "pd" => Some(64),
+        _ => None,
+    }
+}
+
+/// `value` rounded as the immediate of a `round*` says: to nearest-even, down, up or
+/// toward zero, and by the MXCSR a fresh thread has, which is nearest-even.
+fn round_to(value: f64, mode: u64) -> f64 {
+    match mode & 7 {
+        0 | 4..=7 => value.round_ties_even(),
+        1 => value.floor(),
+        2 => value.ceil(),
+        _ => value.trunc(),
+    }
 }
 
 /// x86's float→signed-integer conversion of a value already rounded to an integer

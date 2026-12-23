@@ -291,8 +291,8 @@ impl Pass for DecompPass {
         let raw = ssa.blocks.clone();
         crate::callee::settle_call_args(ctx, &cfg, &mut ssa.blocks, &raw, &params, &mut format_strings);
         crate::callee::settle_call_args(ctx, &cfg, &mut opt.blocks, &raw, &params, &mut format_strings);
-        let returned = opt.raw_flow.returns.defines.filter(|d| !d.whole && !opt.float_return).map_or(n0xis_arch::Bits::MAX, |d| d.bits);
-        crate::optimize::drop_unseen_bits(&mut opt.blocks, ctx.arch.stack_pointer(), returned);
+        let returned = opt.raw_flow.returns.defines.filter(|d| !d.whole).map_or(n0xis_arch::Bits::MAX, |d| d.bits);
+        crate::optimize::drop_unseen_bits(&mut opt.blocks, ctx.arch.stack_pointer(), crate::demand::Returned::of(opt.float_return, returned));
         let stack_params = types.signature.params.iter().filter(|p| p.reg.is_empty()).count();
         for blocks in [&mut ssa.blocks, &mut opt.blocks] {
             crate::stack_args::name_params(ctx, blocks, stack_params);
@@ -1998,6 +1998,52 @@ mod tests {
         // mov %rsi,%rax; lock cmpxchg %edx,(%rdi); ret: here the caller does.
         let seen = decomp(vec![0x48, 0x89, 0xf0, 0xf0, 0x0f, 0xb1, 0x17, 0xc3], DecompStyle::Ssa).pseudo.join("\n");
         assert!(seen.contains(" ? "), "{seen}");
+    }
+
+    /// `cvtsi2sd xmm0,esi` writes eight bytes of sixteen. Stored whole after it, the other
+    /// eight are what the register held; stored or returned as the number, it is the number.
+    /// It was printed as the number in both, which stored zeroes over what had been loaded.
+    #[test]
+    fn a_write_of_one_lane_keeps_the_rest_where_it_is_read() {
+        let text = |code: &[u8]| decomp(code.to_vec(), DecompStyle::Ssa).pseudo.join("\n");
+        let load = [0x0f, 0x10, 0x07]; // movups xmm0,[rdi]
+        let store = [0x0f, 0x11, 0x07, 0xc3]; // movups [rdi],xmm0; ret
+        let convert: &[u8] = &[0xf2, 0x0f, 0x2a, 0xc6]; // cvtsi2sd xmm0,esi
+        // The instruction, and what is stored: movsd, movss, movq between registers.
+        let writes: [(&[u8], &str); 5] = [
+            (convert, "__movsd("),
+            (&[0xf3, 0x0f, 0x51, 0xc2], "__movss("), // sqrtss xmm0,xmm2
+            (&[0xf2, 0x0f, 0x10, 0xc2], "__movsd("),
+            (&[0xf3, 0x0f, 0x10, 0xc2], "__movss("),
+            (&[0xf3, 0x0f, 0x7e, 0xc2], "__movq("),
+        ];
+        for (insn, merge) in writes {
+            let body = text(&[&load, insn, &store].concat());
+            assert!(body.contains(merge), "{merge} is not said: {body}");
+            // movsd [rdi],xmm0 or movss: only the lane.
+            let low = [if merge == "__movss(" { 0xf3 } else { 0xf2 }, 0x0f, 0x11, 0x07, 0xc3];
+            let body = text(&[&load, insn, &low].concat());
+            assert!(!body.contains("__mov"), "nothing reads the rest: {body}");
+        }
+        // The register was cleared before it: the number is all of it.
+        let body = text(&[&[0x66, 0x0f, 0xef, 0xc0], convert, &store].concat());
+        assert!(body.contains("__cvtsi2sd(") && !body.contains("__mov"), "{body}");
+        // Returned: a function that computes a number returns one, whatever is above it.
+        let body = text(&[convert, &[0xc3]].concat());
+        assert!(body.contains("return __cvtsi2sd(") && !body.contains("__mov") && !body.contains("xmm0"), "{body}");
+        // A lane moved between registers is the merge a compiler writes `movsd` for, a `double`
+        // it copies with `movaps`: returned, all of it is.
+        let body = text(&[0xf2, 0x0f, 0x10, 0xc1, 0xc3]);
+        assert!(body.contains("return __movsd("), "{body}");
+        // cvtsi2ss xmm0,esi; movq rax,xmm0; ret: an integer, of which the number is half.
+        let body = text(&[0xf3, 0x0f, 0x2a, 0xc6, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3]);
+        assert!(body.contains("__movss("), "an integer cut to the number in it: {body}");
+        // call +0x100; cvtsi2sd xmm0,ebx; movups [rbx],xmm0; ret: what a call left is no value.
+        let body = text(&[0xe8, 0, 1, 0, 0, 0xf2, 0x0f, 0x2a, 0xc3, 0x0f, 0x11, 0x03, 0xc3]);
+        assert!(body.contains("__cvtsi2sd(") && !body.contains("__mov"), "{body}");
+        // unpckhpd xmm0,xmm0; movsd [rdi],xmm0; ret: the half the conversion left alone.
+        let body = text(&[&load, convert, &[0x66, 0x0f, 0x15, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3]].concat());
+        assert!(body.contains("__movsd("), "{body}");
     }
 
     /// `quality` was the share of instructions lifted, and said 1.0 of a body with a

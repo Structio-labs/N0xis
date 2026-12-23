@@ -228,27 +228,18 @@ fn names_one(e: &MicroExpr) -> bool {
     }
 }
 
-/// The bits of a place that are the instruction's to write. A scalar one writes the lowest
-/// lane of a vector register and leaves the rest of it, which this model has one name for:
-/// of `addss` the lowest 32 bits are compared, of `addsd` the lowest 64.
-fn compared_bits(mnemonic: &str, place: &str) -> u64 {
-    let packed = mnemonic.starts_with('p') || mnemonic.starts_with("vp");
-    match place {
-        "xmm0 high" if !packed && ["ss", "sd"].iter().any(|s| mnemonic.contains(s)) => 0,
-        "xmm0 low" if !packed && mnemonic.ends_with("ss") => 0xffff_ffff,
-        _ => u64::MAX,
-    }
-}
-
 /// What the lift names and the emulator has no answer for, so that nothing here checks
 /// it: by the legacy spelling, and the fused multiply-adds as one. Anything else that
 /// stops being answered fails, and so does one that starts.
 const NOT_ANSWERED: &[&str] = &[
-    "broadcastss", "cvtdq2pd", "cvtdq2ps", "cvtpd2dq", "cvtpd2ps", "cvtph2ps", "cvtps2dq", "cvtps2pd", "cvtps2ph", "cvttpd2dq", "cvttps2dq", "fma", "insertps", "movhlps",
-    "movhpd", "movhps", "movlhps", "movlpd", "movlps", "movsd", "movss", "pblendd", "pbroadcastb", "pbroadcastd", "pbroadcastq", "pbroadcastw", "permilpd", "permilps",
+    "broadcastss", "cvtph2ps", "cvtps2ph", "fma", "insertps", "pblendd", "pbroadcastb", "pbroadcastd", "pbroadcastq", "pbroadcastw", "permilpd", "permilps",
     // A reciprocal: the manual gives a bound for its error and each processor its digits.
-    "rcpps", "rcpss", "roundpd", "roundps", "roundsd", "roundss", "rsqrtps", "rsqrtss",
+    "rcpps", "rcpss", "rsqrtps", "rsqrtss",
 ];
+
+/// Lifted as the number alone: the processor puts it under the rest of the middle operand,
+/// and a body that reads the rest is wrong there. Each has to be wrong here, or it goes.
+const REST_NOT_SAID: &[&str] = &["vcvtsi2sd", "vcvtsi2ss"];
 
 #[test]
 fn a_vector_instruction_computes_what_the_processor_computes() {
@@ -274,6 +265,7 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
     ];
     let mut wrong = Vec::new();
     let mut unanswered = BTreeSet::new();
+    let mut rest_lost = BTreeSet::new();
     let mut checked: BTreeMap<String, usize> = BTreeMap::new();
     let starts = pairs.map(|(a, b)| {
         let memory = [b as u64, (b >> 64) as u64, 0, 0];
@@ -287,10 +279,6 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
                 if starts.iter().zip(&ends).any(|(from, to)| of(from) != of(to)) {
                     wrong.push(format!("{mnemonic} {code:02x?}: the processor writes {place}, the IR does not"));
                 }
-                continue;
-            }
-            let bits = compared_bits(&mnemonic, place);
-            if bits == 0 {
                 continue;
             }
             let lifted = Lifted::new(&code, tail);
@@ -307,7 +295,11 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
                 };
                 *checked.entry(mnemonic.clone()).or_default() += 1;
                 let left = of(to);
-                if answer & bits != left & bits {
+                // The number itself is right, and what stands above it is known not to be.
+                let lane = if mnemonic.ends_with("ss") { 0xffff_ffff } else { u64::MAX };
+                if REST_NOT_SAID.contains(&mnemonic.as_str()) && answer != left && (place == "xmm0 high" || answer & lane == left & lane) {
+                    rest_lost.insert(mnemonic.clone());
+                } else if answer != left {
                     wrong.push(format!("{mnemonic} {code:02x?} {place}: the processor {left:#x}, the IR {answer:#x}, from {:#x} {:#x}", from.xmm0, from.xmm1));
                 }
             }
@@ -317,6 +309,7 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
     eprintln!("not answered: {unanswered:?}");
     assert!(wrong.is_empty(), "{} wrong; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
     assert_eq!(unanswered.iter().map(String::as_str).collect::<Vec<_>>(), NOT_ANSWERED, "what is lifted and checked by nothing");
+    assert_eq!(rest_lost.iter().map(String::as_str).collect::<Vec<_>>(), REST_NOT_SAID, "what is known to lose the rest of the register");
     assert!(checked.len() > 250, "compared only {}", checked.len());
 }
 

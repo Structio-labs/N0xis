@@ -22,6 +22,7 @@ mod arm64_lift;
 mod flags;
 mod frame;
 mod insn;
+mod lanes;
 mod microir;
 mod switch;
 mod x64;
@@ -32,6 +33,7 @@ pub use arm64::{Arm64, arm64reg};
 pub use flags::FloatRelation;
 pub use frame::FrameInfo;
 pub use insn::{BareInsn, DecodeError, DecodedInsn, IndexedTarget, InsnKind, ser_hex_bytes};
+pub use lanes::{lane_merge, low_half, scalar_result, vector_reads};
 pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
     MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,

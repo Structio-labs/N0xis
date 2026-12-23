@@ -24,6 +24,7 @@ use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp, UnliftedReads};
 use n0xis_contracts::Va;
 use serde::Serialize;
 
+use crate::demand::Returned;
 use crate::frame::{Base, FrameTarget, FrameView, Place, SlotRoles, overlap};
 use crate::ssa::{SsaArtifact, SsaBlock};
 use crate::{Ctx, CoreError, Pass};
@@ -145,11 +146,12 @@ impl Pass for OptimizePass {
         let word_is_64 = ctx.arch.pointer_size() == Some(8);
         let mut delta = Vec::new();
         let mut rounds = 0;
+        let returned = Returned::of(ssa.float_return, n0xis_arch::Bits::MAX);
         for _ in 0..MAX_ROUNDS {
             rounds += 1;
             let mut changed = false;
             changed |= const_fold_round(&mut blocks, &mut delta);
-            changed |= unseen_bits_round(&mut blocks, &mut delta, ctx.arch.stack_pointer(), n0xis_arch::Bits::MAX);
+            changed |= unseen_bits_round(&mut blocks, &mut delta, ctx.arch.stack_pointer(), returned);
             if word_is_64 {
                 changed |= division_round(&mut blocks, &mut delta);
             }
@@ -430,7 +432,7 @@ fn const_fold_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> 
 
 /// What a definition keeps of an earlier value where no reader looks
 /// ([`crate::demand`]).
-fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp: Option<&'static str>, returned: n0xis_arch::Bits) -> bool {
+fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp: Option<&'static str>, returned: Returned) -> bool {
     let parts = crate::demand::unseen_parts(blocks, sp, returned);
     let changed = !parts.is_empty();
     for (b, i, new) in parts {
@@ -452,7 +454,7 @@ fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp
 /// none. `returned` is how much of the return register the function defines
 /// ([`crate::ssa::Defines`]). What a partial write keeps of a register a call left is
 /// nobody's value either, whoever reads it: `((/*call-clobbered*/ & ~0xff) | 0xff)`.
-pub(crate) fn drop_unseen_bits(blocks: &mut [SsaBlock], sp: Option<&'static str>, returned: n0xis_arch::Bits) {
+pub(crate) fn drop_unseen_bits(blocks: &mut [SsaBlock], sp: Option<&'static str>, returned: Returned) {
     let left: std::collections::HashSet<String> = blocks
         .iter()
         .flat_map(|b| &b.stmts)
