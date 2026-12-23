@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+index af4bb91..bf3c3d0 100644
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -1343,7 +1343,7 @@ fn mem_forward_round(
+             let read_depth = stmt_read_depth(&s.stmt);
+             let atomic_step = atomic.contains(&s.va);
+             let rewritten = map_stmt_exprs(&s.stmt, &mut |e| {
+-                if !atomic_step
++                if (!atomic_step || true)
+                     && let MicroExpr::Load { addr, bits, .. } = &e
+                     && let Place::At(base, off) = esc.view.place(addr)
+                     && let Some(a) = avail.iter().find(|a| same_slot(a, &base, off, *bits))

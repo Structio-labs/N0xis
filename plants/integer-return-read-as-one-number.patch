@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/demand.rs b/crates/n0xis-core/src/demand.rs
+index 06dad5f..af0d374 100644
+--- a/crates/n0xis-core/src/demand.rs
++++ b/crates/n0xis-core/src/demand.rs
+@@ -120,7 +120,8 @@ pub(crate) enum Returned {
+ 
+ impl Returned {
+     pub(crate) fn of(float_return: bool, bits: Bits) -> Self {
+-        if float_return { Returned::Vector } else { Returned::Bits(bits) }
++        let _ = (float_return, bits);
++        Returned::Vector
+     }
+ }
+ 

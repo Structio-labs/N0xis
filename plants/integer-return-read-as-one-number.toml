@@ -1,0 +1,6 @@
+why = "`cvtsi2ss xmm0,esi; movq rax,xmm0; ret` returns eight bytes of the register, and prints the four of the number."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_write_of_one_lane_keeps_the_rest_where_it_is_read"
+message = "an integer cut to the number in it"
+breaks = ["crates/n0xis-core/src/demand.rs: Returned::of"]

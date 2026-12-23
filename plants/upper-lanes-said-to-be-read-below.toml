@@ -1,0 +1,6 @@
+why = "`unpckhpd` is said to read the lower halves: the merge its upper half comes from is dropped, and the body shows a converted number where the register's old half belongs."
+package = "n0xis-core"
+target = "lib"
+test = "demand::tests::a_lane_said_to_be_unread_can_hold_anything"
+message = "reads more of"
+breaks = ["crates/n0xis-arch/src/lanes.rs: vector_reads"]

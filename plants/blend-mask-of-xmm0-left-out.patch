@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index 937e15a..93e9d20 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -1648,7 +1648,6 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
+         // from `xmm0` and names no such operand.
+         Mnemonic::Blendvps | Mnemonic::Blendvpd | Mnemonic::Pblendvb => {
+             let mut args = vec_sources(&instr);
+-            args.push(MicroExpr::var(vector_reg_name(Register::XMM0)));
+             smart_write(&instr, 0, MicroExpr::intrinsic(mnemonic_intrinsic(mn), args), &mut out);
+         }
+         Mnemonic::Vblendvps | Mnemonic::Vblendvpd | Mnemonic::Vpblendvb => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),

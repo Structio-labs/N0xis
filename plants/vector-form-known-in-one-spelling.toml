@@ -1,0 +1,6 @@
+why = "`pmuludq` is left as text where `vpmuludq` is lifted: a program built without AVX prints its products as `// asm:` lines."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::a_vector_instruction_is_lifted_in_both_spellings_or_in_neither"
+message = "lifted in part"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: lift_vector_form"]

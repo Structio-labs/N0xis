@@ -1,0 +1,6 @@
+why = "The legacy `blendvps` takes its mask from `xmm0` and names no such operand: lifted without it, the choice of lanes reads nothing and what made the mask is dropped as dead."
+package = "n0xis-core"
+target = { test = "vector_and_exchange_forms_agree_with_the_processor" }
+test = "a_vector_instruction_computes_what_the_processor_computes"
+message = "what is lifted and checked by nothing"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: lift"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/lanes.rs b/crates/n0xis-arch/src/lanes.rs
+index d50ed54..86f8db8 100644
+--- a/crates/n0xis-arch/src/lanes.rs
++++ b/crates/n0xis-arch/src/lanes.rs
+@@ -114,7 +114,7 @@ pub fn vector_reads(name: &str, args: &[MicroExpr], at: usize, demanded: u128) -
+         _ => match interleaved(m) {
+             // Lane by lane, one of each operand in turn.
+             Some((bits, high)) if at < 2 => {
+-                let first = if high { 64 / bits } else { 0 };
++                let first = if high { 0 } else { 0 };
+                 (0..128 / bits)
+                     .filter(|i| i % 2 == at as u32)
+                     .fold(above, |d, i| d | (demanded >> (bits * i) & low(bits)) << (bits * (first + i / 2)))

@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index 2162e83..c62d4ba 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -656,7 +656,8 @@ fn lift_vector_form(instr: &Instruction, out: &mut Vec<MicroStmt>) -> bool {
+ fn write_lane(instr: &Instruction, value: MicroExpr, out: &mut Vec<MicroStmt>) {
+     let kept = smart_read(instr, u32::from(instr.encoding() != EncodingKind::Legacy));
+     let merge = if format!("{:?}", instr.mnemonic()).ends_with("ss") { "__movss" } else { "__movsd" };
+-    smart_write(instr, 0, MicroExpr::intrinsic(merge, vec![kept, value]), out);
++    let _ = (merge, kept);
++    smart_write(instr, 0, value, out);
+ }
+ 
+ /// A fused multiply-add of any of its 48 spellings (`vfmadd132ps`,

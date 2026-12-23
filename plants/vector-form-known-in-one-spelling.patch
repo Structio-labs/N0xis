@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index 937e15a..ecb4766 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -621,7 +621,7 @@ vector_forms! {
+ /// the mask decides that at run time.
+ fn lift_vector_form(instr: &Instruction, out: &mut Vec<MicroStmt>) -> bool {
+     let mn = instr.mnemonic();
+-    let Some(form) = vector_form(mn).filter(|_| instr.op_mask() == Register::None) else { return false };
++    let Some(form) = vector_form(mn).filter(|_| instr.op_mask() == Register::None && (mn != Mnemonic::Pmuludq)) else { return false };
+     if is_vector_reg(instr.op0_register())
+         && let Some(value) = whatever_it_held(instr)
+     {

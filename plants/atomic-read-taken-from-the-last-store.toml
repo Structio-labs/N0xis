@@ -1,0 +1,6 @@
+why = "What an atomic exchange read is printed as what this function stored there last, though another thread may have written since."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::an_atomic_exchange_reads_memory_once_and_names_what_it_held"
+message = "the read was replaced by the last store"
+breaks = ["crates/n0xis-core/src/optimize.rs: mem_forward_round"]

@@ -1,0 +1,6 @@
+why = "A 32-bit `cmpxchg` that finds what it expected leaves the upper half of `rax`, and one that does not clears it: written as any 32-bit write, a full `rax` read afterwards is another number."
+package = "n0xis-core"
+target = { test = "vector_and_exchange_forms_agree_with_the_processor" }
+test = "an_exchange_leaves_what_the_processor_leaves"
+message = "wrong; first"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: lift_exchange"]

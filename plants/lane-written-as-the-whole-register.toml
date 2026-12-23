@@ -1,0 +1,6 @@
+why = "`cvtsi2sd xmm0,esi; movups [rdi],xmm0` stores zeroes for the eight bytes the conversion leaves alone, and nothing says so."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_write_of_one_lane_keeps_the_rest_where_it_is_read"
+message = "is not said"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: write_lane"]

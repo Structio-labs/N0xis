@@ -1,0 +1,6 @@
+why = "Of `p == q ? a : b` the choice is dropped where `a` is `p` in the low half alone, and the upper half of `rax` after a 32-bit `cmpxchg` is lost."
+package = "n0xis-core"
+target = { test = "vector_and_exchange_forms_agree_with_the_processor" }
+test = "an_exchange_leaves_what_the_processor_leaves"
+message = "the optimizer changed the answer"
+breaks = ["crates/n0xis-core/src/demand.rs: without_unseen"]

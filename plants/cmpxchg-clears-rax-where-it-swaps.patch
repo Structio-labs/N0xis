@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index 937e15a..9b1e045 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -876,7 +876,7 @@ fn lift_exchange(instr: &Instruction) -> Option<Vec<MicroStmt>> {
+             // Where the two are equal the accumulator is not written, and where they
+             // are not the destination register is not: a 32-bit write clears the upper
+             // half of its register, and the processor leaves the upper half of these.
+-            let half = bits == 32 && mode_bits(instr) == 64;
++            let half = false;
+             let whole = |r: Register| MicroExpr::var(reg_name(r));
+             if in_memory {
+                 let plain = MicroExpr::select(same(), brought.clone(), old());

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/demand.rs b/crates/n0xis-core/src/demand.rs
+index 06dad5f..2559a52 100644
+--- a/crates/n0xis-core/src/demand.rs
++++ b/crates/n0xis-core/src/demand.rs
+@@ -204,7 +204,7 @@ fn without_unseen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
+         // `cmpxchg` leaves `rax` alone where it finds what it expected, and says so for
+         // the upper half, which its reader never takes.
+         MicroExpr::Select { cond, a, b } => match cond.as_ref() {
+-            MicroExpr::Binary(BinOp::Eq, p, q) if same_in(p, a, d) && same_in(q, b, d) => Some(b.as_ref().clone()),
++            MicroExpr::Binary(BinOp::Eq, p, q) if same_in(p, a, d & 0xffff_ffff) && same_in(q, b, d) => Some(b.as_ref().clone()),
+             _ => None,
+         },
+         _ => lane_seen(e, d),
