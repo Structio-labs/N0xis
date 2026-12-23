@@ -1144,6 +1144,18 @@ fn intrinsic(
         "__cqo" => ((arg(0)? as i64) >> 63) as u64,
         "__cdq" => (((arg(0)? as i32) >> 31) as u32) as u64,
         "__bswap" => arg(0)?.swap_bytes(),
+        // What an atomic instruction writes, of what memory held and what it brings. One
+        // thread runs here, so the step it is written in is any step; the store narrows
+        // the value to the width of the operand.
+        "__atomic_inc" => arg(0)?.wrapping_add(1),
+        "__atomic_dec" => arg(0)?.wrapping_sub(1),
+        "__atomic_add" | "__atomic_xadd" => arg(0)?.wrapping_add(arg(1)?),
+        "__atomic_sub" => arg(0)?.wrapping_sub(arg(1)?),
+        "__atomic_and" => arg(0)? & arg(1)?,
+        "__atomic_or" => arg(0)? | arg(1)?,
+        "__atomic_xor" => arg(0)? ^ arg(1)?,
+        "__atomic_xchg" => arg(1)?,
+        "__atomic_cmpxchg" => if arg(0)? == arg(1)? { arg(2)? } else { arg(0)? },
         // The high half of an unsigned 64x64 product — what `mul`/`mulx` leave
         // in `rdx`, and the second half of every magic-number division. Exact,
         // and computed in 128 bits because that is the width it is defined at.
@@ -1251,6 +1263,24 @@ fn lane_bits(suffix: char) -> Option<u32> {
     })
 }
 
+/// The lane width of a name's whole rest: `b` of `paddsb`, and nothing longer.
+fn lane_suffix(rest: &str) -> Option<u32> {
+    let mut letters = rest.chars();
+    let bits = lane_bits(letters.next()?)?;
+    letters.next().is_none().then_some(bits)
+}
+
+/// A lane as the number it is.
+fn lane_value(lane: u128, bits: u32, signed: bool) -> i128 {
+    if signed { sign_extend_128_wide(lane, bits) } else { lane as i128 }
+}
+
+/// A number held to the range of a lane.
+fn saturated(value: i128, bits: u32, signed: bool) -> u128 {
+    let (least, most) = if signed { (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1) } else { (0, (1i128 << bits) - 1) };
+    value.clamp(least, most) as u128
+}
+
 /// The **packed** operations, lane by lane.
 ///
 /// The census of a shipped library ranks these first among what it cannot run,
@@ -1352,15 +1382,15 @@ fn packed(name: &str, args: &[u128]) -> Option<u128> {
         }
         return Some(if rest == "pslldq" { a? << (n * 8) } else { a? >> (n * 8) });
     }
-    // Per-lane bit shifts. The count is the *whole* second operand, and a count
-    // at or past the lane width zeroes the lane instead of wrapping — x86 does
-    // not mask a vector shift count the way it masks a scalar one.
+    // Per-lane bit shifts. The count is the low 64 bits of the second operand, all of
+    // them, and a count at or past the lane width zeroes the lane instead of wrapping —
+    // x86 does not mask a vector shift count the way it masks a scalar one.
     for (prefix, kind) in [("psll", 0u8), ("psrl", 1), ("psra", 2)] {
         if let Some(k) = rest.strip_prefix(prefix)
             && k.len() == 1
             && let Some(bits) = lane_bits(k.chars().next()?)
         {
-            let n = b? as u32;
+            let n = (b? as u64).min(u64::from(bits)) as u32;
             let m = (1u128 << bits) - 1;
             return Some(from_lanes(
                 &lanes(a?, bits)
@@ -1393,7 +1423,132 @@ fn packed(name: &str, args: &[u128]) -> Option<u128> {
         return Some(from_lanes(&out, 32));
     }
 
+    // Saturating add and subtract: what does not fit stays at the end of its range.
+    for (prefix, signed) in [("paddus", false), ("psubus", false), ("padds", true), ("psubs", true)] {
+        if let Some(bits) = rest.strip_prefix(prefix).and_then(lane_suffix) {
+            let adds = prefix.starts_with("padd");
+            return Some(lane2(a?, b?, bits, |x, y| {
+                let (x, y) = (lane_value(x, bits, signed), lane_value(y, bits, signed));
+                saturated(if adds { x + y } else { x - y }, bits, signed)
+            }));
+        }
+    }
+    for (prefix, signed, larger) in [("pmins", true, false), ("pminu", false, false), ("pmaxs", true, true), ("pmaxu", false, true)] {
+        if let Some(bits) = rest.strip_prefix(prefix).and_then(lane_suffix) {
+            return Some(lane2(a?, b?, bits, |x, y| {
+                let first = (lane_value(x, bits, signed) > lane_value(y, bits, signed)) == larger;
+                if first { x } else { y }
+            }));
+        }
+    }
+    // Two sources narrowed into one, the first below the second. Both spellings read
+    // their lanes as signed; the `u` is of what they saturate to.
+    for (name, from, signed) in [("packsswb", 16, true), ("packuswb", 16, false), ("packssdw", 32, true), ("packusdw", 32, false)] {
+        if rest == name {
+            let both = lanes(a?, from).into_iter().chain(lanes(b?, from));
+            return Some(from_lanes(&both.map(|l| saturated(lane_value(l, from, true), from / 2, signed)).collect::<Vec<_>>(), from / 2));
+        }
+    }
+    // The low lanes of one source, each as wide as the result's.
+    for (prefix, signed) in [("pmovzx", false), ("pmovsx", true)] {
+        if let Some(k) = rest.strip_prefix(prefix) {
+            let mut widths = k.chars().map(lane_bits);
+            let (from, to) = (widths.next()??, widths.next()??);
+            let out: Vec<u128> = lanes(a?, from).iter().take((128 / to) as usize).map(|l| lane_value(*l, from, signed) as u128).collect();
+            return Some(from_lanes(&out, to));
+        }
+    }
+    if let Some(bits) = rest.strip_prefix("pabs").and_then(lane_suffix) {
+        return Some(from_lanes(&lanes(a?, bits).iter().map(|l| lane_value(*l, bits, true).unsigned_abs()).collect::<Vec<_>>(), bits));
+    }
+    // One lane in, and one out. The index is taken within the register.
+    if let Some(bits) = rest.strip_prefix("pinsr").and_then(lane_suffix) {
+        let mut out = lanes(a?, bits);
+        let at = *args.get(2)? as usize % out.len();
+        out[at] = b?;
+        return Some(from_lanes(&out, bits));
+    }
+    if let Some(bits) = rest.strip_prefix("pextr").and_then(lane_suffix) {
+        let from = lanes(a?, bits);
+        return Some(from[b? as usize % from.len()]);
+    }
+    // Each lane from one source or the other: by a bit of the immediate, or by the sign
+    // of the same lane of a third one.
+    for (name, bits) in [("pblendw", 16), ("blendps", 32), ("blendpd", 64)] {
+        if rest == name {
+            let by = *args.get(2)?;
+            let (la, lb) = (lanes(a?, bits), lanes(b?, bits));
+            return Some(from_lanes(&(0..la.len()).map(|i| if by >> i & 1 != 0 { lb[i] } else { la[i] }).collect::<Vec<_>>(), bits));
+        }
+    }
+    for (name, bits) in [("pblendvb", 8), ("blendvps", 32), ("blendvpd", 64)] {
+        if rest == name {
+            let (la, lb, by) = (lanes(a?, bits), lanes(b?, bits), lanes(*args.get(2)?, bits));
+            return Some(from_lanes(&(0..la.len()).map(|i| if by[i] >> (bits - 1) != 0 { lb[i] } else { la[i] }).collect::<Vec<_>>(), bits));
+        }
+    }
+    let float32 = |x: u128| f32::from_bits(x as u32);
+    let float64 = |x: u128| f64::from_bits(x as u64);
+
     Some(match rest {
+        // Products. `pmulh*` keeps the upper half of each, `pmull*` the lower;
+        // `pmuldq` and `pmuludq` multiply every second lane and keep it all.
+        "pmullw" => lane2(a?, b?, 16, |x, y| x * y),
+        "pmulld" => lane2(a?, b?, 32, |x, y| x * y),
+        "pmulhuw" => lane2(a?, b?, 16, |x, y| (x * y) >> 16),
+        "pmulhw" => lane2(a?, b?, 16, |x, y| ((lane_value(x, 16, true) * lane_value(y, 16, true)) >> 16) as u128),
+        "pmuludq" => lane2(a?, b?, 64, |x, y| (x & 0xffff_ffff) * (y & 0xffff_ffff)),
+        "pmuldq" => lane2(a?, b?, 64, |x, y| (lane_value(x & 0xffff_ffff, 32, true) * lane_value(y & 0xffff_ffff, 32, true)) as u128),
+        "pmaddwd" => lane2(a?, b?, 32, |x, y| {
+            let product = |at: u32| lane_value(x >> at & 0xffff, 16, true) * lane_value(y >> at & 0xffff, 16, true);
+            (product(0) + product(16)) as u128
+        }),
+        "psadbw" => lane2(a?, b?, 64, |x, y| (0..8).map(|i| (x >> (8 * i) & 0xff).abs_diff(y >> (8 * i) & 0xff)).sum()),
+        "pavgb" => lane2(a?, b?, 8, |x, y| (x + y + 1) >> 1),
+        "pavgw" => lane2(a?, b?, 16, |x, y| (x + y + 1) >> 1),
+        // The bytes of the two sources in a row, the first above, from byte `n` up.
+        "palignr" => {
+            let n = *args.get(2)? as u32 * 8;
+            let below = b?.checked_shr(n).unwrap_or(0);
+            let above = if n <= 128 { a?.checked_shl(128 - n).unwrap_or(0) } else { a?.checked_shr(n - 128).unwrap_or(0) };
+            below | above
+        }
+        // A byte of the first by the low bits of the second, or zero by its top one.
+        "pshufb" => {
+            let from = lanes(a?, 8);
+            from_lanes(&lanes(b?, 8).iter().map(|l| if l >> 7 != 0 { 0 } else { from[(l & 15) as usize] }).collect::<Vec<_>>(), 8)
+        }
+        // Four words of one half by the selector; the other half as it was.
+        "pshuflw" | "pshufhw" => {
+            let from = lanes(a?, 16);
+            let half = if rest == "pshufhw" { 4 } else { 0 };
+            let by = b? as usize;
+            from_lanes(&(0..8).map(|i| if (i ^ half) < 4 { from[half + (by >> (2 * (i - half)) & 3)] } else { from[i] }).collect::<Vec<_>>(), 16)
+        }
+        // Two lanes of the first by the selector, then two of the second.
+        "shufps" => {
+            let (la, lb, by) = (lanes(a?, 32), lanes(b?, 32), *args.get(2)? as usize);
+            from_lanes(&[la[by & 3], la[by >> 2 & 3], lb[by >> 4 & 3], lb[by >> 6 & 3]], 32)
+        }
+        "shufpd" => {
+            let (la, lb, by) = (lanes(a?, 64), lanes(b?, 64), *args.get(2)? as usize);
+            from_lanes(&[la[by & 1], lb[by >> 1 & 1]], 64)
+        }
+        "movddup" => from_lanes(&[lanes(a?, 64)[0]; 2], 64),
+        "movsldup" | "movshdup" => {
+            let (from, odd) = (lanes(a?, 32), usize::from(rest == "movshdup"));
+            from_lanes(&[from[odd], from[odd], from[2 + odd], from[2 + odd]], 32)
+        }
+        "movmskps" => lanes(a?, 32).iter().enumerate().fold(0, |acc, (i, l)| acc | (l >> 31) << i),
+        "movmskpd" => lanes(a?, 64).iter().enumerate().fold(0, |acc, (i, l)| acc | (l >> 63) << i),
+        "sqrtpd" => from_lanes(&lanes(a?, 64).iter().map(|l| u128::from(float64(*l).sqrt().to_bits())).collect::<Vec<_>>(), 64),
+        "sqrtps" => from_lanes(&lanes(a?, 32).iter().map(|l| u128::from(float32(*l).sqrt().to_bits())).collect::<Vec<_>>(), 32),
+        // The scalar rule, lane by lane: the second where neither is the smaller, a NaN
+        // and two zeroes among them.
+        "minpd" => lane2(a?, b?, 64, |x, y| if float64(x) < float64(y) { x } else { y }),
+        "maxpd" => lane2(a?, b?, 64, |x, y| if float64(x) > float64(y) { x } else { y }),
+        "minps" => lane2(a?, b?, 32, |x, y| if float32(x) < float32(y) { x } else { y }),
+        "maxps" => lane2(a?, b?, 32, |x, y| if float32(x) > float32(y) { x } else { y }),
         // The sign bit of each byte, gathered into a scalar — the reduction
         // every `memchr` and `strlen` is built out of.
         "pmovmskb" => {
