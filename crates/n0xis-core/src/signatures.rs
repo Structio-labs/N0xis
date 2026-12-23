@@ -54,8 +54,8 @@ macro_rules! sig {
 /// to the headers.
 static KNOWN_SIGNATURES: &[(&str, KnownSignature)] = &[
     // --- kernel32 / file & handle I/O ---
-    ("CreateFileW", sig!([p!("lpFileName", "LPCWSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES")], Some("HANDLE"))),
-    ("CreateFileA", sig!([p!("lpFileName", "LPCSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES")], Some("HANDLE"))),
+    ("CreateFileW", sig!([p!("lpFileName", "LPCWSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES"), p!("dwCreationDisposition", "DWORD"), p!("dwFlagsAndAttributes", "DWORD"), p!("hTemplateFile", "HANDLE")], Some("HANDLE"))),
+    ("CreateFileA", sig!([p!("lpFileName", "LPCSTR"), p!("dwDesiredAccess", "DWORD"), p!("dwShareMode", "DWORD"), p!("lpSecurityAttributes", "LPSECURITY_ATTRIBUTES"), p!("dwCreationDisposition", "DWORD"), p!("dwFlagsAndAttributes", "DWORD"), p!("hTemplateFile", "HANDLE")], Some("HANDLE"))),
     ("ReadFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPVOID"), p!("nNumberOfBytesToRead", "DWORD"), p!("lpNumberOfBytesRead", "LPDWORD"), p!("lpOverlapped", "LPOVERLAPPED")], Some("BOOL"))),
     ("WriteFile", sig!([p!("hFile", "HANDLE"), p!("lpBuffer", "LPCVOID"), p!("nNumberOfBytesToWrite", "DWORD"), p!("lpNumberOfBytesWritten", "LPDWORD"), p!("lpOverlapped", "LPOVERLAPPED")], Some("BOOL"))),
     ("CloseHandle", sig!([p!("hObject", "HANDLE")], Some("BOOL"))),
@@ -138,7 +138,7 @@ mod tests {
     fn looks_up_case_insensitively() {
         assert!(known_signature("createfilew").is_some());
         assert!(known_signature("CreateFileW").is_some());
-        assert_eq!(known_signature("CreateFileW").unwrap().params.len(), 4);
+        assert_eq!(known_signature("CreateFileW").unwrap().params.len(), 7, "what the header declares, the three Win64 passes on the stack included");
         assert_eq!(known_signature("CreateFileW").unwrap().ret, Some("HANDLE"));
     }
 
@@ -219,9 +219,6 @@ mod tests {
             .iter()
             .flat_map(|(compiler, rows)| KNOWN_SIGNATURES.iter().zip(rows).filter(|(_, r)| **r == Some(false)).map(move |((name, _), _)| format!("{name} ({compiler})")))
             .collect();
-        // These two stand at the four a Win64 call passes in registers; the header has seven.
-        let held = ["CreateFileW (x86_64-w64-mingw32-gcc)", "CreateFileA (x86_64-w64-mingw32-gcc)"];
-        let wrong: Vec<String> = wrong.into_iter().filter(|w| !held.contains(&w.as_str())).collect();
         assert!(wrong.is_empty(), "declared otherwise: {wrong:?}");
         if said.len() == sources.len() {
             let unseen: Vec<_> = KNOWN_SIGNATURES.iter().enumerate().filter(|(i, _)| said.iter().all(|(_, rows)| rows[*i].is_none())).map(|(_, (name, _))| *name).collect();
