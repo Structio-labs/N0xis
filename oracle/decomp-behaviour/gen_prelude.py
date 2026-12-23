@@ -10,7 +10,7 @@ A('''#pragma once
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
-#include <emmintrin.h>
+#include <immintrin.h>
 typedef unsigned __int128 bh_u128;
 typedef __int128 bh_i128;
 #define __m128 bh_u128
@@ -90,8 +90,8 @@ V2(__pcmpeqb,_mm_cmpeq_epi8) V2(__pcmpeqw,_mm_cmpeq_epi16) V2(__pcmpeqd,_mm_cmpe
 V2(__punpcklbw,_mm_unpacklo_epi8) V2(__punpcklwd,_mm_unpacklo_epi16) V2(__punpckldq,_mm_unpacklo_epi32) V2(__punpcklqdq,_mm_unpacklo_epi64) V2(__punpckhbw,_mm_unpackhi_epi8) V2(__punpckhwd,_mm_unpackhi_epi16) V2(__punpckhdq,_mm_unpackhi_epi32) V2(__punpckhqdq,_mm_unpackhi_epi64)
 V2(__pand,_mm_and_si128) V2(__por,_mm_or_si128) V2(__pxor,_mm_xor_si128) V2(__pandn,_mm_andnot_si128)
 static inline uint64_t __pmovmskb(R128 a){return (uint32_t)_mm_movemask_epi8(bh_x(a));}
-#define VS(n,e) static inline R128 n(R128 a,int c){__m128i x=bh_x(a);__m128i co=_mm_cvtsi32_si128(c);return bh_r(e(x,co));}
-VS(__pslld,_mm_sll_epi32) VS(__psrld,_mm_srl_epi32) VS(__psrad,_mm_sra_epi32) VS(__psllq,_mm_sll_epi64) VS(__psrlq,_mm_srl_epi64) VS(__psllw,_mm_sll_epi16) VS(__psrlw,_mm_srl_epi16)
+#define VS(n,e) static inline R128 n(R128 a,uint64_t c){__m128i x=bh_x(a);__m128i co=_mm_cvtsi64_si128((long long)c);return bh_r(e(x,co));}
+VS(__pslld,_mm_sll_epi32) VS(__psrld,_mm_srl_epi32) VS(__psrad,_mm_sra_epi32) VS(__psllq,_mm_sll_epi64) VS(__psrlq,_mm_srl_epi64) VS(__psllw,_mm_sll_epi16) VS(__psrlw,_mm_srl_epi16) VS(__psraw,_mm_sra_epi16)
 static inline R128 __psrldq(R128 a,int c){return c>15?0:a>>(8*c);} static inline R128 __pslldq(R128 a,int c){return c>15?0:a<<(8*c);}
 static inline R128 __pshufd(R128 d,R128 a,int imm){uint32_t s[4],o[4];memcpy(s,&a,16);for(int i=0;i<4;i++)o[i]=s[(imm>>(2*i))&3];R128 r;memcpy(&r,o,16);return r;}
 #define PD2(n,op) static inline R128 n(R128 a,R128 b){double x[2],y[2];memcpy(x,&a,16);memcpy(y,&b,16);x[0]=x[0] op y[0];x[1]=x[1] op y[1];R128 r;memcpy(&r,x,16);return r;}
@@ -99,5 +99,50 @@ static inline R128 __pshufd(R128 d,R128 a,int imm){uint32_t s[4],o[4];memcpy(s,&
 PD2(__addpd,+) PD2(__subpd,-) PD2(__mulpd,*) PD2(__divpd,/) PS2(__addps,+) PS2(__subps,-) PS2(__mulps,*) PS2(__divps,/)
 #define PDM(n,e) static inline R128 n(R128 a,R128 b){double x[2],y[2];memcpy(x,&a,16);memcpy(y,&b,16);uint64_t o[2];for(int i=0;i<2;i++){double p=x[i],q=y[i];o[i]=(e)?~0ull:0;}R128 r;memcpy(&r,o,16);return r;}
 PDM(__fcmpmask_olt_pd,p<q) PDM(__fcmpmask_oeq_pd,p==q) PDM(__fcmpmask_ole_pd,p<=q) PDM(__fcmpmask_une_pd,!(p==q))
+''')
+# What an atomic instruction leaves in memory, of what it held and what the instruction brings: one thread runs a body here.
+A('''
+#define __atomic_inc(o) ((o)+1)
+#define __atomic_dec(o) ((o)-1)
+#define __atomic_add(o,v) ((o)+(v))
+#define __atomic_sub(o,v) ((o)-(v))
+#define __atomic_and(o,v) ((o)&(v))
+#define __atomic_or(o,v) ((o)|(v))
+#define __atomic_xor(o,v) ((o)^(v))
+#define __atomic_xadd(o,v) ((o)+(v))
+#define __atomic_xchg(o,v) ((void)(o),(v))
+#define __atomic_cmpxchg(o,e,v) ((o)==(e)?(v):(o))
+''')
+# The rest of the packed operations, each by the compiler's own name for the instruction, or lane by lane where that wants a
+# constant selector. SSSE3 to SSE4.2 ones carry their target with them, so a body needs no flag.
+A('''
+#define BH_PS __typeof__(_mm_setzero_ps())
+#define BH_T(t) static inline __attribute__((target(t)))
+#define T2(t,n,e) BH_T(t) R128 n(R128 a,R128 b){return bh_r(e(bh_x(a),bh_x(b)));}
+#define T1(t,n,e) BH_T(t) R128 n(R128 a){return bh_r(e(bh_x(a)));}
+#define F1(n,e) static inline R128 n(R128 a){BH_PS x;memcpy(&x,&a,16);x=e(x);R128 r;memcpy(&r,&x,16);return r;}
+#define F2(n,e) static inline R128 n(R128 a,R128 b){BH_PS x,y;memcpy(&x,&a,16);memcpy(&y,&b,16);x=e(x,y);R128 r;memcpy(&r,&x,16);return r;}
+#define D2(n,e) static inline R128 n(R128 a,R128 b){return bh_rd(e(bh_xd(a),bh_xd(b)));}
+V2(__paddsb,_mm_adds_epi8) V2(__paddsw,_mm_adds_epi16) V2(__paddusb,_mm_adds_epu8) V2(__paddusw,_mm_adds_epu16) V2(__psubsb,_mm_subs_epi8) V2(__psubsw,_mm_subs_epi16) V2(__psubusb,_mm_subs_epu8) V2(__psubusw,_mm_subs_epu16)
+V2(__pmullw,_mm_mullo_epi16) V2(__pmulhw,_mm_mulhi_epi16) V2(__pmulhuw,_mm_mulhi_epu16) V2(__pmuludq,_mm_mul_epu32) V2(__pmaddwd,_mm_madd_epi16) V2(__psadbw,_mm_sad_epu8) V2(__pavgb,_mm_avg_epu8) V2(__pavgw,_mm_avg_epu16)
+V2(__pminsw,_mm_min_epi16) V2(__pmaxsw,_mm_max_epi16) V2(__pminub,_mm_min_epu8) V2(__pmaxub,_mm_max_epu8) V2(__packsswb,_mm_packs_epi16) V2(__packssdw,_mm_packs_epi32) V2(__packuswb,_mm_packus_epi16)
+T2("sse4.1",__pmulld,_mm_mullo_epi32) T2("sse4.1",__pmuldq,_mm_mul_epi32) T2("sse4.1",__packusdw,_mm_packus_epi32) T2("sse4.1",__pcmpeqq,_mm_cmpeq_epi64) T2("sse4.2",__pcmpgtq,_mm_cmpgt_epi64) T2("ssse3",__pshufb,_mm_shuffle_epi8)
+T2("sse4.1",__pminsb,_mm_min_epi8) T2("sse4.1",__pmaxsb,_mm_max_epi8) T2("sse4.1",__pminuw,_mm_min_epu16) T2("sse4.1",__pmaxuw,_mm_max_epu16) T2("sse4.1",__pminsd,_mm_min_epi32) T2("sse4.1",__pmaxsd,_mm_max_epi32) T2("sse4.1",__pminud,_mm_min_epu32) T2("sse4.1",__pmaxud,_mm_max_epu32)
+T1("ssse3",__pabsb,_mm_abs_epi8) T1("ssse3",__pabsw,_mm_abs_epi16) T1("ssse3",__pabsd,_mm_abs_epi32)
+T1("sse4.1",__pmovzxbw,_mm_cvtepu8_epi16) T1("sse4.1",__pmovzxbd,_mm_cvtepu8_epi32) T1("sse4.1",__pmovzxbq,_mm_cvtepu8_epi64) T1("sse4.1",__pmovzxwd,_mm_cvtepu16_epi32) T1("sse4.1",__pmovzxwq,_mm_cvtepu16_epi64) T1("sse4.1",__pmovzxdq,_mm_cvtepu32_epi64)
+T1("sse4.1",__pmovsxbw,_mm_cvtepi8_epi16) T1("sse4.1",__pmovsxbd,_mm_cvtepi8_epi32) T1("sse4.1",__pmovsxbq,_mm_cvtepi8_epi64) T1("sse4.1",__pmovsxwd,_mm_cvtepi16_epi32) T1("sse4.1",__pmovsxwq,_mm_cvtepi16_epi64) T1("sse4.1",__pmovsxdq,_mm_cvtepi32_epi64)
+F1(__sqrtps,_mm_sqrt_ps) F1(__rsqrtps,_mm_rsqrt_ps) F1(__rcpps,_mm_rcp_ps) F2(__minps,_mm_min_ps) F2(__maxps,_mm_max_ps) D2(__minpd,_mm_min_pd) D2(__maxpd,_mm_max_pd)
+static inline R128 __sqrtpd(R128 a){return bh_rd(_mm_sqrt_pd(bh_xd(a)));}
+#define BH_W(a) uint16_t w[8],q[8];memcpy(w,&a,16);memcpy(q,w,16)
+static inline R128 __pshuflw(R128 a,int c){BH_W(a);for(int i=0;i<4;i++)q[i]=w[(c>>(2*i))&3];R128 r;memcpy(&r,q,16);return r;}
+static inline R128 __pshufhw(R128 a,int c){BH_W(a);for(int i=0;i<4;i++)q[4+i]=w[4+((c>>(2*i))&3)];R128 r;memcpy(&r,q,16);return r;}
+static inline R128 __shufps(R128 a,R128 b,int c){uint32_t x[4],y[4],o[4];memcpy(x,&a,16);memcpy(y,&b,16);o[0]=x[c&3];o[1]=x[(c>>2)&3];o[2]=y[(c>>4)&3];o[3]=y[(c>>6)&3];R128 r;memcpy(&r,o,16);return r;}
+static inline R128 __shufpd(R128 a,R128 b,int c){uint64_t x[2],y[2],o[2];memcpy(x,&a,16);memcpy(y,&b,16);o[0]=x[c&1];o[1]=y[(c>>1)&1];R128 r;memcpy(&r,o,16);return r;}
+static inline R128 __palignr(R128 a,R128 b,int c){uint8_t x[48]={0};memcpy(x,&b,16);memcpy(x+16,&a,16);R128 r;memcpy(&r,x+(c>32?32:c),16);return r;}
+#define BH_IN(n,t) static inline R128 n(R128 a,uint64_t v,int i){t x[16/sizeof(t)];memcpy(x,&a,16);x[i&(16/sizeof(t)-1)]=(t)v;R128 r;memcpy(&r,x,16);return r;}
+#define BH_OUT(n,t) static inline uint64_t n(R128 a,int i){t x[16/sizeof(t)];memcpy(x,&a,16);return x[i&(16/sizeof(t)-1)];}
+BH_IN(__pinsrb,uint8_t) BH_IN(__pinsrw,uint16_t) BH_IN(__pinsrd,uint32_t) BH_IN(__pinsrq,uint64_t) BH_OUT(__pextrb,uint8_t) BH_OUT(__pextrw,uint16_t) BH_OUT(__pextrd,uint32_t) BH_OUT(__pextrq,uint64_t)
+#define BH_BLEND(n,t) static inline R128 n(R128 a,R128 b,int c){t x[16/sizeof(t)],y[16/sizeof(t)];memcpy(x,&a,16);memcpy(y,&b,16);for(unsigned i=0;i<16/sizeof(t);i++)if(c>>i&1)x[i]=y[i];R128 r;memcpy(&r,x,16);return r;}
+BH_BLEND(__pblendw,uint16_t) BH_BLEND(__blendps,uint32_t) BH_BLEND(__blendpd,uint64_t)
 ''')
 open(sys.argv[1], "w").write("\n".join(l for l in L if l) + "\n")
