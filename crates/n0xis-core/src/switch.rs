@@ -1675,6 +1675,32 @@ mod tests {
         assert_eq!(read_in_code(&[(0x10cb, &[0x77])], &function, 0x10dd).map(|r| r.1), Err("no table"));
     }
 
+    /// A `switch` in a case of another over the same value: `cmp edi,2; ja; mov eax,edi`,
+    /// the dispatch, and in the case of the values 0 and 2 a second one over `eax` with
+    /// nothing before it but the first. The first's guard holds there too, so both are read,
+    /// the second as long as the first. The guard gone, neither is.
+    #[test]
+    fn a_switch_in_a_case_of_another_is_held_by_the_others_guard() {
+        let mut code: Vec<u8> = vec![
+            0x83, 0xff, 0x02, 0x77, 0x26, 0x89, 0xf8, 0x48, 0x8d, 0x15, 0xf2, 0xff, 0xff, 0xff, 0x8b, 0x8c, 0x82, 0x2c, 0x00, 0x00,
+            0x00, 0x48, 0x01, 0xd1, 0xff, 0xe1, 0x01, 0xf6, 0x8b, 0x8c, 0x82, 0x38, 0x00, 0x00, 0x00, 0x48, 0x01, 0xd1, 0xff, 0xe1,
+            0xc3, 0xc3, 0xc3, 0xc3,
+        ];
+        // The two tables, at 0x102c and 0x1038.
+        code.extend([0x1au32, 0x28, 0x1a, 0x29, 0x28, 0x2a].iter().flat_map(|w| w.to_le_bytes()));
+        let read = |code: &[u8]| -> Vec<(u64, Vec<Va>)> {
+            let snap = Snapshot::builder().region(Va(0x1000), code.to_vec()).build();
+            let arch = X64::new();
+            let stated = planted_in_code::stated(&[(0x1000, 0x102c)]);
+            let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let graph = crate::Pass::run(&crate::ir::CfgPass, &ctx, crate::ir::CfgInput::new(Va(0x1000), 0x2c)).expect("a graph");
+            graph.switches.iter().map(|s| (s.at.0, s.cases.clone())).collect()
+        };
+        assert_eq!(read(&code), [(0x1018, vas(&[0x101a, 0x1028, 0x101a])), (0x1026, vas(&[0x1029, 0x1028, 0x102a]))], "the switch and the one in its case");
+        code[3..5].copy_from_slice(&[0x90, 0x90]);
+        assert!(read(&code).iter().all(|(_, cases)| cases.is_empty()), "nothing holds the index: {:x?}", read(&code));
+    }
+
     /// What a graph and `xref` both make of the dispatches of [`planted_in_code::LOOP`],
     /// 0x1026 and 0x1042: the cases of each, or none.
     fn read_in_loop(patches: &[(u64, &[u8])]) -> [Vec<Va>; 2] {
