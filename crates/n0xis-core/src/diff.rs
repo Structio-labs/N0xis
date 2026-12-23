@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! [`DiffPass`] — line-level structural diffing (ROADMAP Phase 7: "Diffing
-//! two binaries/versions at the IR/pseudo level, agent-friendly change
-//! reports").
+//! two binaries/versions at the IR/pseudo level").
 //!
 //! Works over any two line sequences — in practice, two `PseudoFunction`s'
 //! `pseudo` output (same decompile style on both sides, so the diff reflects
 //! real logic changes, not a style difference) — via a classic LCS-based
-//! diff: `Ok`/`Removed`/`Added` hunks plus a similarity score, the shape an
-//! agent can act on directly ("what changed between these two builds of
+//! diff: `Ok`/`Removed`/`Added` hunks plus a similarity score, the shape a
+//! script can act on directly ("what changed between these two builds of
 //! this function") without re-deriving it from two raw pseudo-C blobs.
 //!
 //! **Scope**: this pass diffs *one already-identified pair* of functions.

@@ -3675,7 +3675,7 @@ fn cmd_guide(a: GuideArgs, pretty: bool) -> bool {
         "command_count": commands.len(),
         "commands": commands,
         "workflows": workflows,
-        "mcp": "the same pipeline is exposed as an MCP server (binary n0xis-mcp) over stdio, with the same tool names and { ok, data, meta } shapes — an agent's parsing code is identical whether it calls the CLI or MCP.",
+        "mcp": "the same pipeline is exposed as an MCP server (binary n0xis-mcp) over stdio, with the same tool names and { ok, data, meta } shapes — a script's parsing code is identical whether it calls the CLI or MCP.",
         "docs": ["README.md", "CONCEPT.md", "ROADMAP.md"],
         "hint": "narrow with `n0x guide <topic>` (e.g. `n0x guide scan`, `n0x guide concept`); every command also has clap `--help` for the exact usage line. `n0x guide --brief` drops per-arg detail.",
     });

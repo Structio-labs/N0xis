@@ -1,6 +1,6 @@
 # Brief: `ui locate` — screen region → memory addresses (Phase 9)
 
-**Audience**: the engineer/agent implementing this. Self-contained: you do not
+**Audience**: the engineer implementing this. Self-contained: you do not
 need the conversation this came from.
 
 **Status**: ❌ **Phase 9 marked INVALID (2026-10-04).** The capability this brief

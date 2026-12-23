@@ -51,7 +51,7 @@ reasoning. N0xis is built the other way round:
 
 - **Contract-first (GUI deferred, not forbidden).** Every capability is a CLI verb
   that returns a versioned JSON artifact (`ok/data/meta`). A person reads
-  it or pipes it through `jq`; a script or an agent parses the same bytes. There is
+  it or pipes it through `jq`; a script parses the same bytes. There is
   no hidden interactive state. A GUI is **not now,
   but not never** — the earlier "GUI-never" absolutism is retired. If a GUI lands it
   is a *thin visualization layer over these same `ok/data/meta` artifacts*, never a
@@ -59,7 +59,7 @@ reasoning. N0xis is built the other way round:
 - **Explainable decompilation.** Every analysis pass emits an *inspectable*
   artifact: raw IR, SSA form, the propagation/DCE delta, recovered types, the
   structured control tree. You can ask "why is this condition `x > 4`?" or
-  "what did DCE remove?" — from a prompt, a script, or an agent, and impossible to
+  "what did DCE remove?" — from a prompt or a script, and impossible to
   ask of a finished C listing.
 - **One pipeline, live + static.** Runtime and file analysis differ only in which
   *adapter* supplies bytes/symbols. The SSA→opt→types→render pipeline is byte-for-byte
@@ -412,8 +412,8 @@ The capability set this layer is built to cover:
 - **Hooks / timers** — value-change watchpoints (HW breakpoints, incl. conditional
   `--when reg=value`), periodic re-scan; a time-scaling hook is a later stretch.
 
-Every one of these is a CLI verb returning a schema'd artifact — so an
-shell script (or an agent) can drive a full scan→filter→freeze loop headlessly.
+Every one of these is a CLI verb returning a schema'd artifact — so a
+shell script can drive a full scan→filter→freeze loop headlessly.
 
 ## 10. Own table format — `.n0xt`
 

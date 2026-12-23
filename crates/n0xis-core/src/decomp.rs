@@ -98,10 +98,10 @@ pub struct DecompInput {
     pub explain: bool,
     /// Drop the `// block_N: <addr>` anchor comment from every block that no
     /// `goto` targets — a label is only meaningful at a jump target, and these
-    /// anchors are otherwise ~a third of the lines and pure noise to a reader (or
-    /// an LLM). Left **off** for a consumer that needs the anchor to map a line
+    /// anchors are otherwise ~a third of the lines and pure noise to a
+    /// reader. Left **off** for a consumer that needs the anchor to map a line
     /// back to an address — [`crate::ProvenancePass`] extracts a block's pseudo-C
-    /// by that very comment — and **on** for display / agent-facing output.
+    /// by that very comment — and **on** for output that is read.
     pub strip_block_labels: bool,
     /// User renames of this function's variables, keyed by the variable's current
     /// **displayed** name (`local_78`, `rcx`, `v3`) → the chosen name. Empty for

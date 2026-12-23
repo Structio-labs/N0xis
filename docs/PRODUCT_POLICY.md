@@ -2,7 +2,7 @@
 
 These are the rules the project is actually held to — not aspirations. Every
 phase in [ROADMAP.md](../ROADMAP.md) was built against them, and every review
-(human or agent) checks new work against them. If a change violates one of
+checks new work against them. If a change violates one of
 these, it goes back regardless of how well it otherwise works, and regardless
 of who's asking — they apply to every contributor, maintainer included.
 
@@ -47,14 +47,14 @@ byte-compatible) and a `v1` namespace (new shapes) with an explicit rule:
 
 ## 3. Powerful CLI and MCP — every capability, both frontends
 
-Every capability that's user/agent-facing gets both a CLI verb and an MCP
-tool, returning the **identical** JSON shape either way. An agent's parsing
+Every capability a user reaches gets both a CLI verb and an MCP
+tool, returning the **identical** JSON shape either way. A script's parsing
 code should never need to know which frontend answered it. When a capability
 lands in only one frontend, that's a tracked gap (see
 [docs/COMMUNITY_ROADMAP.md](COMMUNITY_ROADMAP.md)), not a permanent split.
 
 Both frontends are driven from the outside through a stable interface — never
-only from inside the code. A human and an agent get the same power.
+only from inside the code. A person and a script get the same power.
 
 **On a GUI.** CLI-and-MCP-first is the rule — but it is **not** "GUI-never."
 If a graphical layer ever lands it must stay a thin visualization/drive layer

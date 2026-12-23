@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! Window enumeration, capture, and focus for the target process (ROADMAP
-//! Phase 9 — agent target-selection tooling). This is the read-side helper an
-//! AI agent uses to *see* the target and name a window before driving
+//! Phase 9 — target-selection tooling). This is the read-side helper used
+//! to *see* the target and name a window before driving
 //! `ui locate`: it does not itself hit-test memory.
 //!
 //! Scope and honesty (this is the whole point of the module):

@@ -664,8 +664,8 @@ verified. Don't repeat that mistake when reading this phase as "done."
   line diff (bounded — falls back to a whole-block replace past 2M
   table cells rather than growing unbounded) over any two line sequences, in
   practice two `PseudoFunction`s' `pseudo` output. Reports `Equal`/`Insert`/
-  `Delete` hunks plus a similarity score — the literal "agent-friendly
-  change report" this bullet asks for (an agent gets "line 3 changed from
+  `Delete` hunks plus a similarity score — the change
+  report this bullet asks for (the reader gets "line 3 changed from
   `rax.1 = 0x5` to `rax.1 = 0xa`", not a raw two-blob dump). Wired into the
   CLI as `diff functions --a-file/--a-pid/--a-bytes --a-addr --b-file/
   --b-pid/--b-bytes --b-addr`; 5 tests. **Scoped out, documented follow-on**:
@@ -868,8 +868,8 @@ dependency order.
 > provenance-explain, input-probe-before-build, sig-validate, const-identify,
 > decompile — that teach an agent *how* to compose the verbs, not just what they
 > are. `guide <topic>` filters; `--brief` drops per-arg detail. clap `--help`
-> stays as the human per-command usage. This is the discovery surface an AI agent
-> reads first. (Phase 9's `ui locate`/`windows`/`screenshot`/`focus` bring a
+> stays as the human per-command usage. This is the discovery surface a script's
+> author reads first. (Phase 9's `ui locate`/`windows`/`screenshot`/`focus` bring a
 > rebuild to 81 leaf commands.)
 
 **The re-framing this phase encodes** (RE_METHOD's "spec-first ladder") — climb

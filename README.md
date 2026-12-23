@@ -154,9 +154,6 @@ On Linux, with Yama `ptrace_scope=1`, reading another process needs root or `CAP
   **[CHANGELOG.md](CHANGELOG.md)** · **[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** ·
   **[docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)**
 
-Releases before 0.4.0 also carry `n0xis-mcp` — 27 tools over MCP: it is deprecated and leaves in 0.4.0, since the CLI
-answers every command with the same JSON.
-
 ## License
 
 N0xis is **source-available** software, developed under the Structio name.
