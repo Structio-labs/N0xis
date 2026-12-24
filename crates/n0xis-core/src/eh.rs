@@ -43,6 +43,10 @@ pub struct EhRegion {
     /// no landing pad ("this range cannot be caught here") is dropped rather
     /// than reported as an edge to address zero.
     pub landing_pad: Va,
+    /// Somewhere in the range the table says arguments are on the stack
+    /// (`DW_CFA_GNU_args_size`), which the unwinder takes off before it enters the
+    /// pad: the stack pointer there is not the one of the call.
+    pub pushed_arguments: bool,
 }
 
 /// One function's exception information, as recovered from its FDE + LSDA.
@@ -195,16 +199,19 @@ impl<'a> Cur<'a> {
     }
 }
 
-/// What a CIE tells its FDEs: how their `pc_begin` and LSDA pointers are encoded.
+/// What a CIE tells its FDEs: how their `pc_begin` and LSDA pointers are encoded, and
+/// the unit of their programs' steps.
 #[derive(Clone, Copy)]
 struct Cie {
     fde_enc: u8,
     lsda_enc: u8,
     has_z: bool,
+    /// What an advance of the location is counted in.
+    code_align: u64,
 }
 
-/// Parse a CIE's augmentation. Only the three fields that matter here are kept;
-/// alignment factors and the initial CFI program are the unwinder's business.
+/// Parse a CIE's augmentation. Only the fields that matter here are kept; the data
+/// alignment and the initial CFI program are the unwinder's business.
 fn parse_cie(content: &[u8], order: ByteOrder) -> Option<Cie> {
     let mut c = Cur::new(content, order);
     if c.u32()? != 0 {
@@ -226,7 +233,7 @@ fn parse_cie(content: &[u8], order: ByteOrder) -> Option<Cie> {
         let _address_size = c.u8()?;
         let _segment_size = c.u8()?;
     }
-    let _code_align = c.uleb()?;
+    let code_align = c.uleb()?;
     let _data_align = c.sleb()?;
     let _ra_reg = if version == 1 { c.u8()? as u64 } else { c.uleb()? };
 
@@ -253,7 +260,49 @@ fn parse_cie(content: &[u8], order: ByteOrder) -> Option<Cie> {
         // record; nothing after it is read, so the cursor itself is done.
         aug_start.checked_add(aug_len).filter(|e| *e <= content.len())?;
     }
-    Some(Cie { fde_enc, lsda_enc, has_z })
+    Some(Cie { fde_enc, lsda_enc, has_z, code_align })
+}
+
+/// The `[from, to)` ranges of a function where its unwind program, `c` at its first
+/// byte, says arguments are on the stack for a call to take (`DW_CFA_GNU_args_size`).
+/// The rest of the program is walked for its operands only. `None` where it does not
+/// read to its end, and then nothing is known of any call's.
+fn pushed_arguments(mut c: Cur, cie: Cie, start: u64, end: u64, field: impl Fn(usize) -> u64) -> Option<Vec<(u64, u64)>> {
+    let (mut at, mut since, mut out) = (start, None, Vec::new());
+    while c.p < c.b.len() {
+        let op = c.u8()?;
+        match (op >> 6, op) {
+            (1, _) => at = at.wrapping_add(u64::from(op & 0x3f).wrapping_mul(cie.code_align)),
+            (2, _) => _ = c.uleb()?,
+            (3, _) => {}
+            (_, 0x01) => at = c.encoded(cie.fde_enc, field(c.p))?,
+            (_, 0x02) => at = at.wrapping_add(u64::from(c.u8()?).wrapping_mul(cie.code_align)),
+            (_, 0x03) => at = at.wrapping_add(c.u16()?.wrapping_mul(cie.code_align)),
+            (_, 0x04) => at = at.wrapping_add(c.u32()?.wrapping_mul(cie.code_align)),
+            // A signed operand has the bytes of an unsigned one.
+            (_, 0x05 | 0x09 | 0x0c | 0x11 | 0x12 | 0x14 | 0x15 | 0x2f) => _ = (c.uleb()?, c.uleb()?),
+            (_, 0x06 | 0x07 | 0x08 | 0x0d | 0x0e | 0x13) => _ = c.uleb()?,
+            (_, 0x0f) => _ = c.uleb().and_then(|n| c.take(n as usize))?,
+            (_, 0x10 | 0x16) => _ = c.uleb().and_then(|_| c.uleb()).and_then(|n| c.take(n as usize))?,
+            // `nop`, `remember_state`, `restore_state`, and the one of `0x2d` with no
+            // operand on every target that has it.
+            (_, 0x00 | 0x0a | 0x0b | 0x2d) => {}
+            (_, 0x2e) => {
+                let pushed = c.uleb()? != 0;
+                match since {
+                    Some(from) if !pushed => {
+                        out.push((from, at));
+                        since = None;
+                    }
+                    None if pushed => since = Some(at),
+                    _ => {}
+                }
+            }
+            _ => return None,
+        }
+    }
+    out.extend(since.map(|from| (from, end)));
+    Some(out)
 }
 
 /// Parse the GCC LSDA (`.gcc_except_table`) at `lsda_addr` for a function
@@ -309,7 +358,7 @@ fn parse_lsda(src: &dyn MemorySource, lsda_addr: u64, func_start: u64, order: By
         ) else {
             break;
         };
-        out.push(EhRegion { try_start: Va(ts), try_end: Va(te), landing_pad: Va(pad) });
+        out.push(EhRegion { try_start: Va(ts), try_end: Va(te), landing_pad: Va(pad), pushed_arguments: false });
     }
     out
 }
@@ -383,7 +432,13 @@ pub fn scan_eh_frame(src: &dyn MemorySource, eh_frame: (Va, u64), order: ByteOrd
                         }
                         c.p = aug_start.saturating_add(aug_len as usize);
                     }
-                    let regions = lsda.map(|l| parse_lsda(src, l, pc_begin, order)).unwrap_or_default();
+                    let mut regions = lsda.map(|l| parse_lsda(src, l, pc_begin, order)).unwrap_or_default();
+                    if !regions.is_empty() {
+                        let pushed = pushed_arguments(c, cie, pc_begin, pc_begin.saturating_add(pc_range), |at| base + (content_start + at) as u64);
+                        for r in &mut regions {
+                            r.pushed_arguments = pushed.as_ref().is_none_or(|p| p.iter().any(|&(from, to)| r.try_start.0 < to && from < r.try_end.0));
+                        }
+                    }
                     out.push(EhFunction {
                         start: Va(pc_begin),
                         end: Va(pc_begin.saturating_add(pc_range)),
@@ -535,7 +590,7 @@ fn pe_regions(src: &dyn MemorySource, image_base: Va, unwind_rva: u64, is_code: 
         } else {
             continue;
         };
-        regions.push(EhRegion { try_start: Va(va(b)), try_end: Va(va(e)), landing_pad: Va(va(pad)) });
+        regions.push(EhRegion { try_start: Va(va(b)), try_end: Va(va(e)), landing_pad: Va(va(pad)), pushed_arguments: false });
     }
     regions
 }
@@ -631,7 +686,7 @@ fn cxx_regions(src: &dyn MemorySource, image_base: Va, info_rva: u64, is_code: &
         // The bytes those states cover, merged into contiguous runs.
         for (start, end) in state_runs(&states, low, high) {
             for &pad in &pads {
-                out.push(EhRegion { try_start: Va(va(start)), try_end: Va(va(end)), landing_pad: Va(va(pad)) });
+                out.push(EhRegion { try_start: Va(va(start)), try_end: Va(va(end)), landing_pad: Va(va(pad)), pushed_arguments: false });
             }
         }
     }
@@ -754,8 +809,8 @@ mod tests {
         assert_eq!(
             fns[0].regions,
             vec![
-                EhRegion { try_start: Va(0x1110), try_end: Va(0x1140), landing_pad: Va(0x1150) },
-                EhRegion { try_start: Va(0x1150), try_end: Va(0x1160), landing_pad: Va(0x1220) },
+                EhRegion { try_start: Va(0x1110), try_end: Va(0x1140), landing_pad: Va(0x1150), pushed_arguments: false },
+                EhRegion { try_start: Va(0x1150), try_end: Va(0x1160), landing_pad: Va(0x1220), pushed_arguments: false },
             ]
         );
     }
@@ -813,7 +868,7 @@ mod tests {
         // into one run [0x210, 0x250); state -1 ends it.
         assert_eq!(
             fns[0].regions,
-            vec![EhRegion { try_start: Va(0x1210), try_end: Va(0x1250), landing_pad: Va(0x1260) }],
+            vec![EhRegion { try_start: Va(0x1210), try_end: Va(0x1250), landing_pad: Va(0x1260), pushed_arguments: false }],
             "the protected bytes come from the IP-to-state map, not from the try block itself"
         );
     }
@@ -939,10 +994,23 @@ mod tests {
         assert_eq!(f.end, Va(0x4100), "pc_range is an authoritative extent");
         assert_eq!(
             f.regions,
-            vec![EhRegion { try_start: Va(0x4010), try_end: Va(0x4030), landing_pad: Va(0x40d0) }],
+            vec![EhRegion { try_start: Va(0x4010), try_end: Va(0x4030), landing_pad: Va(0x40d0), pushed_arguments: false }],
             "the cs_lp == 0 entry is not an edge to address zero"
         );
         assert_eq!(landing_pads(&fns).into_iter().collect::<Vec<_>>(), vec![0x40d0]);
+    }
+
+    /// Where arguments are on the stack for a call: from the instruction the program says
+    /// so at to the one where it says there are none. Written as gcc writes it (an advance
+    /// of one byte, of a word, `args_size`, `def_cfa_offset`, `offset`).
+    #[test]
+    fn the_unwind_program_says_where_arguments_are_pushed() {
+        let cie = Cie { fde_enc: 0, lsda_enc: 0, has_z: true, code_align: 1 };
+        let read = |program: &[u8]| pushed_arguments(Cur::new(program, ByteOrder::Little), cie, 0x1000, 0x1100, |_| 0);
+        assert_eq!(read(&[0x41, 0x0e, 0x10, 0x86, 0x02, 0x02, 0x20, 0x2e, 0x10, 0x48, 0x2e, 0x00, 0x00]), Some(vec![(0x1021, 0x1029)]));
+        assert_eq!(read(&[0x44, 0x2e, 0x08, 0x44, 0x2e, 0x10]), Some(vec![(0x1004, 0x1100)]), "to the end of the function");
+        assert_eq!(read(&[0x41, 0x0e, 0x10, 0x03, 0x00, 0x01, 0x0a, 0xc3, 0x0b]), Some(vec![]));
+        assert_eq!(read(&[0x41, 0x3f, 0x2e, 0x00]), None, "an operation of no known length");
     }
 
     /// A truncated section must stop, not panic and not invent records.

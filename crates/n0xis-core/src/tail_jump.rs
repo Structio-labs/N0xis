@@ -465,7 +465,7 @@ mod tests {
         let code = vec![0x53, 0x48, 0x89, 0xf3, 0xff, 0x17, 0x48, 0x89, 0xd8, 0x5b, 0xff, 0xe0, 0x0f, 0x0b];
         let snap = Snapshot::builder().region(Va(0x1000), code).build();
         let arch = X64::new();
-        let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1006), landing_pad: Va(0x100c) }];
+        let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1006), landing_pad: Va(0x100c), pushed_arguments: false }];
         let ctx = Ctx::new(&snap, &arch).with_eh(&eh);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 14)).expect("cfg builds");
         assert_eq!(cfg.blocks[0].successors.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["eh"]);
