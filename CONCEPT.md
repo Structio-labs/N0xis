@@ -127,10 +127,12 @@ These derive from the global engineering rules and are binding on every module:
 5. **A powerful CLI.** One front end over the core API, with a `serve` session for
    many questions against one loaded image. (The MCP server `n0xis-mcp` covered 27 of
    the commands; it is deprecated and leaves in 0.4.0.)
-6. **Never silently lose semantics.** Any instruction/pattern the analysis can't
-   raise is preserved verbatim (as an `asm` node / comment) with a confidence
-   marker — output is always *sound*, even when incomplete. Held to a standing
-   measurement, not an intention: `crates/n0xis-arch/examples/prefix_audit`
+6. **Never silently lose semantics: the goal, not yet the state.** An instruction
+   or pattern the analysis can't raise is to stay in the text verbatim (as an
+   `asm` node / comment) with a marker, so that text which is incomplete says so.
+   Functions still come out wrong with nothing marking it: the README says how
+   often, by size, and [`docs/SUPPORT.md`](docs/SUPPORT.md) lists the known cases.
+   One part is held to a standing measurement: `crates/n0xis-arch/examples/prefix_audit`
    reports, per decoder flag, how many instructions carry it and how many the
    lifter models *without acknowledging it*. Last run: 0 over 74.6 M
    instructions.
@@ -141,8 +143,8 @@ These derive from the global engineering rules and are binding on every module:
    second implementation > the thing compared against itself). Say **"not
    verified" out loud** — a missing measurement recorded as missing costs nothing;
    presented as a result it costs the product. A **confident wrong answer is the
-   worst output** — worse than a crash, which at least announces itself — and none
-   ships. A **boast is worse than a wrong number:** the number gets corrected by
+   worst output** — worse than a crash, which at least announces itself — so one
+   that is known is work to do, not a note to keep. A **boast is worse than a wrong number:** the number gets corrected by
    the next measurement, the boast never gets checked. And a claim is not real
    until it is **reproducible** — pinned to the exact target, version and build so
    a later reader can re-run it. [`docs/VERIFICATION.md`](docs/VERIFICATION.md) is
