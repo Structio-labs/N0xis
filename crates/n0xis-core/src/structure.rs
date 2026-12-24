@@ -24,6 +24,7 @@ use crate::dom::{DomTree, block_graph};
 use crate::ir::CfgArtifact;
 use crate::render::{join_float_relations, negate_condition, render_condition, render_expr, render_stmt, RenderNames};
 use crate::ssa::SsaBlock;
+use crate::text_flow::TextFlow;
 
 /// Result of structuring: the rendered lines plus telemetry mirroring v0's
 /// flags (`has-loop`, `structured-partial`, …).
@@ -1362,7 +1363,8 @@ fn emit_loop(ctx: &mut Ctx, h: usize, until: Option<usize>) {
     }
 }
 
-/// Structure `blocks` (aligned by index with `cfg.blocks`) into pseudo-C.
+/// Structure `blocks` (aligned by index with `cfg.blocks`) into pseudo-C, by the flow of
+/// the text ([`TextFlow`]).
 pub fn structure(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> StructuredOutput {
     structure_within(cfg, blocks, names, MAX_EMIT_DEPTH)
 }
@@ -1379,15 +1381,16 @@ fn structure_within(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames,
     // to the set, so it either reaches a fixpoint or stops, and stopping leaves
     // the best rendering found rather than looping.
     const ROUNDS: usize = 4;
+    let flow = TextFlow::of(cfg, blocks);
     let mut keep = BTreeSet::new();
-    let mut out = structure_once(cfg, blocks, names, &keep, depth_limit);
+    let mut out = structure_once(&flow, names, &keep, depth_limit);
     for _ in 0..ROUNDS {
         let missing = gotos_without_labels(&out.lines);
         if missing.is_empty() || missing.is_subset(&keep) {
             break;
         }
         keep.extend(missing);
-        out = structure_once(cfg, blocks, names, &keep, depth_limit);
+        out = structure_once(&flow, names, &keep, depth_limit);
     }
     out
 }
@@ -1412,13 +1415,8 @@ fn gotos_without_labels(lines: &[String]) -> BTreeSet<usize> {
     wanted.difference(&labelled).copied().collect()
 }
 
-fn structure_once(
-    cfg: &CfgArtifact,
-    blocks: &[SsaBlock],
-    names: &RenderNames,
-    keep_labels: &BTreeSet<usize>,
-    depth_limit: usize,
-) -> StructuredOutput {
+fn structure_once(flow: &TextFlow, names: &RenderNames, keep_labels: &BTreeSet<usize>, depth_limit: usize) -> StructuredOutput {
+    let TextFlow { cfg, blocks, pads } = flow;
     let n = cfg.blocks.len();
     if n == 0 {
         return StructuredOutput { lines: Vec::new(), has_loop: false, fallback_count: 0 };
@@ -1473,19 +1471,6 @@ fn structure_once(
         loop_exit.insert(h, chosen);
     }
 
-    // Blocks reached only by an `eh` edge are exception **landing pads**: the
-    // unwinder enters them, no instruction branches to them. Without saying so,
-    // a pad reads as unexplained code hanging off the end of the function — the
-    // recovered fact is present but illegible. The CFG already carries it, so
-    // read it back from the edges rather than threading another parameter.
-    let eh_targets: std::collections::BTreeSet<u64> = cfg
-        .blocks
-        .iter()
-        .flat_map(|b| b.successors.iter())
-        .filter(|s| s.kind == "eh")
-        .map(|s| s.to.0)
-        .collect();
-
     let conds: Vec<Option<MicroExpr>> = blocks.iter().map(|b| b.condition.clone()).collect();
 
     let mut ctx = Ctx {
@@ -1522,7 +1507,9 @@ fn structure_once(
                 format!("// block_{}: {}", b.id, b.start)
             };
             let mut lines = vec![header];
-            if eh_targets.contains(&b.start.0) {
+            // The unwinder enters it, no instruction branches to it. Without saying so, a
+            // pad reads as unexplained code hanging off the end of the function.
+            if pads.contains(&b.start) {
                 lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
             }
             lines.extend(b.stmts.iter().filter(|s| !(gives_only_a_value(&s.stmt) && assigns(&s.stmt).is_some_and(|dst| replaced.contains(dst)))).filter_map(|s| render_stmt(&s.stmt, names)));
@@ -1552,7 +1539,7 @@ fn structure_once(
     // code after the one before.
     for b in 0..n {
         if !ctx.visited[b] && (real_line_count(&ctx, b) > 0 || ctx.keep_labels.contains(&b)) {
-            if b != 0 && ctx.pred[b].is_empty() {
+            if b != 0 && ctx.pred[b].is_empty() && !pads.contains(&ctx.blocks[b].start) {
                 ctx.out.push(format!("{}{UNREACHED_PREFIX}{}", pad(ctx.indent), ctx.blocks[b].start));
             }
             emit_node(&mut ctx, b, None);

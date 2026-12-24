@@ -198,6 +198,7 @@ impl Pass for DecompPass {
 
     fn run(&self, ctx: &Ctx, mut input: DecompInput) -> Result<PseudoFunction, CoreError> {
         let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, input.cfg)?;
+        let cfg = crate::landing_pad::with_an_entry_of_their_own(ctx, cfg);
 
         let mut ssa = SsaPass.run(ctx, cfg.clone())?;
         let unlifted = count_unlifted(&ssa.blocks);
@@ -299,6 +300,7 @@ impl Pass for DecompPass {
                 crate::callee::settle_void_returns(blocks);
             }
             crate::callee::drop_unread_results(blocks);
+            crate::landing_pad::drop_unread(blocks);
         }
 
         let mut names = RenderNames::new(&cfg.callsites, &|va| crate::unnamed_at(ctx, va))
@@ -440,7 +442,7 @@ impl Pass for DecompPass {
                 // edge copies (Rung 3d) so no phi destination renders undefined.
                 // Both run against the exact blocks this style renders — the
                 // raw/structured styles show the un-coalesced SSA on purpose.
-                let var_names = crate::coalesce::coalesce_vars(&crate::structure::with_switches_read(&cfg, &opt.blocks), &types.signature);
+                let var_names = crate::coalesce::coalesce_vars(&crate::structure::with_switches_read(&cfg, &opt.blocks), &types.signature, &throwing_calls(&cfg));
                 let (float_ret, float_ret_second) = crate::ir::float_return_registers(ctx);
                 let results_in: Vec<&str> = float_ret.into_iter().chain(float_ret_second).collect();
                 let arrivals = crate::coalesce::Arrivals { unlisted_entry: &|v| unlisted_entry(v, &names, &could_be_param), results_in: &results_in };
@@ -846,6 +848,15 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
     unsaid + unset.len()
 }
 
+/// The calls that end a block because they may throw into a landing pad.
+fn throwing_calls(cfg: &CfgArtifact) -> HashSet<Va> {
+    if !cfg.pads_are_entered_from_calls() {
+        return HashSet::new();
+    }
+    let throws = |b: &&crate::ir::CfgBlock| b.successors.iter().any(|s| s.kind == crate::ir::EH_EDGE);
+    cfg.blocks.iter().filter(throws).filter_map(|b| b.insns.last()).map(|i| i.va).collect()
+}
+
 /// What a [`DecompStyle`] prints: the SSA as it stands, or the SSA left — its
 /// versions coalesced into names, and the phis coalescing did not merge turned
 /// into copies.
@@ -924,6 +935,7 @@ fn addr_to_id(cfg: &CfgArtifact, addr: Va) -> Option<usize> {
 /// blocks and `goto`s. Still uses the exact SSA condition for `cjmp` (that
 /// correctness gain isn't specific to structuring).
 fn render_goto(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames) -> Vec<String> {
+    let crate::text_flow::TextFlow { cfg, blocks, .. } = &crate::text_flow::TextFlow::of(cfg, blocks);
     let mut lines = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {

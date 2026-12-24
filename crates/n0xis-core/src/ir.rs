@@ -87,7 +87,16 @@ impl CfgArtifact {
     /// jump goes: with that edge counted as one, a tail call at the end of a block that
     /// calls was not seen at all in a function that cleans up after itself.
     pub fn unresolved_jumps(&self) -> impl Iterator<Item = &CfgBlock> {
-        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.iter().all(|s| s.kind == "eh"))
+        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.iter().all(|s| s.kind == EH_EDGE))
+    }
+
+    /// Whether each edge to a landing pad leaves from a call that may throw. A `__try` of
+    /// Windows guards a range of code, and its edges leave the blocks that lie in it
+    /// ([`ThrowingCalls`]): what is made of an edge that leaves from a call is not made of
+    /// those, and such a function reads as it is written, its edges among the others.
+    pub(crate) fn pads_are_entered_from_calls(&self) -> bool {
+        let throws = |b: &&CfgBlock| b.successors.iter().any(|s| s.kind == EH_EDGE);
+        self.blocks.iter().filter(throws).all(|b| b.insns.last().is_some_and(|i| i.flow == InsnKind::Call))
     }
 }
 
@@ -1025,6 +1034,42 @@ fn compute_leaders(instrs: &[DecodedInsn], valid: &BTreeSet<u64>) -> BTreeSet<u6
     leaders
 }
 
+/// The kind of an edge the unwinder takes, from a call that threw to its landing pad.
+pub(crate) const EH_EDGE: &str = "eh";
+
+/// The calls of a function that may throw into a landing pad of it.
+struct ThrowingCalls {
+    /// By the call and the address it returns to, the pads.
+    pads: BTreeMap<(u64, u64), Vec<u64>>,
+}
+
+impl ThrowingCalls {
+    /// `None` where the convention does not say what a pad is entered with.
+    ///
+    /// The unwinder looks a frame up by its return address less one, so a call is in a
+    /// range by its last byte. No other instruction throws, unless the function was
+    /// compiled so that a load or a division may (`-fnon-call-exceptions`, the default of
+    /// a few languages). That shows where a range with a pad has no call in it, and then
+    /// what any pad of the function is entered with is not known: none has an edge, and
+    /// each is read as code nothing the engine read leads to. Where every range happens
+    /// to hold a call it does not show, and the pads are read as entered from the calls.
+    fn of(ctx: &Ctx, instrs: &[DecodedInsn], valid: &BTreeSet<u64>) -> Option<ThrowingCalls> {
+        abi_conv(ctx)?.landing_pad?;
+        let calls: BTreeMap<u64, u64> = instrs.iter().filter(|i| i.kind == InsnKind::Call).map(|i| (i.va.0 + u64::from(i.len), i.va.0)).collect();
+        let mut pads: BTreeMap<(u64, u64), Vec<u64>> = BTreeMap::new();
+        for r in ctx.eh.unwrap_or(&[]).iter().filter(|r| r.try_start < r.try_end && valid.contains(&r.landing_pad.0) && valid.contains(&r.try_start.0)) {
+            let mut covered = calls.range(r.try_start.0 + 1..=r.try_end.0).peekable();
+            if covered.peek().is_none() {
+                return Some(ThrowingCalls { pads: BTreeMap::new() });
+            }
+            for (back, call) in covered {
+                pads.entry((*call, *back)).or_default().push(r.landing_pad.0);
+            }
+        }
+        Some(ThrowingCalls { pads })
+    }
+}
+
 fn edge_confidence(kind: &str) -> f32 {
     match kind {
         "fall" | "jmp" | "cjmp-true" | "cjmp-false" => 1.0,
@@ -1142,6 +1187,12 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
         if valid.contains(&r.landing_pad.0) {
             leaders.insert(r.landing_pad.0);
         }
+    }
+    // What comes back from a call that may throw into a pad starts a block, so that the
+    // pad's edge leaves from the call and carries what the registers held there.
+    let throws = ThrowingCalls::of(ctx, instrs, &valid);
+    if let Some(throws) = &throws {
+        leaders.extend(throws.pads.keys().map(|(_, back)| *back).filter(|back| valid.contains(back)));
     }
 
     // A case target starts a block exactly the way a branch target does, so the
@@ -1458,16 +1509,25 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
             .last()
             .map(|x| x.va.0 + x.len as u64)
             .unwrap_or(block_start_ip);
-        // Exception edges. An exception raised anywhere inside a protected range
-        // transfers to that range's landing pad, so every block overlapping the
-        // range gains the edge — not just the one holding `try_start`. Confidence
-        // is below a decoded branch's on purpose: the transfer is real but
+        // Exception edges. Where the convention says what a landing pad is entered with,
+        // each leaves from the end of a block that ends in a call, and from nowhere else:
+        // the values at its end are the ones the unwinder brings ([`ThrowingCalls`]).
+        // Elsewhere (a `__try` of Windows) an exception raised anywhere inside a
+        // protected range transfers to that range's landing pad, so every block
+        // overlapping the range gains the edge, not just the one holding `try_start`.
+        // Confidence is below a decoded branch's on purpose: the transfer is real but
         // conditional on a throw, which no instruction here expresses.
-        for r in eh_regions {
-            let overlaps = block_start_ip < r.try_end.0 && block_end_ip > r.try_start.0;
-            let pad = r.landing_pad.0;
-            if overlaps && pad != block_start_ip && !successors.iter().any(|s| s.to.0 == pad) {
-                successors.push(Successor { to: Va(pad), kind: "eh".into(), confidence: edge_confidence("eh") });
+        let pads: Vec<u64> = match &throws {
+            Some(throws) => ir_insns.last().and_then(|x| throws.pads.get(&(x.va.0, x.va.0 + u64::from(x.len)))).cloned().unwrap_or_default(),
+            None => eh_regions
+                .iter()
+                .filter(|r| block_start_ip < r.try_end.0 && block_end_ip > r.try_start.0 && r.landing_pad.0 != block_start_ip)
+                .map(|r| r.landing_pad.0)
+                .collect(),
+        };
+        for pad in pads {
+            if !successors.iter().any(|s| s.to.0 == pad) {
+                successors.push(Successor { to: Va(pad), kind: EH_EDGE.into(), confidence: edge_confidence(EH_EDGE) });
             }
         }
         blocks.push(CfgBlock {

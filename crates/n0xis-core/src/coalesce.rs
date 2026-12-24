@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 
-use crate::ir::{CfgArtifact, CfgBlock, Successor};
+use crate::ir::{EH_EDGE, CfgArtifact, CfgBlock, Successor};
 use crate::ssa::{SsaBlock, SsaStmt};
 use crate::typeinfer::RecoveredSignature;
 
@@ -250,9 +250,25 @@ fn liveness(blocks: &[SsaBlock]) -> (Vec<HashSet<String>>, Vec<HashSet<String>>)
     (live_in, live_out)
 }
 
+/// What is live where the call that ends block `b` came back: what the blocks it goes on to
+/// read, and not what a landing pad does.
+fn live_past_the_call(blocks: &[SsaBlock], by_start: &HashMap<Va, usize>, live_in: &[HashSet<String>], b: usize) -> HashSet<String> {
+    let mut live = HashSet::new();
+    for &i in blocks[b].successors.iter().filter(|s| s.kind != EH_EDGE).filter_map(|s| by_start.get(&s.to)) {
+        live.extend(live_in[i].iter().cloned());
+        live.extend(blocks[i].phis.iter().flat_map(|p| &p.inputs).filter(|i| i.from_block == blocks[b].id).map(|i| i.value.clone()));
+    }
+    live
+}
+
 /// The coalescing result: a map from an SSA variable name to the display name
 /// it should render under. A variable absent from the map renders unchanged.
-pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature) -> HashMap<String, String> {
+///
+/// `throwing` is the calls that end a block and may throw into a landing pad. What such a
+/// call returns is there only when it does not throw, so it shares no moment with a value
+/// only the pad reads: `v1 = f(); g(); v1 = h();` is what one register held, and what the
+/// pad of all three calls reads of it.
+pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature, throwing: &HashSet<Va>) -> HashMap<String, String> {
     // A recovered parameter's entry version renders under its parameter name
     // (Rung 3b baseline — holds whether or not the parameter is in a phi web).
     let param_name: HashMap<String, String> = sig.entries().map(|(entry, p)| (entry, p.name.clone())).collect();
@@ -298,7 +314,8 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature) -> HashMap<S
     // only after the def is processed — so a loop-counter self-update
     // (`v = v - 1`) still coalesces, while a counter whose pre-update value is
     // also read at the block's end (`v-1; if (v != 0)`) correctly does not.
-    let (_live_in, live_out) = liveness(blocks);
+    let (live_in, live_out) = liveness(blocks);
+    let by_start: HashMap<Va, usize> = blocks.iter().enumerate().map(|(i, b)| (b.start, i)).collect();
     let mut interference: HashSet<(String, String)> = HashSet::new();
     let mark = |a: &str, b: &str, set: &mut HashSet<(String, String)>| {
         if a != b && members.contains(a) && members.contains(b) {
@@ -307,12 +324,18 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature) -> HashMap<S
         }
     };
     for (i, b) in blocks.iter().enumerate() {
-        let mut live = live_out[i].clone();
+        let ends_in_throw = b.stmts.last().is_some_and(|s| throwing.contains(&s.va));
+        let mut live = if ends_in_throw { live_past_the_call(blocks, &by_start, &live_in, i) } else { live_out[i].clone() };
         // The terminator's condition is evaluated at the block's end.
         if let Some(c) = &b.condition {
             expr_vars(c, &mut live);
         }
+        let mut past_the_call = ends_in_throw;
         for s in b.stmts.iter().rev() {
+            if past_the_call && !throwing.contains(&s.va) {
+                past_the_call = false;
+                live.extend(live_out[i].iter().cloned());
+            }
             if let Some(d) = stmt_def(&s.stmt) {
                 for v in &live {
                     mark(d, v, &mut interference);
@@ -322,6 +345,9 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature) -> HashMap<S
             let mut uses = HashSet::new();
             stmt_uses(&s.stmt, &mut uses);
             live.extend(uses);
+        }
+        if past_the_call {
+            live.extend(live_out[i].iter().cloned());
         }
         // Phi destinations are defined at the block head, after all statements.
         for phi in &b.phis {
@@ -574,6 +600,23 @@ impl Unset {
     }
 }
 
+/// Where in the block `from` a call ends the values the landing pad `to` merges may be
+/// given: before the call, for no statement runs between it and the pad. They are ones the
+/// call leaves alone, and where it does not throw nothing reads them.
+///
+/// `None` where one of them is still read there, by the call or on the way past it, which
+/// is after another call has given it a value (a pad in a loop), or by another of the copies.
+fn before_the_call(cfg: &CfgArtifact, blocks: &[SsaBlock], live_in: &[HashSet<String>], from: usize, copies: &[(String, Held)]) -> Option<usize> {
+    let stmts = &blocks[from].stmts;
+    let at = cfg.blocks[from].insns.last().map(|i| i.va);
+    let call = stmts.iter().position(|s| Some(s.va) == at).unwrap_or(stmts.len());
+    let mut read: HashSet<String> = copies.iter().map(|(_, held)| held.0.clone()).collect();
+    stmts[call..].iter().for_each(|s| stmt_uses(&s.stmt, &mut read));
+    let past: HashSet<Va> = blocks[from].successors.iter().filter(|s| s.kind != EH_EDGE).map(|s| s.to).collect();
+    let past: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| past.contains(&b.start)).map(|(i, _)| i).collect();
+    copies.iter().all(|(dst, _)| !read.contains(dst) && past.iter().all(|&b| !live_in[b].contains(dst))).then_some(call)
+}
+
 /// Complete SSA destruction: eliminate every phi that [`coalesce_vars`] did
 /// **not** merge, so no phi destination is ever read without a visible
 /// definition (the `rax.6` "undefined variable" artifact). A coalesced phi
@@ -635,6 +678,22 @@ pub fn destruct_ssa(
     }
     if edge_copies.is_empty() {
         return (cfg, blocks);
+    }
+
+    // Settled before an edge is split, on the blocks the liveness is of.
+    let thrown: Vec<(usize, usize)> =
+        edge_copies.keys().copied().filter(|&(from, to)| blocks[from].successors.iter().any(|s| s.to == blocks[to].start && s.kind == EH_EDGE)).collect();
+    if !thrown.is_empty() && cfg.pads_are_entered_from_calls() {
+        let (live_in, _) = liveness(&blocks);
+        let given: Vec<((usize, usize), usize)> =
+            thrown.into_iter().filter_map(|edge| Some((edge, before_the_call(&cfg, &blocks, &live_in, edge.0, &edge_copies[&edge])?))).collect();
+        // A block has one edge to each pad, and a second pad's copies go after the first's.
+        for (edge, call) in given {
+            let copies = edge_copies.remove(&edge).expect("one of its keys");
+            let va = blocks[edge.1].start;
+            let copies = copies.into_iter().map(|(dst, held)| SsaStmt { va, stmt: MicroStmt::Assign { dst, value: held.read() } });
+            blocks[edge.0].stmts.splice(call..call, copies);
+        }
     }
 
     let mut next_id = blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
@@ -826,7 +885,7 @@ mod tests {
         };
         let cfg = mk_cfg(&[b0.clone(), b1.clone(), b2.clone()]);
         // The loop counter coalesces to one name -> the phi is satisfied.
-        let names = coalesce_vars(&[b0.clone(), b1.clone(), b2.clone()], &empty_sig());
+        let names = coalesce_vars(&[b0.clone(), b1.clone(), b2.clone()], &empty_sig(), &HashSet::new());
         let (_dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b1, b2], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
         assert_eq!(dblocks.len(), 3, "no split blocks should be added for a coalesced phi");
     }
@@ -871,7 +930,7 @@ mod tests {
             stmts: vec![SsaStmt { va: Va(0), stmt: MicroStmt::Return(None) }],
             condition: None,
         };
-        let map = coalesce_vars(&[b0, b1, b2], &empty_sig());
+        let map = coalesce_vars(&[b0, b1, b2], &empty_sig(), &HashSet::new());
         // All three versions collapse to a single fresh name.
         let n1 = map.get("rcx.1").expect("rcx.1 coalesced");
         assert_eq!(map.get("rcx.2"), Some(n1));
@@ -922,7 +981,7 @@ mod tests {
             stmts: vec![SsaStmt { va: Va(0), stmt: MicroStmt::Return(Some(MicroExpr::var("rcx.2"))) }],
             condition: None,
         };
-        let map = coalesce_vars(&[b0, b1, b2], &empty_sig());
+        let map = coalesce_vars(&[b0, b1, b2], &empty_sig(), &HashSet::new());
         // rcx.2 is live after the loop while rcx.3 is live across the back edge,
         // so they interfere → the class is refused, nothing coalesced.
         assert!(
@@ -975,7 +1034,7 @@ mod tests {
             stmts: vec![SsaStmt { va: Va(0), stmt: MicroStmt::Return(None) }],
             condition: None,
         };
-        let map = coalesce_vars(&[b0, b1, b2], &empty_sig());
+        let map = coalesce_vars(&[b0, b1, b2], &empty_sig(), &HashSet::new());
         assert!(
             !map.contains_key("rcx.1") && !map.contains_key("rcx.2") && !map.contains_key("rcx.3"),
             "pre-update-tested counter must not coalesce (would change the tested value): {map:?}"
@@ -1027,7 +1086,7 @@ mod tests {
             ret_registers: vec![],
             params_known: true,
         };
-        let map = coalesce_vars(&[b0, b1, b2], &sig);
+        let map = coalesce_vars(&[b0, b1, b2], &sig, &HashSet::new());
         assert_eq!(map.get("rcx.0").map(String::as_str), Some("rcx"));
         assert_eq!(map.get("rcx.2").map(String::as_str), Some("rcx"));
         assert_eq!(map.get("rcx.3").map(String::as_str), Some("rcx"));

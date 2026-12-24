@@ -25,8 +25,15 @@ pub fn idom_of(cfg: &CfgArtifact) -> Vec<Option<usize>> {
     DomTree::forward(cfg.blocks.len(), &pred).idom().to_vec()
 }
 
-/// Block-index successor/predecessor adjacency, resolved from a `CfgArtifact`'s
-/// address-keyed edges. Successor addresses that fall outside the function
+/// **The flow of values**: block-index successor/predecessor adjacency, resolved from
+/// a `CfgArtifact`'s address-keyed edges, the unwinder's to a landing pad among them.
+/// What reaches a block, what is live, what a function reads on entry and where a slot
+/// may be read are asked of this one: a pad runs, on what the call that threw had left.
+///
+/// What the text is laid out by is another view of the same graph, which leaves those
+/// edges out ([`crate::text_flow::TextFlow`]): no statement jumps to a pad.
+///
+/// Successor addresses that fall outside the function
 /// (tail calls, unresolved indirect branches) simply have no edge — sound,
 /// since those are not intra-function control flow.
 pub fn block_graph(cfg: &CfgArtifact) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
@@ -51,6 +58,33 @@ pub fn block_graph_of(blocks: &[(Va, &[Successor])]) -> (Vec<Vec<usize>>, Vec<Ve
         }
     }
     (succ, pred)
+}
+
+/// For each block, the one it goes straight on from: a call that may throw ends that one,
+/// and nothing else leads here. The two are one run of instructions, cut only so that the
+/// landing pad's edge leaves from the call, and what is read along a run of statements is
+/// read across the cut.
+pub(crate) fn goes_on_from(blocks: &[(Va, &[Successor])]) -> Vec<Option<usize>> {
+    let mut from: Vec<Option<usize>> = vec![None; blocks.len()];
+    // Most functions have no landing pad.
+    if !blocks.iter().any(|(_, s)| s.iter().any(|s| s.kind == crate::ir::EH_EDGE)) {
+        return from;
+    }
+    let (succ, pred) = block_graph_of(blocks);
+    for (i, (_, successors)) in blocks.iter().enumerate() {
+        let mut taken = successors.iter().filter(|s| s.kind != crate::ir::EH_EDGE);
+        if let (Some(next), None) = (taken.next(), taken.next())
+            && next.kind == "fall"
+            && successors.len() > 1
+            && let Some(&t) = succ[i].iter().find(|&&t| blocks[t].0 == next.to)
+            && t != 0
+            && t != i
+            && pred[t] == [i]
+        {
+            from[t] = Some(i);
+        }
+    }
+    from
 }
 
 /// What a block no path reaches has for dominators.

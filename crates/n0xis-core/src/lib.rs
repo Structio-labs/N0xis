@@ -41,6 +41,7 @@ mod icalls;
 mod coalesce;
 mod klass;
 mod ir;
+mod landing_pad;
 mod lift;
 mod manifest;
 mod noreturn;
@@ -69,6 +70,7 @@ mod strings;
 mod sigvalidate;
 mod rtti;
 mod switch;
+mod text_flow;
 mod trace;
 mod trampoline;
 mod typeinfer;
@@ -230,9 +232,9 @@ pub struct Ctx<'a> {
     /// incoming branch** — the personality routine enters it during unwinding —
     /// so without this it is an unreachable island in the CFG, or (before the
     /// extent was known) not decoded at all. With it, the pad becomes a block
-    /// leader and every block overlapping a protected range gains an `eh`
-    /// successor. `None` = exactly the previous behaviour, so a PE, a stripped
-    /// image or a target with no `.eh_frame` is unaffected.
+    /// leader, and each call of its range ends a block with an `eh` edge to it
+    /// (on Windows, every block overlapping the range has one). `None` = no such
+    /// edge, so a stripped image or a target with no `.eh_frame` is unaffected.
     pub eh: Option<&'a [crate::EhRegion]>,
     /// Function starts and exclusive ends the **image itself states** — ELF
     /// `.eh_frame` FDEs, a PE `.pdata` table ([`scan_eh_frame`]/[`scan_pdata`]).
@@ -410,12 +412,12 @@ impl<'a> Ctx<'a> {
         self.vtables = Some(Vtables { classes, slots });
         self
     }
-    /// Attach this function's exception regions (see the field docs).
     /// Attach the set of classes that have a subclass here (see the field docs).
     pub fn with_subclassed(mut self, s: &'a std::sync::Arc<Subclasses>) -> Self {
         self.subclassed = Some(s);
         self
     }
+    /// Attach this function's exception regions (see the field docs).
     pub fn with_eh(mut self, eh: &'a [crate::EhRegion]) -> Self {
         self.eh = Some(eh);
         self

@@ -1358,7 +1358,9 @@ fn walk_flow(ctx: &Ctx, id: &str, entry: usize, flow: &[FlowBlock], depth: u8) -
 /// What stands behind a name in these blocks, for the question "did anything put a
 /// value here for this call".
 enum Def<'b> {
-    /// The marker a call writes over what it may have changed: no value.
+    /// The marker a call writes over what it may have changed: no value. So is the selector
+    /// the unwinder leaves in a landing pad ([`crate::landing_pad::is_the_selector`]): it
+    /// lies in the register of an argument whether or not a call there passes one.
     Clobber,
     Copy(&'b str),
     Phi(Vec<&'b str>),
@@ -1381,7 +1383,7 @@ fn defs_of_as<'b>(blocks: &'b [SsaBlock], no_value: &BTreeSet<&str>) -> HashMap<
                 MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => {
                     defs.insert(dst.as_str(), Def::Clobber);
                 }
-                MicroStmt::Assign { dst, .. } if no_value.contains(dst.as_str()) => {
+                MicroStmt::Assign { dst, value } if no_value.contains(dst.as_str()) || crate::landing_pad::is_the_selector(value) => {
                     defs.insert(dst.as_str(), Def::Clobber);
                 }
                 MicroStmt::Assign { dst, value: MicroExpr::Var(from) } => {

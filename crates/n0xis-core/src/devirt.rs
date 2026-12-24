@@ -52,14 +52,17 @@
 //! the build before this rule gave the same answer), all in what rules 6 and
 //! the `object` basis take on trust:
 //!
-//! - **The graph has no exception edges.** Dominance is computed over a CFG
-//!   without landing-pad edges, so a vtable store inside a `try` block counts
-//!   as dominating a call after the `catch`. `t_eh(mem, k)`: a `D` is
-//!   rebuilt in place as an `F2` inside `try` between two calls that may throw,
-//!   and `p->f()` after the `catch` resolved to `F2::f`; the processor ran
-//!   `D::f` from that call for `k = 1` (wrong in 10 of 40 x86 builds: clang
-//!   `-O1`/`-O2`/`-O3`/`-Os`, PIE and not, g++ `-O2`/`-O3` non-PIE). The same
-//!   holds of `setjmp`/`longjmp` edges, which no graph here has.
+//! - **Not every exception edge is in the graph.** Out of a call that may throw
+//!   there is one to its landing pad ([`crate::ir`]), so what was built before
+//!   the call reaches the `catch`, and what is built after it in the same `try`
+//!   does not dominate what follows: `t_eh(mem, k)` rebuilds a `D` in place as
+//!   an `F2` between two calls that may throw, and `p->f()` after the `catch`,
+//!   once resolved to `F2::f` where the processor ran `D::f` for `k = 1`, is
+//!   left a dispatch in all of 40 x86 builds. A function whose table covers a
+//!   range with no call in it (`-fnon-call-exceptions`) has none of these
+//!   edges, a PE scope's leave the ends of its blocks and not its calls, and no
+//!   graph here has those of `setjmp`/`longjmp`: a construction in between
+//!   still counts there as the one before the dispatch.
 //! - **A rebuild the graph cannot see.** A construction dominates the call,
 //!   then an opaque call destroys the object and builds another class in its
 //!   storage, and the caller calls through `std::launder`, which emits no
@@ -128,7 +131,7 @@ pub struct Devirtualized {
     /// - `"object"`: the class of the variable the object is in — from a
     ///   constructor call on it or a vtable stored into it (taken for its
     ///   dynamic type where that construction dominates the call and no other
-    ///   this pass recognizes reaches it, in a graph without exception edges:
+    ///   this pass recognizes reaches it, along the edges the graph has:
     ///   [`Constructions`]), or from a declared type that reached
     ///   it ([`ClassFrom`]). A
     ///   parameter's declared type is a *static* type: `Base::h` called on a
@@ -323,8 +326,8 @@ pub(crate) enum ClassFrom {
     /// devirtualization asks of it is [`Constructions::at`]; only the field
     /// typer, which asks for a declared type, takes it as the variable's
     /// ([`BuiltClasses`]). It is the dynamic type only as far as the graph and
-    /// the constructions [`Constructions`] can see go: an exception edge, an
-    /// opaque rebuild behind `std::launder`, and the vtable store of a class
+    /// the constructions [`Constructions`] can see go: an exception edge
+    /// it lacks, an opaque rebuild behind `std::launder`, and the vtable store of a class
     /// the map does not hold are each a way it is wrong (the module doc,
     /// "Known wrong answers").
     Built,
@@ -578,13 +581,12 @@ pub(crate) enum Constructed<'a> {
 /// spilled, reloaded or phi-merged copy is a construction of another variable
 /// and says nothing here.
 ///
-/// The graph is the function's CFG as built, which carries **no
-/// exception-handling edges**: a construction in a `try` body is taken to
-/// dominate a call after the `catch` that the landing pad also reaches, and the
-/// call is resolved to the class built in the `try` (`t_eh`, wrong in 10 of 40
-/// x86 builds). And only the constructions [`Self::of`] recognizes are here: a
-/// rebuild in another function, or a store of a vtable the map does not hold,
-/// is none (the module doc, "Known wrong answers").
+/// The graph is the function's CFG as built, the flow of its values, with the edges
+/// from the calls that may throw to their landing pads: a construction in a `try` body
+/// does not dominate a call after the `catch` that the pad also reaches. Where the
+/// graph has no such edge it is taken to (the module doc, "Known wrong answers"). And
+/// only the constructions [`Self::of`] recognizes are here: a rebuild in another
+/// function, or a store of a vtable the map does not hold, is none.
 pub(crate) struct Constructions<'a> {
     list: Vec<Construction<'a>>,
     /// Forward dominators, only when there is a construction to ask about.

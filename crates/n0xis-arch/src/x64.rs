@@ -16,7 +16,7 @@ use n0xis_contracts::{Reg, Va};
 use crate::frame::FrameInfo;
 use crate::insn::{DecodeError, DecodedInsn, InsnKind};
 use crate::switch::{IndexBound, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
-use crate::{Arch, CallConv, MemEffect, RegAccess, RegDesc, RegisterFile, UnliftedReads};
+use crate::{Arch, CallConv, LandingPad, MemEffect, RegAccess, RegDesc, RegisterFile, UnliftedReads};
 
 /// Interned register ids for x86-64. Passes refer to registers *only* through
 /// these ids resolved against the [`RegisterFile`] — never by name literal.
@@ -84,6 +84,7 @@ static WIN64_CC: CallConv = CallConv {
     ret_float_second: Some("xmm1"),
     float_args: WIN64_FLOAT_ARGS,
     float_args_share_position: true,
+    landing_pad: None,
 };
 
 // System V AMD64 (Linux/macOS ELF) argument/return/volatile registers — the
@@ -115,6 +116,7 @@ static SYSV_CC: CallConv = CallConv {
     ret_float_second: Some("xmm1"),
     float_args: SYSV_FLOAT_ARGS,
     float_args_share_position: false,
+    landing_pad: Some(LandingPad { object: x64reg::RAX, selector: x64reg::RDX }),
 };
 
 /// Both x86-64 calling conventions, Win64 first. `calling_conventions()[0]`
@@ -156,6 +158,7 @@ static CDECL_CC: CallConv = CallConv {
     // register, and listing one would invent parameters out of scratch use.
     float_args: &[],
     float_args_share_position: false,
+    landing_pad: Some(LandingPad { object: x64reg::RAX, selector: x64reg::RDX }),
 };
 static X86_CCS: &[CallConv] = &[CDECL_CC];
 

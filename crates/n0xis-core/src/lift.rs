@@ -55,8 +55,9 @@ impl Pass for LiftPass {
 
     fn run(&self, ctx: &Ctx, cfg: CfgArtifact) -> Result<LiftedFunction, CoreError> {
         let mut blocks = Vec::with_capacity(cfg.blocks.len());
+        let pads = crate::landing_pad::LandingPads::of(ctx, &cfg);
         for block in &cfg.blocks {
-            let mut stmts = Vec::new();
+            let mut stmts = pads.head(block.start);
             // A `tail-call` block ends in a branch that leaves the function;
             // its last instruction is lowered as `call + return` rather than
             // as the structural no-op an intra-function `jmp` lifts to

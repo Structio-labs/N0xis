@@ -100,6 +100,9 @@ static AAPCS32_CC: CallConv = CallConv {
     // (`d0`-`d7`).
     float_args: &[],
     float_args_share_position: false,
+    // The 32-bit ARM exception ABI unwinds by tables of its own (`.ARM.exidx`), which
+    // nothing here reads.
+    landing_pad: None,
 };
 static ARM32_CCS: &[CallConv] = &[AAPCS32_CC];
 

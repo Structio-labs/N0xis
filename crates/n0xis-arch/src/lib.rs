@@ -168,6 +168,23 @@ pub struct CallConv {
     /// Getting this backwards miscounts every mixed signature, which is why it
     /// is per-convention data rather than a rule written once in the pass.
     pub float_args_share_position: bool,
+    /// Where the unwinder hands an exception landing pad what it caught.
+    ///
+    /// The Itanium C++ ABI has the personality routine set two registers before it
+    /// enters a pad, which gcc calls `__builtin_eh_return_data_regno(0)` and `(1)`:
+    /// neither is a result of the call that threw. `None` where a handler is not entered
+    /// that way: Win64 runs a funclet with a frame of its own, or goes on in a `__except`
+    /// block that is given nothing in a register but the exception code.
+    pub landing_pad: Option<LandingPad>,
+}
+
+/// The two registers a landing pad is entered with ([`CallConv::landing_pad`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LandingPad {
+    /// The exception object, which `__cxa_begin_catch` and `_Unwind_Resume` take.
+    pub object: Reg,
+    /// Which of the handlers it is for, or that only a cleanup is asked for.
+    pub selector: Reg,
 }
 
 impl CallConv {

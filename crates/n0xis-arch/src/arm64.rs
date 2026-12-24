@@ -36,7 +36,7 @@ use n0xis_contracts::{Reg, Va};
 use crate::frame::FrameInfo;
 use crate::insn::{DecodeError, DecodedInsn, InsnKind};
 use crate::switch::SwitchDispatch;
-use crate::{Arch, CallConv, RegAccess, RegDesc, RegisterFile};
+use crate::{Arch, CallConv, LandingPad, RegAccess, RegDesc, RegisterFile};
 
 /// The length of every A64 instruction, and the step a sweep takes past one
 /// that does not decode.
@@ -147,6 +147,7 @@ static AAPCS64_CC: CallConv = CallConv {
     // which does pass floating-point arguments in `v0`-`v7`.
     float_args: &[],
     float_args_share_position: false,
+    landing_pad: Some(LandingPad { object: arm64reg::X0, selector: arm64reg::X1 }),
 };
 
 /// What an AArch64 `svc` leaves changed when control comes back: the result,

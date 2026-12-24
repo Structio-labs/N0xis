@@ -828,13 +828,13 @@ fn retarget_float_returns(
     (retargeted, pair)
 }
 
-/// The condition of a block the dominator walk never reached: a landing pad entered
-/// by the unwinder, the target of an indirect jump nothing resolved, and what only
-/// they lead to. The flags set in the block itself still say what its branch tests,
-/// while nothing between has changed what they read. Flags from before the block are
-/// not known to anything here. A register written again between is a change by its
-/// register, not by its version: the condition stays as narrow as it was when these
-/// blocks kept the lift's bare register names.
+/// The condition of a block the dominator walk never reached: the target of an indirect
+/// jump nothing resolved, a landing pad of a function whose other instructions may throw
+/// as well as its calls, and what only they lead to. The flags set in the block itself
+/// still say what its branch tests, while nothing between has changed what they read.
+/// Flags from before the block are not known to anything here. A register written again
+/// between is a change by its register, not by its version: the condition stays as narrow
+/// as it was when these blocks kept the lift's bare register names.
 fn unreached_condition(arch: &dyn Arch, jcc: &str, stmts: &[SsaStmt]) -> Option<MicroExpr> {
     let at = stmts.iter().rposition(|s| matches!(&s.stmt, MicroStmt::Assign { dst, .. } if ssa_root(dst) == FLAGS_VAR))?;
     let MicroStmt::Assign { value, .. } = &stmts[at].stmt else { return None };
@@ -1512,6 +1512,27 @@ fn build_ssa(
     }
 
     let mut phis = place_phis(n, &df, &defsites);
+    // What is a landing pad's from its first statement, the exception it is entered with,
+    // is merged for nobody there.
+    let is_pad: BTreeSet<Va> = cfg.blocks.iter().flat_map(|b| &b.successors).filter(|s| s.kind == crate::ir::EH_EDGE).map(|s| s.to).collect();
+    let without_unread = |i: usize, phis: &mut Vec<Phi>| {
+        if is_pad.contains(&cfg.blocks[i].start) {
+            let mut read = BTreeSet::new();
+            let mut given: BTreeSet<&str> = BTreeSet::new();
+            for s in &lifted.blocks[i].stmts {
+                let MicroStmt::Assign { dst, value } = &s.stmt else { break };
+                collect_expr_vars(value, &mut read);
+                if !read.is_empty() {
+                    break;
+                }
+                given.insert(dst);
+            }
+            phis.retain(|p| !given.contains(p.var.as_str()));
+        }
+    };
+    for (i, block_phis) in phis.iter_mut().enumerate() {
+        without_unread(i, block_phis);
+    }
 
     let mut stacks: HashMap<String, Vec<String>> = HashMap::new();
     let mut counters: HashMap<String, u32> = HashMap::new();
@@ -1547,9 +1568,10 @@ fn build_ssa(
     );
 
     // The blocks the walk never reached — the target of an indirect jump nothing
-    // resolved, a landing pad only the unwinder enters, and what only they lead
-    // to — are renamed too, as a function of their own: entered, from somewhere
-    // no branch the engine read says, at each block with no known predecessor.
+    // resolved, a landing pad whose way in is not known (the `eh` edges of the others
+    // are ones the walk follows), and what only they lead to — are renamed too, as a
+    // function of their own: entered, from somewhere no branch the engine read says, at
+    // each block with no known predecessor.
     // There every register is a fresh version defined nowhere, what the block's
     // own statements write is what it reads after, and a block they lead to
     // merges what its known predecessors leave with phis, as any block does.
@@ -1588,8 +1610,9 @@ fn build_ssa(
                 (v.clone(), sites)
             })
             .collect();
-        for (i, block_phis) in place_phis(n, &region_df, &region_sites).into_iter().enumerate() {
+        for (i, mut block_phis) in place_phis(n, &region_df, &region_sites).into_iter().enumerate() {
             if !reached[i] {
+                without_unread(i, &mut block_phis);
                 phis[i] = block_phis;
             }
         }

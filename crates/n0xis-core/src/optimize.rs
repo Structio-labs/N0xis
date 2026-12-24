@@ -586,10 +586,20 @@ fn expr_prop_round(
         None => false,
     };
 
-    for b in blocks.iter_mut() {
+    let edges: Vec<(Va, &[crate::ir::Successor])> = blocks.iter().map(|b| (b.start, b.successors.as_slice())).collect();
+    let from = crate::dom::goes_on_from(&edges);
+    let mut first = 0;
+    while first < blocks.len() {
+        // A run of statements a call that may throw cuts is one run here.
+        let end = (first + 1..blocks.len()).find(|&b| from[b] != Some(b - 1)).unwrap_or(blocks.len());
+        let mut home: Vec<usize> = (first..end).flat_map(|b| std::iter::repeat_n(b, blocks[b].stmts.len())).collect();
+        let mut stmts: Vec<crate::ssa::SsaStmt> = match end - first {
+            1 => std::mem::take(&mut blocks[first].stmts),
+            _ => blocks[first..end].iter_mut().flat_map(|b| std::mem::take(&mut b.stmts)).collect(),
+        };
         let mut i = 0;
-        'stmts: while i < b.stmts.len() {
-            let (dst, def_expr, is_call) = match &b.stmts[i].stmt {
+        'stmts: while i < stmts.len() {
+            let (dst, def_expr, is_call) = match &stmts[i].stmt {
                 MicroStmt::Assign { dst, value } => (dst.clone(), value.clone(), false),
                 MicroStmt::Call { target, args, ret: Some(r) } => {
                     (r.clone(), MicroExpr::Call { target: target.clone(), args: args.clone() }, true)
@@ -623,38 +633,38 @@ fn expr_prop_round(
             // behavior and changes decompiler output, so it belongs in its own
             // change with pseudo-C goldens re-checked, not in a CI commit.
             #[allow(clippy::never_loop)]
-            for j in (i + 1)..b.stmts.len() {
+            for j in (i + 1)..stmts.len() {
                 // What memory held, read for flags nothing turned out to want, and
                 // the write it goes into is the very next thing: the write's value
                 // is computed before it stores, so the read is still before it.
                 let folds_back = dst.split('.').next() == Some(n0xis_arch::OLD_MEMORY_VAR);
                 // An argument stored for the call that follows is part of the call: what
                 // computes another one, with no memory in it, does not depend on it.
-                if argument_stores.contains(&b.stmts[j].va)
-                    && matches!(b.stmts[j].stmt, MicroStmt::Store { .. })
+                if argument_stores.contains(&stmts[j].va)
+                    && matches!(stmts[j].stmt, MicroStmt::Store { .. })
                     && expr_is_pure(&def_expr)
-                    && !expr_uses_var(stmt_read_exprs(&b.stmts[j].stmt), &dst)
+                    && !expr_uses_var(stmt_read_exprs(&stmts[j].stmt), &dst)
                 {
                     continue;
                 }
-                if stmt_is_barrier(&b.stmts[j].stmt) && !folds_back {
+                if stmt_is_barrier(&stmts[j].stmt) && !folds_back {
                     i += 1;
                     continue 'stmts;
                 }
-                if expr_uses_var(stmt_read_exprs(&b.stmts[j].stmt), &dst) {
-                    if order_is_lost(&stmt_read_exprs(&b.stmts[j].stmt), &dst, &def_expr) {
+                if expr_uses_var(stmt_read_exprs(&stmts[j].stmt), &dst) {
+                    if order_is_lost(&stmt_read_exprs(&stmts[j].stmt), &dst, &def_expr) {
                         i += 1;
                         continue 'stmts;
                     }
                     let inlined = Some((dst.as_str(), expr_depth(&def_expr)));
-                    let grown = stmt_read_exprs(&b.stmts[j].stmt).into_iter().map(|e| depth_with(e, inlined)).max();
+                    let grown = stmt_read_exprs(&stmts[j].stmt).into_iter().map(|e| depth_with(e, inlined)).max();
                     if grown.is_some_and(|depth| depth > MAX_PROPAGATED_DEPTH) {
                         i += 1;
                         continue 'stmts;
                     }
-                    let at = b.stmts[i].va;
+                    let at = stmts[i].va;
                     let mut did_inline = false;
-                    b.stmts[j].stmt = map_stmt_exprs(&b.stmts[j].stmt.clone(), &mut |e| match &e {
+                    stmts[j].stmt = map_stmt_exprs(&stmts[j].stmt.clone(), &mut |e| match &e {
                         MicroExpr::Var(name) if name == &dst && !did_inline => {
                             did_inline = true;
                             def_expr.clone()
@@ -665,7 +675,7 @@ fn expr_prop_round(
                     // of them collapses in this one walk instead of one bound's
                     // worth per round, and the rounds are limited.
                     if matches!(def_expr, MicroExpr::Const { .. }) {
-                        b.stmts[j].stmt = map_stmt_exprs(&b.stmts[j].stmt.clone(), &mut |e| match fold_once(&e) {
+                        stmts[j].stmt = map_stmt_exprs(&stmts[j].stmt.clone(), &mut |e| match fold_once(&e) {
                             Some(folded) => {
                                 delta.push(OptDeltaEntry { pass: "const-fold", at: None, summary: format!("{e:?} -> {folded:?}") });
                                 folded
@@ -681,7 +691,8 @@ fn expr_prop_round(
                             if is_call { "call result" } else { "expression" }
                         ),
                     });
-                    b.stmts.remove(i);
+                    stmts.remove(i);
+                    home.remove(i);
                     changed = true;
                     continue 'stmts;
                 }
@@ -693,6 +704,10 @@ fn expr_prop_round(
             }
             i += 1;
         }
+        for (b, s) in home.into_iter().zip(stmts) {
+            blocks[b].stmts.push(s);
+        }
+        first = end;
     }
     changed
 }
@@ -1193,7 +1208,7 @@ impl<'s> Effect<'s> {
 /// stable facts — the transfer function of the available-memory dataflow. It
 /// forwards nothing; it only computes what memory a block *exports* to its
 /// successors.
-fn transfer_cross(entry: &[Avail], b: usize, effects: &[Effect], esc: &Escape) -> Vec<Avail> {
+fn transfer_cross(entry: &[Avail], b: usize, effects: &[Effect], esc: &Escape) -> Exports {
     let mut avail: Vec<Avail> = entry.to_vec();
     let mut sp = esc.view.stack_pointer_in(b);
     for e in effects {
@@ -1201,7 +1216,23 @@ fn transfer_cross(entry: &[Avail], b: usize, effects: &[Effect], esc: &Escape) -
         // Gen: a cross-block-stable store makes its slot available downstream.
         avail.extend(e.leaves(is_cross_block_stable));
     }
-    avail
+    Exports { avail, sp }
+}
+
+/// What memory a block leaves, and where the stack pointer stands then.
+struct Exports {
+    avail: Vec<Avail>,
+    sp: Option<(Base, i128)>,
+}
+
+impl Exports {
+    /// What a landing pad finds of it. The call that threw may have been folded into the
+    /// statement after it, in the next block, and what it wrote it wrote all the same.
+    fn thrown(&self, esc: &Escape) -> Vec<Avail> {
+        let mut avail = self.avail.clone();
+        clobber_for_call(&mut avail, self.sp.as_ref(), esc);
+        avail
+    }
 }
 
 /// Is a real call folded into what this statement reads? Its result was used once, by
@@ -1298,15 +1329,18 @@ fn mem_forward_round(
     // Predecessor map over the block Vec (indices key on each block's start VA,
     // which is how `Successor::to` addresses an edge target).
     let idx_of: HashMap<u64, usize> = blocks.iter().enumerate().map(|(i, b)| (b.start.0, i)).collect();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let edges: Vec<(Va, &[crate::ir::Successor])> = blocks.iter().map(|b| (b.start, b.successors.as_slice())).collect();
+    let goes_on_from = crate::dom::goes_on_from(&edges);
+    let goes_on: std::collections::HashSet<usize> = goes_on_from.iter().flatten().copied().collect();
+    // With each, whether it is a landing pad's and the call may stand past the block's end.
+    let mut preds: Vec<Vec<(usize, bool)>> = vec![Vec::new(); n];
     for (i, b) in blocks.iter().enumerate() {
         for s in &b.successors {
             if let Some(&j) = idx_of.get(&s.to.0) {
-                preds[j].push(i);
+                preds[j].push((i, s.kind == crate::ir::EH_EDGE && goes_on.contains(&i)));
             }
         }
     }
-
     // Escape analysis: which slots a call / foreign / unknown store cannot
     // touch. The heap-allocation bases (Rung 2c) ride along on it for the clobber
     // check.
@@ -1320,14 +1354,15 @@ fn mem_forward_round(
     // blocks on a run of `if`s, in each of the optimizer's rounds.
     let mut cross_in: Vec<Vec<Avail>> = vec![Vec::new(); n];
     let effects: Vec<Vec<Effect>> = blocks.iter().map(|b| b.stmts.iter().filter_map(|s| Effect::of(&s.stmt, &esc.view)).collect()).collect();
-    let mut cross_out: Vec<Vec<Avail>> = (0..n).map(|b| transfer_cross(&cross_in[b], b, &effects[b], &esc)).collect();
+    let mut cross_out: Vec<Exports> = (0..n).map(|b| transfer_cross(&cross_in[b], b, &effects[b], &esc)).collect();
     for _ in 0..(n + 2) {
         let mut changed = false;
         for b in 0..n {
             let new_in = if preds[b].is_empty() {
                 Vec::new()
             } else {
-                let sets: Vec<&Vec<Avail>> = preds[b].iter().map(|&p| &cross_out[p]).collect();
+                let thrown: Vec<Vec<Avail>> = preds[b].iter().filter(|(_, past)| *past).map(|&(p, _)| cross_out[p].thrown(&esc)).collect();
+                let sets: Vec<&Vec<Avail>> = preds[b].iter().filter(|(_, past)| !past).map(|&(p, _)| &cross_out[p].avail).chain(&thrown).collect();
                 intersect_facts(&sets)
             };
             if !facts_eq(&new_in, &cross_in[b]) {
@@ -1345,12 +1380,17 @@ fn mem_forward_round(
     // (stage 1b), then run the intra-block walk (stage 1a) which also picks up
     // same-block stores and forwards every provable load.
     let mut changed = false;
-    for b in blocks.iter_mut() {
-        let mut avail: Vec<Avail> = cross_in[idx_of[&b.start.0]].clone();
-        for a in avail.iter_mut() {
-            a.from_seed = true; // reached this block along an edge, not a local store
+    let mut avail: Vec<Avail> = Vec::new();
+    let mut sp = None;
+    for (at, b) in blocks.iter_mut().enumerate() {
+        // Past a call that may throw, the walk goes on with all it knew.
+        if at == 0 || goes_on_from[at] != Some(at - 1) {
+            avail.clone_from(&cross_in[at]);
+            for a in avail.iter_mut() {
+                a.from_seed = true; // reached this block along an edge, not a local store
+            }
+            sp = esc.view.stack_pointer_in(at);
         }
-        let mut sp = esc.view.stack_pointer_in(idx_of[&b.start.0]);
         for s in b.stmts.iter_mut() {
             // 1. Forward loads in this statement's read positions. With a call folded
             // in beside them, which of the two came first is no longer written down:

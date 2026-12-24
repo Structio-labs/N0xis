@@ -150,12 +150,13 @@ impl Places {
         places
     }
 
-    /// The same, with the blocks no branch the engine read leads to. What comes there is
-    /// a jump that was not read, or an unwinder out of a call, and both leave the stack
-    /// pointer where it stood. So take it to be, in all of them, where the function's
-    /// first such jump or call has it: if then every one has it there, those blocks'
-    /// own among them, no way in leaves it elsewhere. For names only: no store is
-    /// dropped on the word of this.
+    /// The same, with the blocks no edge leads to. What comes there is a jump that was not
+    /// read, or an unwinder out of an instruction the graph has no edge from, and both
+    /// leave the stack pointer where it stood. (A landing pad entered from calls has its
+    /// edges, and its place in the frame along them.) So take it to be, in all of them,
+    /// where the function's first such jump or call has it: if then every one has it there,
+    /// those blocks' own among them, no way in leaves it elsewhere. For names only: no
+    /// store is dropped on the word of this.
     fn with_unled_blocks(self, blocks: &[SsaBlock], sp: &'static str, word_bytes: Option<u8>) -> Places {
         let led: HashSet<u64> = blocks.iter().flat_map(|b| &b.successors).map(|s| s.to.0).collect();
         if blocks.iter().skip(1).all(|b| led.contains(&b.start.0)) {
@@ -913,7 +914,7 @@ fn formed_from(e: &MicroExpr, is: &impl Fn(&str) -> bool) -> bool {
 /// listed: their name says it.
 fn derived_names(blocks: &[SsaBlock], sp: &str) -> HashSet<String> {
     let mut derived: HashSet<String> = HashSet::new();
-    // A block nothing here leads to, a landing pad or an unresolved jump's arm, holds
+    // A block nothing here leads to, an unresolved jump's arm most often, holds
     // versions defined nowhere: a register that keeps a frame address elsewhere may
     // keep one there. Named by the register, since that is all that is known.
     let defined: HashSet<&str> = blocks
