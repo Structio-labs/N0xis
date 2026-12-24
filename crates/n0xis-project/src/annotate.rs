@@ -182,6 +182,20 @@ pub struct FunctionVars {
     /// (`n0xis_core::slots_named_as_written`). Where it is not, a key of an earlier
     /// naming may be the name of another slot now, and is applied to none.
     pub slots_named_as_written: bool,
+    /// The slots over the return address, which the earlier namings called slots of the
+    /// frame, with the parameter each is now (`n0xis_core::slot_names_of_parameters`).
+    pub parameters: BTreeMap<String, String>,
+}
+
+impl FunctionVars {
+    /// The variable that is at `slot` now, if the function has one: the slot itself, or
+    /// the parameter it turned out to be.
+    fn at_slot(&self, slot: String) -> Option<String> {
+        if self.keys.contains(&slot) {
+            return Some(slot);
+        }
+        self.parameters.get(&slot).filter(|p| self.keys.contains(*p)).cloned()
+    }
 }
 
 /// An [`AnnotationRecord`] as `annotations.json` (and every answer that
@@ -528,7 +542,7 @@ impl AnnotationRecord {
         if !function.slots_named_as_written {
             return EarlierOutcome::SlotsRenamed;
         }
-        let present: Vec<String> = naming.candidates(key).into_iter().filter(|s| function.keys.contains(s)).collect();
+        let present: Vec<String> = naming.candidates(key).into_iter().filter_map(|s| function.at_slot(s)).collect();
         // What was saved later says more: the current naming's value, then the one
         // saved while names were as written.
         let taken = |slot: &String| {
@@ -1095,7 +1109,7 @@ mod tests {
 
     /// A function whose slots are called what they always were.
     fn vars(keys: &[&str]) -> FunctionVars {
-        FunctionVars { keys: keys.iter().map(|k| k.to_string()).collect(), slots_named_as_written: true }
+        FunctionVars { keys: keys.iter().map(|k| k.to_string()).collect(), slots_named_as_written: true, ..Default::default() }
     }
 
     /// One whose slots are not shown to be.
@@ -1180,6 +1194,23 @@ mod tests {
         let unchecked = placed(&version_1(&[("local_8", "earlier")]), None);
         assert!(unchecked.var_names.is_empty());
         assert_eq!(outcomes(&unchecked), vec![("local_8", &EarlierOutcome::Unchecked)]);
+    }
+
+    /// A word over the return address was a slot, `local_8`, and is a parameter, `arg6`. A
+    /// name saved for the slot is the parameter's: it was applied to nothing, for the
+    /// function has no `local_8`. Beside the slot under the entry both are present still.
+    #[test]
+    fn an_earlier_key_of_a_word_over_the_return_address_is_the_parameters() {
+        let of = |keys: &[&str]| FunctionVars { parameters: names(&[("local_8", "arg6"), ("local_10", "arg7")]), ..vars(keys) };
+        for record in [version_1(&[("local_8", "size")]), version_2(&[("local_8", "size")], &[])] {
+            let placed = record.place_among(Some(&of(&["arg6", "rax.1"])));
+            assert_eq!(placed.var_names, names(&[("arg6", "size")]));
+            assert_eq!(outcomes(&placed), vec![("local_8", &EarlierOutcome::Applied("arg6".into()))]);
+            // Where the function reads another word and not this one, the name is of nothing.
+            assert_eq!(outcomes(&record.place_among(Some(&of(&["arg7"])))), vec![("local_8", &EarlierOutcome::Absent)]);
+        }
+        let both = version_1(&[("local_8", "size")]).place_among(Some(&of(&["arg6", "local_neg_8"])));
+        assert!(matches!(outcomes(&both)[0].1, EarlierOutcome::Ambiguous(slots) if slots.len() == 2), "{both:?}");
     }
 
     /// Reading a version-1 record sorts its keys by naming: a stack slot's goes

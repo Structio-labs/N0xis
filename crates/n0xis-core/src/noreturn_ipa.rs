@@ -112,6 +112,7 @@ pub fn propagate_noreturn(ctx: &Ctx, functions: &[Va], max_bytes: usize) -> NoRe
             modules: ctx.modules,
             noreturn: Some(&frozen),
             noreturn_on_demand: ctx.noreturn_on_demand,
+            lift_asks_callees: ctx.lift_asks_callees,
             vtables: ctx.vtables,
             subclassed: ctx.subclassed,
             eh: ctx.eh,

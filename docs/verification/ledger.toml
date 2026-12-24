@@ -201,10 +201,11 @@ measured = "2026-11-15: the stripped static executable of the claims audit: 0 of
 [[claim]]
 id = "audit.params-past-registers"
 layer = "the decompiled body"
-says = "function summary and decomp give 6 (SysV) or 4 (Win64) parameters to a function that takes 8: stack parameters past the registers are not read on x86-64."
+says = "function summary and decomp give a function on x86-64 every parameter its body reads, those on the caller's stack past the registers among them."
 oracle = "the fixture's source arity"
-status = "false"
-measured = "2026-11-14, 0891678, claims audit re-run (rerun.py, calibrated): P8: 6 of 8 on gcc and clang, 4 of 8 on PE."
+test = ["words_past_the_registers_are_parameters_and_arguments", "every_class_that_prints_right_still_does"]
+status = "verified"
+measured = "2026-12-25, against eaf0fa3: a function of 8 integers and one of 9 doubles and an integer, by gcc, clang and mingw gcc at -O0 and -O2: 8 and 10 parameters in all 12 answers; before, 6 and 9 on System V, 4 and 4 on Win64. The fixtures of `oracle/call-args` with words on the stack (`stkint`, `stkf64`, `mixstk`) print their parameters right on both systems."
 
 [[claim]]
 id = "audit.eh-pe64-catch"
@@ -536,3 +537,36 @@ oracle = "the processor and the real unwinder running the same functions: seven 
 status = "verified"
 test = ["a_landing_pad_is_given_what_the_unwinder_brings", "a_pad_is_entered_from_each_call_of_its_range_and_from_nothing_else", "a_pad_reads_what_each_call_left_and_what_the_unwinder_gives", "a_call_in_a_pad_is_not_given_the_selector_for_lying_there", "a_body_reads_the_same_with_a_pad_as_without", "no_pad_is_entered_from_the_calls_where_other_instructions_throw", "no_slot_is_named_in_a_pad_past_pushed_arguments", "a_pad_reads_what_the_call_that_threw_may_have_written", "the_unwind_program_says_where_arguments_are_pushed"]
 measured = "2026-12-24, against main without the change. Seven C++ functions, g++ and clang++, `-O0` and `-O2`, each covered call told to throw in turn, the printed page compiled and run beside the original: 0 -> 28 of 28 right. 150 functions of a 245 MB clang-built C++ ELF, against its debug information: 58 -> 54 with a wrong answer of the classes counted, none new; the four that left had dropped an argument in a pad, and each is the value the instructions before the call put there. Its 345 pads (73 functions) were marked 538 times, 34 functions with too many marks or too few; now 345, one each. Lines past the first pad that read a register nobody set: 19 -> 2 (one read against the text: the caller's value, not yet replaced at the first call). Open set, 48 images, 3 986 functions: no verdict moved, none refused. 300 functions with a `__try` in two Windows system libraries: only version numbers differ, in 8. User instructions on 49 functions: +0.8 %."
+
+[[claim]]
+id = "decomp.call-interface"
+layer = "the decompiled body"
+says = "On x86-64 a function's own line and every call to it that names it are printed from one list, but where the line is a demangled name (`decomp.demangled-line`): the registers and the stack words its body reads before it writes them, what its name or a library's prototype declares beside that, and how wide each is. Where nothing describes the callee, what was set for the call alone is an argument and what only may be one stands in a comment at the place; a place the callee is known not to read says so."
+oracle = "the C source of `oracle/call-args/call_args.c`, whose functions tell their arguments apart, and the processor running the printed bodies beside it"
+status = "verified"
+test = ["every_class_that_prints_right_still_does", "words_past_the_registers_are_parameters_and_arguments", "a_place_the_callee_does_not_read_is_a_value_that_says_so", "a_parameter_the_name_declares_is_passed_though_the_body_ignores_it", "a_floating_result_is_the_calls", "what_starts_an_argument_list_says_where_the_named_ones_end", "a_function_of_the_program_under_a_library_name_is_read_by_its_body"]
+measured = "2026-12-25, against eaf0fa3, gcc, clang and mingw gcc at -O0, -O1 and -O2, C and C++, as right / marked / wrong. System V: parameters 1378/24/332 -> 1644/24/66, results 1226/258/250 -> 1452/258/24, calls 562/2/492 -> 1020/16/20. Win64: parameters 1184/0/454 -> 1634/0/4, results 1370/92/176 -> 1532/94/12, calls 570/28/386 -> 968/4/12. Every mistake planted in the answers is found. 64 of the printed bodies compiled and run beside the source: in the harness as it was 10 -> 18 do the same, in one that calls a body through the prototype it prints and gives a name to what only a comment holds 14 -> 58, none of the other six compiles. A public set of C programs: 1742 -> 1752 of 1781 do the same in the first, 1742 -> 1758 in the second. 150 functions of a large C++ program: with a call or a value read wrong in one of ten ways, 54 -> 6. What is left wrong is listed as `decomp.pair-results`, and loops at -O0 that keep a parameter in the frame."
+
+[[claim]]
+id = "calls.library-prototypes"
+layer = "the decompiled body"
+says = "The classes and widths a call to an imported C or Windows function is printed with are those its headers declare."
+oracle = "the headers of glibc, mingw-w64 and GCC, read by g++; the table is made from none of them"
+status = "measured-private"
+measured = "2026-12-25. Against glibc 2.44's headers 1522 of 1637 rows, none of another class, width or count, 4 of another sign; the C++ runtime 53 of 71, none; mingw-w64's 7236 of 20147, none, 695 that differ in the sign of an enumeration or call a handle a number. `--calibrate` spoils each row compared: all found. All 587 Windows headers that name a function of the table, read once by libclang: 11869 rows known, the 10 that differed taken out. 11 names are left out for such a difference in `--check`. 8288 Windows rows no header here declares: not checked."
+
+[[claim]]
+id = "decomp.pair-results"
+layer = "the decompiled body"
+says = "A System V function that returns two registers (`rax` and `rdx`, or `rax` and `xmm0`) is printed as returning one, and its caller reads the other from a register nothing in the text assigns."
+oracle = "the fixture's source, and debug information"
+status = "false"
+measured = "2026-12-25: 24 results of the System V fixtures are wrong, all of a structure in two registers, and 4 of the 6 bodies of 64 that do not compile are callers of one. In 150 functions of a large C++ program `xmm1` after a call is read and never assigned in three of the six functions that still print something wrong."
+
+[[claim]]
+id = "decomp.demangled-line"
+layer = "the decompiled body"
+says = "The line of a function with a C++ or Rust name is the demangled name with its types, and says neither which register each parameter is in nor which of them the body does not read."
+oracle = "the name's own parameter list against the registers the body reads"
+status = "false"
+measured = "2026-12-25: 54 of the 66 parameter lists of the System V fixtures still wrong are of C++ methods and string views, printed as the name says. In 150 functions of a large C++ program none of the 49 lines of a member function that is surely not static shows `this`, which the body reads from `rdi`."

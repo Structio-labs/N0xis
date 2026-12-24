@@ -1229,7 +1229,7 @@ mod tests {
                 params: vec![ParamInfo { reg: "ecx", name: "ecx".into(), ty: CType::named(case.this_ty) }],
                 ret: ReturnType::Unknown,
                 ret_registers: Vec::new(),
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         devirtualize(&ctx, &mut blocks, &types)
@@ -1357,7 +1357,7 @@ mod tests {
                 params: vec![ParamInfo { reg: "ecx", name: "ecx".into(), ty: CType::named(this_ty) }],
                 ret: ReturnType::Unknown,
                 ret_registers: Vec::new(),
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         devirtualize(&ctx, &mut blocks, &types).into_iter().map(|d| (d.slot, d.method)).collect()

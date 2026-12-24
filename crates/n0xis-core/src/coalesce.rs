@@ -748,7 +748,7 @@ mod tests {
     }
 
     fn empty_sig() -> RecoveredSignature {
-        RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true }
+        RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 }
     }
 
     /// A minimal `CfgArtifact` mirroring the SSA blocks' ids/starts/successors
@@ -1084,7 +1084,7 @@ mod tests {
             params: vec![crate::typeinfer::ParamInfo { reg: "rcx", name: "rcx".into(), ty: crate::typeinfer::CType { bits: 64, signed: false, name: None } }],
             ret: crate::typeinfer::ReturnType::Void,
             ret_registers: vec![],
-            params_known: true,
+            params_known: true, variadic: false, stack_from: 0,
         };
         let map = coalesce_vars(&[b0, b1, b2], &sig, &HashSet::new());
         assert_eq!(map.get("rcx.0").map(String::as_str), Some("rcx"));

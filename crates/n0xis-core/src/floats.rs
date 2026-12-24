@@ -34,8 +34,11 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
         "ss" | "ps" => Some(32),
         _ => None,
     };
-    if let Some(relation) = name.strip_prefix("__fcmp_") {
+    if let Some(relation) = name.strip_prefix("__fcmp_").or_else(|| name.strip_prefix("__fcmpmask_")) {
         return of(relation.rsplit_once('_')?.1);
+    }
+    if let Some(width) = name.strip_prefix(PASSED) {
+        return of(width.split('_').next()?);
     }
     if let Some((from, _)) = conversion(name) {
         return of(from);
@@ -47,11 +50,57 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
     if ARITHMETIC.contains(&stem) || fused { of(suffix) } else { None }
 }
 
+/// The front of the name of what stands around an argument its callee takes as floating
+/// point, the width behind it. It computes nothing and is not printed: it is what tells
+/// every reader of the blocks that `xmm0 = [0x40c0]` before a call loads 5.5.
+const PASSED: &str = "__passed_";
+
+/// `e`, passed to a parameter that is a floating-point number of `bits`, where known.
+pub(crate) fn passed_as(e: MicroExpr, bits: Option<Bits>) -> MicroExpr {
+    let width = match (&e, bits) {
+        (MicroExpr::Unknown(_), _) => return e,
+        (_, Some(32)) => "ss",
+        (_, Some(64)) => "sd",
+        _ => return e,
+    };
+    MicroExpr::Call { target: CallTarget::Intrinsic(format!("{PASSED}{width}")), args: vec![e] }
+}
+
+/// The same where the callee does not say what it takes: `reg` is where it is passed, for
+/// a reader who has no other line to see it in.
+pub(crate) fn passed_in(e: MicroExpr, bits: Option<Bits>, reg: &str) -> MicroExpr {
+    match passed_as(e, bits) {
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if name.starts_with(PASSED) => MicroExpr::Call { target: CallTarget::Intrinsic(format!("{name}_{reg}")), args },
+        other => other,
+    }
+}
+
+/// The register [`passed_in`] says.
+pub(crate) fn passed_where(name: &str) -> Option<&str> {
+    name.strip_prefix(PASSED)?.split_once('_').map(|(_, reg)| reg)
+}
+
+/// Whether `target` is the wrapping of [`passed_as`].
+pub(crate) fn passed(target: &CallTarget) -> bool {
+    matches!(target, CallTarget::Intrinsic(name) if name.starts_with(PASSED))
+}
+
 /// The two types the name of a conversion states: `sd` and `ss` of `cvtsd2ss`.
 fn conversion(name: &str) -> Option<(&str, &str)> {
     let m = name.strip_prefix("__")?;
     let m = m.strip_prefix('v').unwrap_or(m);
     m.strip_prefix("cvtt").or_else(|| m.strip_prefix("cvt"))?.split_once('2')
+}
+
+/// The width of the floating-point number the intrinsic `name` gives.
+pub(crate) fn result_bits(name: &str) -> Option<Bits> {
+    match conversion(name) {
+        Some((_, "sd" | "pd")) => Some(64),
+        Some((_, "ss" | "ps")) => Some(32),
+        Some(_) => None,
+        None if name.starts_with("__fcmp_") => None,
+        None => operand_bits(name),
+    }
 }
 
 /// Whether the intrinsic `name` gives a floating-point number.
@@ -137,6 +186,8 @@ impl FloatConstants {
             // A constant built in a general register and moved over. Zero reads the same
             // either way.
             MicroExpr::Const { value, bits: wide } if *wide == bits && *value != 0 => literal(&value.to_le_bytes()[..bits as usize / 8]),
+            // Made wider, or cut to what is read of it: the same number.
+            MicroExpr::Cast { expr, bits: kept, .. } if *kept >= bits => self.number(expr, bits),
             _ => None,
         }
     }
@@ -245,6 +296,8 @@ impl<'a> Walk<'a> {
                 self.expr(l, ReadAs::INTEGER);
                 self.expr(r, ReadAs::INTEGER);
             }
+            // `movd xmm0, eax`: all that the operation reads is in it.
+            MicroExpr::Cast { expr: inner, bits, .. } if how.width().is_some_and(|read| read <= *bits) => self.expr(inner, how),
             MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } => self.expr(inner, ReadAs::default()),
             MicroExpr::Select { cond, a, b } => {
                 self.expr(cond, ReadAs::default());

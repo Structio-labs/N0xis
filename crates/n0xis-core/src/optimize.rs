@@ -649,7 +649,13 @@ fn expr_prop_round(
                 {
                     continue;
                 }
-                if stmt_is_barrier(&stmts[j].stmt) && !folds_back {
+                // What a call is given is computed before the call is made, so a call that
+                // stands alone takes its arguments as one inside an expression does:
+                // `signal(10, 1);`, and not two registers set above it. Where it goes when that
+                // is computed keeps its own line.
+                let given = matches!(&stmts[j].stmt, MicroStmt::Call { args, .. } if expr_uses_var(args.iter().collect(), &dst))
+                    && !matches!(&stmts[j].stmt, MicroStmt::Call { target: CallTarget::Indirect(at), .. } if expr_uses_var(vec![at], &dst));
+                if stmt_is_barrier(&stmts[j].stmt) && !folds_back && !given {
                     i += 1;
                     continue 'stmts;
                 }

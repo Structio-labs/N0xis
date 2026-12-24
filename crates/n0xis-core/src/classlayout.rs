@@ -260,7 +260,22 @@ pub(crate) fn ctor_class_of(qualified: &str) -> Option<&str> {
     if class.is_empty() {
         return None;
     }
-    let own = stem(class.rsplit("::").next().unwrap_or(class));
+    // The class's own name, past the last `::` that is not inside its template arguments:
+    // `Callback<run(int)::{lambda()#4}>` is a `Callback`.
+    let mut depth = 0i32;
+    let mut at = 0;
+    for (i, c) in class.char_indices().rev() {
+        match c {
+            '>' | ')' | '}' => depth += 1,
+            '<' | '(' | '{' => depth -= 1,
+            ':' if depth == 0 => {
+                at = i + 1;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let own = stem(&class[at..]);
     let m = stem(method.strip_prefix('~').unwrap_or(method));
     (!own.is_empty() && own == m).then_some(class)
 }
@@ -1035,6 +1050,7 @@ mod tests {
         assert_eq!(ctor_class_of("QPixmap::~QPixmap"), Some("QPixmap"), "a destructor is as certain as a constructor");
         assert_eq!(ctor_class_of("Ui::Widget::Widget"), Some("Ui::Widget"), "the class keeps its namespace");
         assert_eq!(ctor_class_of("QList<int>::QList"), Some("QList<int>"), "template arguments are stripped only to compare");
+        assert_eq!(ctor_class_of("Callback<void run(int)::{lambda()#4}>::~Callback"), Some("Callback<void run(int)::{lambda()#4}>"), "a `::` of a template argument is not the class's");
         assert_eq!(ctor_class_of("QPixmap::isNull"), None, "an ordinary method is not a constructor");
         assert_eq!(ctor_class_of("Ui::doSomething"), None, "a namespaced free function has no this");
         assert_eq!(ctor_class_of("main"), None);
@@ -1180,7 +1196,7 @@ mod tests {
                 ],
                 ret: crate::typeinfer::ReturnType::Void,
                 ret_registers: vec![],
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         let blocks = vec![b];

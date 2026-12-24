@@ -160,10 +160,15 @@ fn stores_outside_its_frame(ctx: &Ctx, blocks: &[crate::ssa::SsaBlock]) -> bool 
 /// records, spelled as the ABI does: `zmm0` and `xmm0` are one register, and the
 /// caller should read the spelling the disassembly shows.
 pub(crate) fn volatile_writes(ctx: &Ctx, cfg: &CfgArtifact) -> BTreeSet<String> {
+    volatile_writes_of(ctx, &cfg.blocks)
+}
+
+/// The same of some of a function's blocks.
+pub(crate) fn volatile_writes_of<'b>(ctx: &Ctx, blocks: impl IntoIterator<Item = &'b crate::ir::CfgBlock>) -> BTreeSet<String> {
     let volatile: std::collections::HashMap<String, &'static str> =
         crate::ir::volatile_registers(ctx).into_iter().map(|n| (ctx.arch.normalize_reg(n), n)).collect();
     let mut clobbers: BTreeSet<String> = BTreeSet::new();
-    for block in &cfg.blocks {
+    for block in blocks {
         for insn in &block.insns {
             for w in &insn.writes {
                 let root = ctx.arch.normalize_reg(w.split('.').next().unwrap_or(w));

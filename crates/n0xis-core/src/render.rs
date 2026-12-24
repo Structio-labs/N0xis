@@ -15,6 +15,7 @@ use n0xis_contracts::Va;
 
 use crate::demangle::demangle;
 use crate::ir::Callsite;
+use crate::interface::as_possible;
 use crate::signatures::{known_signature, KnownSignature};
 use crate::typeinfer::{is_stack_base, stack_local_name, TypeArtifact};
 
@@ -82,6 +83,8 @@ pub struct RenderNames {
     /// Entry values this body reads that are not parameters of its signature:
     /// what the register held when the function was called, printed as such.
     from_caller: HashSet<String>,
+    /// See [`RenderNames::with_known_by_body`].
+    known_by_body: HashSet<u64>,
     /// This ISA's stack-pointer name, when the caller knows it. Frame
     /// bookkeeping (`rsp.1 = rsp.0 - 0x90`) is not a statement the program
     /// performs — it is how the prologue is spelled, and the frame is already
@@ -139,6 +142,9 @@ pub struct RenderNames {
     numbers_are_numbers: bool,
     /// The constants the body reads as floating point ([`Self::with_float_constants`]).
     floats: crate::floats::FloatConstants,
+    /// Whether a call's list is what it passes ([`crate::interface`]) and no longer every
+    /// register of the convention.
+    settled: bool,
     /// User renames of decompiled variables, keyed by the variable's **current
     /// displayed** name (`local_78`, `rcx`, `v3`) → the chosen name. Consulted
     /// last, after every other naming rule has produced a display string, so it
@@ -232,6 +238,7 @@ impl RenderNames {
             param_names: HashMap::new(),
             params: HashSet::new(),
             from_caller: HashSet::new(),
+            known_by_body: HashSet::new(),
             display_regs: &[],
             word_bits: None,
             stack_var: None,
@@ -244,6 +251,7 @@ impl RenderNames {
             vtable_pointers: HashSet::new(),
             numbers_are_numbers: false,
             floats: Default::default(),
+            settled: false,
             user_names: HashMap::new(),
             printed: RefCell::new(BTreeSet::new()),
         }
@@ -507,6 +515,12 @@ impl RenderNames {
         self
     }
 
+    /// The lists of the calls are what they pass: every one of a list prints.
+    pub(crate) fn with_settled_arguments(mut self, settled: bool) -> Self {
+        self.settled = settled;
+        self
+    }
+
     /// The name of what is at `value`, an address.
     fn address_name(&self, value: i128) -> Option<String> {
         self.vtable_ref(value).or_else(|| self.string_ref(value)).or_else(|| self.data_ref(value))
@@ -516,6 +530,13 @@ impl RenderNames {
     /// is an address.
     fn number_name(&self, value: i128) -> Option<String> {
         if self.numbers_are_numbers { None } else { self.address_name(value) }
+    }
+
+    /// The callees whose name is in the table and whose body says what they take
+    /// ([`crate::callee::listed_prototype`]): the row under that name is not theirs.
+    pub(crate) fn with_known_by_body(mut self, callees: HashSet<u64>) -> Self {
+        self.known_by_body = callees;
+        self
     }
 
     /// Add names for callees the CFG never saw as direct targets — today, the
@@ -579,6 +600,9 @@ impl RenderNames {
     /// The known-API signature for a direct call target, if its resolved
     /// name (bare, `module!` prefix stripped) is in the signature library.
     fn known_sig_for(&self, va: Va) -> Option<&'static KnownSignature> {
+        if self.known_by_body.contains(&va.get()) {
+            return None;
+        }
         let name = self.callee_names.get(&va.get())?;
         let bare = name.rsplit('!').next().unwrap_or(name);
         known_signature(bare)
@@ -1205,6 +1229,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
             })
             .unwrap_or_else(|| render_call(target, args, names)),
+        MicroExpr::Unknown(s) if s == crate::interface::NOT_READ => format!("0 /*{s}*/"),
         MicroExpr::Unknown(s) => format!("/*{s}*/"),
     }
 }
@@ -1244,75 +1269,6 @@ fn is_padding_arg(a: &MicroExpr, names: &RenderNames) -> bool {
     matches!(a, MicroExpr::Var(n) if n.ends_with(".0") && !names.params.contains(n))
 }
 
-/// How many arguments a **constructor or destructor** really takes, read off its
-/// own demangled name: one `this`, plus the parameters the name lists.
-///
-/// The lift passes every argument register at every call because it cannot know
-/// the callee's arity, and the trailing-padding trim only drops bare *entry*
-/// values — so a call inside a function that has real parameters of its own
-/// keeps them all: `QPixmap::QPixmap()(rdi.1, rsi, rdx, rcx.2)`, three of those
-/// four being the caller's own arguments, not the callee's.
-///
-/// Restricted to constructors and destructors **on purpose**. A demangled name
-/// states the parameter list but not the return type, so for an ordinary
-/// function returning a large object by value the ABI's hidden result-buffer
-/// argument is invisible here and trusting the count would drop a real
-/// argument. A constructor cannot return by value, so for that slice the count
-/// is exact. Variadic names are refused outright.
-fn ctor_arity(callee: &str) -> Option<usize> {
-    let (qualified, params) = declared_params(callee)?;
-    crate::classlayout::ctor_class_of(qualified)?;
-    Some(params + 1)
-}
-
-/// The most arguments a **named** callee can possibly take, from its demangled
-/// name: the parameters it lists, plus at most two the name cannot state — a
-/// `this` pointer on a member function, and the hidden result buffer of a
-/// function returning a large object by value.
-///
-/// This is deliberately a *ceiling*, not a count. It can never drop a real
-/// argument, and it still cuts the six-register spray the lift emits at every
-/// call down to something the name allows: `QDataStream::atEnd() const` called
-/// with six arguments is a statement about the caller's registers, not about
-/// the callee.
-///
-/// [`ctor_arity`] stays the exact answer for the slice where one exists — a
-/// constructor cannot return by value, so there is no hidden buffer to allow.
-fn declared_ceiling(callee: &str) -> Option<usize> {
-    let (_, params) = declared_params(callee)?;
-    Some(params + 2)
-}
-
-/// `(qualified name, parameter count)` from a demangled `Name(a, b)` form.
-/// Variadic names are refused outright: `...` states no count at all.
-fn declared_params(callee: &str) -> Option<(&str, usize)> {
-    let (qualified, inner) = crate::demangle::parameter_list(callee)?;
-    // `void (*f(int))(char)`: the list at the end is that of the function `f`
-    // returns a pointer to, and says nothing of what `f` takes.
-    if qualified.ends_with(')') && !qualified.ends_with("operator()") {
-        return None;
-    }
-    if inner.contains("...") {
-        return None;
-    }
-    let list = inner.trim();
-    if list.is_empty() || list == "void" {
-        return Some((qualified, 0));
-    }
-    // Top-level commas only — a template argument list or a nested function
-    // pointer type carries its own.
-    let (mut depth, mut params) = (0i32, 1usize);
-    for c in list.chars() {
-        match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth -= 1,
-            ',' if depth == 0 => params += 1,
-            _ => {}
-        }
-    }
-    Some((qualified, params))
-}
-
 /// A floating-point relation as C, where C says it exactly.
 ///
 /// C's `<`, `<=`, `>`, `>=` and `==` are false for a NaN and its `!=` is true for one,
@@ -1342,6 +1298,17 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
     // resolution, no known-signature lookup, and no padding trim (its arguments
     // are precise, not the Win64 four-register spray a real call carries).
     if let CallTarget::Intrinsic(name) = target {
+        // What the callee takes it as is no operation: only its operand is printed.
+        if let ([a], true) = (args, crate::floats::passed(target)) {
+            let operand = render_operand(name, a, names);
+            // `(*rdi)(5, rax.1)`, the bits of a `double` made in `rax`: the second integer
+            // argument to a reader, and the callee takes it as its first floating one.
+            let shows = || crate::floats::operand_bits(name).is_some_and(|bits| names.floats.shows(a, bits));
+            return match crate::floats::passed_where(name) {
+                Some(reg) if !shows() => format!("{operand} /* in {reg} */"),
+                _ => operand,
+            };
+        }
         let inner = args.iter().map(|a| render_operand(name, a, names)).collect::<Vec<_>>().join(", ");
         return format!("{name}({inner})");
     }
@@ -1371,34 +1338,39 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
         (None, CallTarget::Direct { va }) => names.known_sig_for(*va),
         (None, CallTarget::Indirect(_)) | (None, CallTarget::Intrinsic(_)) => None,
     };
-    let args_text = match known {
+    let certain = args.iter().position(|a| as_possible(a).is_some()).unwrap_or(args.len());
+    let (args, possible) = args.split_at(certain);
+    let mut shown: Vec<String> = match known {
         Some(sig) => {
             let n = sig.params.len().min(args.len());
             // What a variadic function was given past its named parameters is printed as
             // it stands: what is here has been settled by then.
             let named = args[..n].iter().zip(sig.params.iter()).map(|(a, p)| format!("/*{}*/ {}", p.name, render_expr(a, names)));
             let rest = args[n..].iter().filter(|_| sig.variadic).map(|a| render_expr(a, names));
-            named.chain(rest).collect::<Vec<_>>().join(", ")
+            named.chain(rest).collect()
         }
         None => {
-            // Drop trailing lift-padding arguments. The Win64 lift passes all
-            // four argument registers (rcx/rdx/r8/r9) at *every* call — it can't
-            // know the callee's arity — so a **trailing** argument that is the
-            // bare entry value (`rN.0`) of a register this function neither
-            // takes as a parameter nor ever writes is padding, not a real
-            // argument (it's the uninitialized incoming register). Only trailing
-            // padding is dropped, and only bare non-parameter entry values, so a
+            // Only trailing padding is dropped, and only bare non-parameter entry values, so a
             // genuine forwarded value or any computed argument is always kept.
-            let mut keep = args.iter().rposition(|a| !is_padding_arg(a, names)).map_or(0, |i| i + 1);
-            // A constructor or destructor states its arity exactly; every other
-            // named callee states a ceiling. Both only ever lower `keep`, so a
-            // computed or forwarded argument is still never dropped.
-            if let Some(n) = ctor_arity(callee.as_str()).or_else(|| declared_ceiling(callee.as_str())) {
-                keep = keep.min(n);
-            }
-            args[..keep].iter().map(|a| render_expr(a, names)).collect::<Vec<_>>().join(", ")
+            let keep = if possible.is_empty() && !names.settled { args.iter().rposition(|a| !is_padding_arg(a, names)).map_or(0, |i| i + 1) } else { args.len() };
+            args[..keep].iter().map(|a| render_expr(a, names)).collect()
         }
     };
+    // What may be an argument is in the list and is none of it: a comment, with the
+    // register where the value goes by another name.
+    if !possible.is_empty() {
+        let each = possible.iter().filter_map(as_possible).map(|(reg, value)| {
+            let text = render_expr(value, names).replace("/*", "").replace("*/", " ");
+            let own_name = text.split('.').next() == Some(reg);
+            if own_name { text } else { format!("{text} in {reg}") }
+        });
+        let comment = format!("/* maybe{}: {} */", if shown.is_empty() { "" } else { " also" }, each.collect::<Vec<_>>().join(", "));
+        match shown.last_mut() {
+            Some(last) => *last = format!("{last} {comment}"),
+            None => shown.push(comment),
+        }
+    }
+    let args_text = shown.join(", ");
     let call = format!("{callee}({args_text})");
     match known.and_then(|s| s.ret) {
         Some(type_name) => format!("({type_name}){call}"),
@@ -1744,7 +1716,7 @@ mod tests {
         RenderNames::new(&[], &crate::UnnamedFunction::Address).with_types(&TypeArtifact {
             locals,
             structs: vec![],
-            signature: crate::RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true },
+            signature: crate::RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 },
         })
     }
 
@@ -1816,22 +1788,6 @@ mod tests {
         };
         assert_ne!(at(8), at(-8));
         assert_eq!((at(8), at(-8)), (stack_local_name(8), stack_local_name(-8)));
-    }
-
-    /// The lift sprays every argument register at every call. Inside a function
-    /// that has real parameters of its own, the trailing-padding trim keeps them
-    /// all — `QPixmap::QPixmap()(rdi.1, rsi, rdx, rcx.2)`, three of which belong
-    /// to the caller. A constructor's own name states its arity, so it is used.
-    #[test]
-    fn a_constructor_call_is_trimmed_to_the_arity_its_name_states() {
-        assert_eq!(ctor_arity("QPixmap::QPixmap()"), Some(1), "this only");
-        assert_eq!(ctor_arity("QFont::QFont(QString const&, int)"), Some(3), "this + 2");
-        assert_eq!(ctor_arity("QList<QPair<int, int> >::QList(int, int)"), Some(3),
-                   "a template argument's comma is not a parameter separator");
-        assert_eq!(ctor_arity("QPixmap::~QPixmap()"), Some(1), "a destructor too");
-        assert_eq!(ctor_arity("QPixmap::isNull()"), None, "an ordinary method states no arity here");
-        assert_eq!(ctor_arity("printf(char const*, ...)"), None, "variadic is refused");
-        assert_eq!(ctor_arity("sub_1400"), None, "an unnamed callee has nothing to read");
     }
 
     #[test]
@@ -1931,7 +1887,7 @@ mod tests {
                 params: vec![ParamInfo { reg: "rcx", name: "rcx".into(), ty: CType { bits: 64, signed: false, name: None } }],
                 ret: crate::typeinfer::ReturnType::Void,
                 ret_registers: vec![],
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_types(&types);
@@ -1958,7 +1914,7 @@ mod tests {
                 ],
                 ret: crate::typeinfer::ReturnType::Void,
                 ret_registers: vec![],
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_types(&types);
@@ -1981,7 +1937,7 @@ mod tests {
                 params: vec![ParamInfo { reg: "rcx", name: "rcx".into(), ty: CType { bits: 64, signed: false, name: Some("void *".into()) } }],
                 ret: crate::typeinfer::ReturnType::Void,
                 ret_registers: vec![],
-                params_known: true,
+                params_known: true, variadic: false, stack_from: 0,
             },
         };
         let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_types(&types);
@@ -2085,7 +2041,7 @@ mod tests {
         let types = TypeArtifact {
             locals: vec![],
             structs: vec![crate::typeinfer::RecoveredType { base_var: "rcx.1".into(), type_name: "struct_rcx_1".into(), fields: vec![] }],
-            signature: crate::RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true },
+            signature: crate::RecoveredSignature { params: vec![], ret: crate::typeinfer::ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 },
         };
         let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_types(&types);
         let addr = MicroExpr::binary(BinOp::Add, MicroExpr::var("rcx.1"), MicroExpr::constant(-8, 64));

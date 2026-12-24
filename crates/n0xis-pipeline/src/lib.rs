@@ -341,7 +341,7 @@ fn answers_cache_generation() -> String {
 }
 
 /// The format of a kept [`n0xis_core::KeptAnswers`].
-const ANSWERS_FORMAT: u32 = 1;
+const ANSWERS_FORMAT: u32 = 2;
 
 /// The project's `.n0x/answers-cache/`, one entry an image, keyed by the
 /// analyzer's generation and what the answers are about (the image, its names,

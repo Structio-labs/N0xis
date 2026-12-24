@@ -1,0 +1,1640 @@
+// Copyright (c) 2026 Tymofii Kosovskyi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+//! What a call is given, from what its callee takes ([`crate::callee::Uses`]).
+//!
+//! The lift offers every call all the integer argument registers of the convention, since
+//! the instruction says nothing of them. Here, before propagation, each call is given what
+//! it passes: the registers its callee reads, whole and floating, in the order its
+//! prototype or its body puts them.
+//!
+//! Where the callee cannot be known (a call through a pointer, a body read in part), the
+//! registers themselves are asked: what each holds there and what else reads it
+//! ([`Standing`]).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
+use n0xis_contracts::Va;
+
+use crate::Ctx;
+use crate::callee::{Callee, Read, Regs, Uses, callee_of, version_before};
+use crate::ir::CfgArtifact;
+use crate::prototypes::{Class, Prototype};
+use crate::ssa::{RawFlow, SsaBlock};
+use crate::typeinfer::abi_arg_regs;
+
+/// Where an argument is, by the convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Slot {
+    /// The integer argument register at this position.
+    Int(usize),
+    Float(usize),
+    /// The word of the stack at this index past the last register.
+    Stack(usize),
+}
+
+/// Where each parameter of `p` is. Win64 gives a position one register, in whichever file
+/// its type belongs to; System V counts each file on its own and the stack takes what is
+/// over, a `long double` always.
+pub(crate) fn slots_of(ctx: &Ctx, p: Prototype) -> Vec<Slot> {
+    let (ints, floats) = (abi_arg_regs(ctx).len(), crate::ir::float_arg_registers(ctx).len());
+    let shared = crate::ir::float_args_share_position(ctx);
+    let (mut int, mut float, mut stack) = (0, 0, 0);
+    p.params()
+        .enumerate()
+        .map(|(at, v)| {
+            let slot = match v.class {
+                Class::Float if shared && at < floats => Slot::Float(at),
+                _ if shared && at < ints => Slot::Int(at),
+                Class::Integer if !shared && int < ints => {
+                    int += 1;
+                    Slot::Int(int - 1)
+                }
+                Class::Float if !shared && float < floats => {
+                    float += 1;
+                    Slot::Float(float - 1)
+                }
+                _ => Slot::Stack(stack),
+            };
+            if let Slot::Stack(_) = slot {
+                stack += if v.class == Class::LongDouble && !shared { 2 } else { 1 };
+            }
+            slot
+        })
+        .collect()
+}
+
+pub(crate) fn uses_of_prototype(ctx: &Ctx, p: Prototype) -> Uses {
+    let mut uses = Uses { variadic: p.variadic(), ..Uses::default() };
+    let read = |regs: &mut Regs, i: usize| regs.read |= 1 << i;
+    for (slot, v) in slots_of(ctx, p).into_iter().zip(p.params()) {
+        match slot {
+            Slot::Int(i) => read(&mut uses.ints, i),
+            Slot::Float(i) => {
+                read(&mut uses.floats, i);
+                uses.say_float_bits(i, Some(v.bits));
+            }
+            Slot::Stack(k) => {
+                uses.words = uses.words.max(k + 1);
+                if v.class == Class::Float {
+                    uses.say_word_bits(k, v.bits);
+                }
+            }
+        }
+    }
+    uses
+}
+
+/// What a parameter of this type, as a demangled name spells it, is passed in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spelled {
+    Integer,
+    /// `__int128`: two integer registers.
+    Wide,
+    /// Of so many bits.
+    Float(n0xis_arch::Bits),
+    /// `long double`: the stack on System V, an address on Windows.
+    LongDouble,
+    /// A class or an enumeration by value: one register, two, or none, of either file.
+    Unknown,
+}
+
+fn spelled(ty: &str) -> Spelled {
+    let words: Vec<&str> = ty.split_whitespace().filter(|w| !matches!(*w, "const" | "volatile" | "signed" | "unsigned" | "__restrict")).collect();
+    let bare = words.join(" ");
+    let builtin = ["bool", "char", "short", "int", "long", "long long", "long int", "short int", "long long int", "wchar_t", "char8_t", "char16_t", "char32_t", "__int64", "decltype(nullptr)", "std::nullptr_t"];
+    if bare.ends_with(['*', '&']) || bare.contains("(*)") || bare.contains("(&)") || bare.contains("(&&)") || builtin.contains(&bare.as_str()) || bare.is_empty() {
+        return Spelled::Integer;
+    }
+    match bare.as_str() {
+        "float" => Spelled::Float(32),
+        "double" => Spelled::Float(64),
+        "long double" => Spelled::LongDouble,
+        "__int128" => Spelled::Wide,
+        _ => Spelled::Unknown,
+    }
+}
+
+/// What a C++ function takes by the parameter list in its demangled name. The list is all
+/// a caller writes and not all it passes: a member function takes `this` besides, and one
+/// that returns a large object the address to put it at, and the name states neither. So
+/// up to two integer registers past the listed ones stay not known, and what a class
+/// passed by value takes. A constructor has a `this` and no result.
+pub(crate) fn uses_of_name(ctx: &Ctx, name: &str) -> Option<Uses> {
+    // A copy the compiler made for one caller takes what that copy takes.
+    if name.contains("[clone") || name.contains(".constprop") || name.contains(".part.") || name.contains(".isra") {
+        return None;
+    }
+    let (qualified, list) = crate::demangle::parameter_list(name)?;
+    // `void (*f(int))(char)`: the list at the end is that of the function `f`
+    // returns a pointer to, and says nothing of what `f` takes.
+    if qualified.ends_with(')') && !qualified.ends_with("operator()") {
+        return None;
+    }
+    let (ints, floats) = (abi_arg_regs(ctx).len(), crate::ir::float_arg_registers(ctx).len());
+    if ints == 0 {
+        return None;
+    }
+    let mut types = split_list(list);
+    let variadic = types.last().is_some_and(|t| t == "...");
+    types.retain(|t| t != "..." && t != "void");
+    let types: Vec<Spelled> = types.iter().map(|t| spelled(t)).collect();
+    let constructed = crate::classlayout::ctor_class_of(qualified).is_some();
+    let method = constructed || name.trim_end().ends_with(" const");
+    // Before the listed ones: `this`, the address of the result.
+    let before = usize::from(method);
+    let maybe_before = if constructed { 0 } else { usize::from(!method && qualified.contains("::")) + 1 };
+    let range = |n: usize, more: usize, of: usize| {
+        let (n, end) = (n.min(of), (n + more).min(of));
+        Regs { read: Regs::first(n).read, maybe: Regs::first(end).read & !Regs::first(n).read, declared: 0 }
+    };
+    let of = |s: Spelled| types.iter().filter(|t| **t == s).count();
+    let float_bits = |t: &Spelled| if let Spelled::Float(bits) = t { Some(*bits) } else { None };
+    let float_count = types.iter().filter_map(float_bits).count();
+    if crate::ir::float_args_share_position(ctx) {
+        // A position is one register of one file, and an argument before the list that may
+        // or may not be there moves every one after it.
+        let n = before + types.len();
+        let past = |n: usize| n.saturating_sub(ints);
+        let (words, words_maybe) = (past(n), past(n + maybe_before));
+        if float_count == 0 && of(Spelled::Unknown) == 0 {
+            return Some(Uses { ints: range(n, maybe_before, ints), words, words_maybe, variadic, ..Uses::default() });
+        }
+        if maybe_before > 0 || of(Spelled::Unknown) > 0 {
+            let all = range(0, n + maybe_before, ints);
+            return Some(Uses { ints: all, floats: all, words, words_maybe, variadic, ..Uses::default() });
+        }
+        let mut uses = Uses { ints: range(n, 0, ints), words, words_maybe, variadic, ..Uses::default() };
+        for (at, bits) in types.iter().enumerate().filter_map(|(i, t)| Some((i + before, float_bits(t)?))) {
+            if at >= ints {
+                uses.say_word_bits(at - ints, bits);
+                continue;
+            }
+            uses.ints.read &= !(1 << at);
+            uses.floats.read |= 1 << at;
+            uses.say_float_bits(at, Some(bits));
+        }
+        return Some(uses);
+    }
+    let classes = of(Spelled::Unknown);
+    let whole = before + of(Spelled::Integer) + 2 * of(Spelled::Wide);
+    // What the registers have no room for, two words for a `long double`. A class by value
+    // may be in memory whatever is in the registers, and may be any size.
+    let past = |more: usize| (whole + more).saturating_sub(ints) + float_count.saturating_sub(floats) + 2 * of(Spelled::LongDouble);
+    let words_maybe = if classes > 0 { crate::stack_args::Past::MOST } else { past(maybe_before) };
+    let mut uses = Uses { ints: range(whole, maybe_before + 2 * classes, ints), floats: range(float_count, 2 * classes, floats), words: past(0), words_maybe, variadic, ..Uses::default() };
+    // A class by value among them may take the registers before.
+    if classes == 0 {
+        types.iter().filter_map(float_bits).take(floats).enumerate().for_each(|(at, bits)| uses.say_float_bits(at, Some(bits)));
+    }
+    Some(uses)
+}
+
+/// The types of a parameter list, at its top-level commas: a template's own arguments and
+/// a function pointer's carry theirs.
+fn split_list(list: &str) -> Vec<String> {
+    let (mut depth, mut out, mut one) = (0i32, Vec::new(), String::new());
+    for c in list.chars() {
+        match c {
+            '<' | '(' | '[' | '{' => depth += 1,
+            '>' | ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if c == ',' && depth == 0 {
+            out.push(std::mem::take(&mut one).trim().to_string());
+        } else {
+            one.push(c);
+        }
+    }
+    let last = one.trim();
+    if !last.is_empty() {
+        out.push(last.to_string());
+    }
+    out
+}
+
+/// What is passed in a place whose callee does not read it, where no value can be meant. It
+/// prints as a zero that says so: nothing depends on the value, and a call with an empty
+/// place, `f(/*not read*/, 2)`, is no C.
+pub(crate) const NOT_READ: &str = "not read";
+
+/// What an argument register holds where a call is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// Nothing that could be meant: what an earlier call left on some path to here.
+    Nothing,
+    /// What the function was given there, untouched.
+    AsItCame,
+    /// A value this body put there, which something besides a call reads too, or which an
+    /// instruction wrote beside the one it was used for (`div` leaves a remainder).
+    Held,
+    /// A value this body put there and nothing but a call can read.
+    SetForACall,
+}
+
+/// The values of one function before propagation, as [`Standing`] asks of them.
+pub(crate) struct Values<'b> {
+    blocks: &'b [SsaBlock],
+    idom: Vec<Option<usize>>,
+    defs: HashMap<&'b str, Def<'b>>,
+    /// What each version was assigned.
+    values: HashMap<&'b str, &'b MicroExpr>,
+    /// The versions something other than a call's list of registers reads.
+    read: BTreeSet<&'b str>,
+    /// The calls whose callee is known to read a version: a value set before a branch for
+    /// the call on one side stands at the call on the other side too.
+    taken: HashMap<String, BTreeSet<(usize, usize)>>,
+}
+
+enum Def<'b> {
+    Phi(Vec<&'b str>),
+    /// What a call left in a register it does not change: put there for that call or for
+    /// something before it, and not for the next.
+    Kept(&'b str),
+    /// Written alone, and beside another register by the same instruction.
+    Alone,
+    Beside,
+    Clobber,
+}
+
+fn base(version: &str) -> &str {
+    version.split('.').next().unwrap_or(version)
+}
+
+fn is_real_call(target: &CallTarget) -> bool {
+    !matches!(target, CallTarget::Intrinsic(_))
+}
+
+impl<'b> Values<'b> {
+    /// `offered` are the versions standing in the argument registers at the calls: what is
+    /// computed for one of them is computed for something.
+    pub(crate) fn new(cfg: &CfgArtifact, blocks: &'b [SsaBlock], arg_regs: &[&str]) -> Values<'b> {
+        let mut writes: BTreeMap<Va, BTreeSet<&str>> = BTreeMap::new();
+        for s in blocks.iter().flat_map(|b| &b.stmts) {
+            if let MicroStmt::Assign { dst, value } = &s.stmt
+                && base(dst) != n0xis_arch::FLAGS_VAR
+                && !matches!(value, MicroExpr::Unknown(u) if u == n0xis_arch::CALL_CLOBBER)
+                // At the address of the pad's first instruction, and none of its writes.
+                && !crate::landing_pad::is_the_unwinders(value)
+            {
+                writes.entry(s.va).or_default().insert(base(dst));
+            }
+        }
+        let mut defs: HashMap<&str, Def> = HashMap::new();
+        let mut reads: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+        let mut assigned: HashMap<&str, &MicroExpr> = HashMap::new();
+        let mut work: Vec<&str> = Vec::new();
+        let mut read: BTreeSet<&str> = BTreeSet::new();
+        for b in blocks {
+            for p in &b.phis {
+                defs.insert(&p.dst, Def::Phi(p.inputs.iter().map(|i| i.value.as_str()).collect()));
+            }
+            for s in &b.stmts {
+                match &s.stmt {
+                    MicroStmt::Assign { dst, value } => {
+                        let mut vars = BTreeSet::new();
+                        vars_of(value, &mut vars);
+                        let def = match value {
+                            MicroExpr::Unknown(u) if u == n0xis_arch::CALL_CLOBBER => Def::Clobber,
+                            // The unwinder's, in the register of an argument whether or not
+                            // a call in the pad passes one.
+                            v if crate::landing_pad::is_the_selector(v) => Def::Clobber,
+                            // The copy of a register into itself ([`crate::callee::keep_what_callees_leave`]).
+                            MicroExpr::Var(v) if base(v) == base(dst) => Def::Kept(v),
+                            _ if writes.get(&s.va).is_some_and(|w| w.len() > 1) => Def::Beside,
+                            _ => Def::Alone,
+                        };
+                        defs.insert(dst, def);
+                        if arg_regs.contains(&base(dst)) {
+                            work.push(dst);
+                        }
+                        reads.insert(dst, vars);
+                        assigned.insert(dst, value);
+                    }
+                    MicroStmt::Call { target, args, ret } => {
+                        if let Some(r) = ret {
+                            defs.insert(r, Def::Beside);
+                        }
+                        if let CallTarget::Indirect(t) = target {
+                            vars_of(t, &mut read);
+                        }
+                        if !is_real_call(target) {
+                            args.iter().for_each(|a| vars_of(a, &mut read));
+                        }
+                    }
+                    other => crate::optimize::stmt_read_exprs(other).into_iter().for_each(|e| vars_of(e, &mut read)),
+                }
+            }
+            if let Some(c) = &b.condition {
+                vars_of(c, &mut read);
+            }
+        }
+        // What a value that is itself wanted was made of is read; what a flag nothing
+        // tests was made of is not. A join that is read hands that on to what it joins.
+        let mut wanted: BTreeSet<&str> = work.iter().copied().collect();
+        work.extend(read.iter().copied());
+        while let Some(v) = work.pop() {
+            let through = match defs.get(v) {
+                Some(Def::Phi(inputs)) if read.contains(v) => inputs.as_slice(),
+                Some(Def::Kept(from)) if read.contains(v) => std::slice::from_ref(from),
+                _ => &[],
+            };
+            for r in through.iter().copied().chain(reads.get(v).into_iter().flatten().copied()) {
+                let new = wanted.insert(r);
+                if read.insert(r) || new {
+                    work.push(r);
+                }
+            }
+        }
+        Values { blocks, idom: crate::dom::idom_of(cfg), defs, values: assigned, read, taken: HashMap::new() }
+    }
+
+    /// The version of `reg` the call at statement `at` of block `b` is made over. In a block
+    /// the entry does not reach nothing above says what stands there, and the lift's own list
+    /// of the registers, renamed with everything else, does: an arm of a jump nothing resolved
+    /// passes on what it was entered with, and that printed as an argument nobody knows.
+    fn version(&self, b: usize, at: usize, reg: &str) -> Option<String> {
+        version_before(self.blocks, &self.idom, b, at, reg).or_else(|| {
+            let MicroStmt::Call { args, .. } = &self.blocks.get(b)?.stmts.get(at)?.stmt else { return None };
+            args.iter().find_map(|a| match a {
+                MicroExpr::Var(v) if base(v) == reg => Some(v.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// The version of `reg` at statement `at` of block `b`, and what it is.
+    pub(crate) fn at(&self, b: usize, at: usize, reg: &str) -> Option<(String, Standing)> {
+        let version = self.version(b, at, reg)?;
+        let elsewhere = self.taken.get(&version).is_some_and(|by| by.iter().any(|&call| call != (b, at)));
+        let standing = match self.standing(&version) {
+            Standing::SetForACall if elsewhere => Standing::Held,
+            standing => standing,
+        };
+        Some((version, standing))
+    }
+
+    /// Where `reg` at a call holds what an earlier call left there, and nothing reads what
+    /// that one left in the integer result register: the call, and its marker over `reg`.
+    fn result_left_in(&self, b: usize, at: usize, reg: &str) -> Option<((usize, usize), (usize, usize))> {
+        let version = self.version(b, at, reg)?;
+        if !matches!(self.defs.get(version.as_str()), Some(Def::Clobber)) {
+            return None;
+        }
+        let find = |block: &SsaBlock| block.stmts.iter().position(|s| matches!(&s.stmt, MicroStmt::Assign { dst, .. } if *dst == version));
+        let (bi, marker) = self.blocks.iter().enumerate().find_map(|(i, block)| Some((i, find(block)?)))?;
+        let stmts = &self.blocks[bi].stmts;
+        let call = stmts[..marker].iter().rposition(|s| s.va == stmts[marker].va && matches!(&s.stmt, MicroStmt::Call { ret: Some(r), .. } if !self.read.contains(r.as_str())))?;
+        Some(((bi, call), (bi, marker)))
+    }
+
+    /// Note what the call at statement `at` of block `b` reads for certain.
+    fn note_taken(&mut self, b: usize, at: usize, uses: &Uses, ints: &[&str], floats: &[&str]) {
+        for (float, regs) in [(false, ints), (true, floats)] {
+            for (i, reg) in regs.iter().enumerate() {
+                if uses.of(float, i) == Read::Yes
+                    && let Some(version) = self.version(b, at, reg)
+                {
+                    self.taken.entry(version).or_default().insert((b, at));
+                }
+            }
+        }
+    }
+
+    fn standing(&self, version: &str) -> Standing {
+        let mut seen = BTreeSet::new();
+        let mut work = vec![version];
+        let mut out: Option<Standing> = None;
+        let mut kept = false;
+        while let Some(v) = work.pop() {
+            if !seen.insert(v.to_string()) {
+                continue;
+            }
+            let one = match self.defs.get(v) {
+                Some(Def::Phi(inputs)) => {
+                    work.extend(inputs.iter().copied());
+                    continue;
+                }
+                Some(Def::Kept(from)) => {
+                    kept = true;
+                    work.push(from);
+                    continue;
+                }
+                Some(Def::Clobber) => return Standing::Nothing,
+                Some(Def::Beside) => Standing::Held,
+                Some(Def::Alone) if self.read.contains(v) => Standing::Held,
+                Some(Def::Alone) => Standing::SetForACall,
+                None if v.ends_with(".0") => Standing::AsItCame,
+                // What a register held where a block no branch reaches was entered: from
+                // where, and whether for this call, nothing says.
+                None => Standing::Held,
+            };
+            // Of the values paths bring, the least certain speaks for all.
+            out = Some(match out {
+                None => one,
+                Some(have) if have == one => have,
+                Some(_) => Standing::Held,
+            });
+        }
+        match out.unwrap_or(Standing::Nothing) {
+            Standing::SetForACall if kept => Standing::Held,
+            standing => standing,
+        }
+    }
+
+    /// Whether `version` is a copy of `of`, whole or in part.
+    fn is_made_of(&self, version: &str, of: &str) -> bool {
+        let mut e = match self.values.get(version) {
+            Some(e) => *e,
+            None => return false,
+        };
+        while let MicroExpr::Cast { expr, .. } = e {
+            e = expr;
+        }
+        matches!(e, MicroExpr::Var(v) if v == of)
+    }
+
+    /// The constant `version` was set to.
+    fn constant(&self, version: &str) -> Option<i128> {
+        self.values.get(version).and_then(|e| match e {
+            MicroExpr::Const { value, .. } => Some(*value),
+            MicroExpr::Cast { expr, .. } => match expr.as_ref() {
+                MicroExpr::Const { value, .. } => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// How wide a floating-point number `version` is, by what it was set to: a load of so
+    /// many bits, what an operation gives, a copy of either.
+    fn float_bits(&self, version: &str) -> Option<n0xis_arch::Bits> {
+        let mut version = version;
+        for _ in 0..8 {
+            match self.values.get(version)? {
+                MicroExpr::Var(from) => version = from,
+                MicroExpr::Load { bits: bits @ (32 | 64), .. } => return Some(*bits),
+                MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => return crate::floats::result_bits(name),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether `version` was made to compute where a call through `target` goes: it is the
+    /// pointer called, or an address in the image the pointer was read from. The object a
+    /// method is found through is neither: `obj->table->f(obj)` passes it too.
+    fn makes_the_target(&self, version: &str, target: &'b MicroExpr) -> bool {
+        if matches!(target, MicroExpr::Var(v) if v == version) {
+            return true;
+        }
+        if self.constant(version).is_none() && !matches!(self.defs.get(version), Some(Def::Alone | Def::Beside)) {
+            return false;
+        }
+        let mut direct = BTreeSet::new();
+        vars_of(target, &mut direct);
+        if direct.contains(version) {
+            return true;
+        }
+        let mut seen = direct.clone();
+        let mut work: Vec<&str> = direct.into_iter().collect();
+        while let Some(v) = work.pop() {
+            let mut vars = BTreeSet::new();
+            self.values.get(v).into_iter().for_each(|e| vars_of(e, &mut vars));
+            work.extend(vars.into_iter().filter(|r| seen.insert(r)));
+        }
+        seen.contains(version) && self.constant(version).is_some()
+    }
+}
+
+/// The name an argument that is only possible goes by in the list of a call: an intrinsic
+/// over its value, so that the value keeps its name and its place in the body, printed in
+/// a comment and told from what is certain by everything that reads the list.
+pub(crate) const POSSIBLE: &str = "__maybe_in_";
+
+fn possible(place: &str, value: MicroExpr) -> MicroExpr {
+    MicroExpr::Call { target: CallTarget::Intrinsic(format!("{POSSIBLE}{place}")), args: vec![value] }
+}
+
+/// The register a possible argument stands in, and its value.
+pub(crate) fn as_possible(e: &MicroExpr) -> Option<(&str, &MicroExpr)> {
+    match e {
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } => name.strip_prefix(POSSIBLE).zip(args.first()),
+        _ => None,
+    }
+}
+
+/// Give every call in `blocks` (SSA, before propagation) what it passes. `own` is what the
+/// function in hand takes itself: an entry value it does not take is nobody's argument.
+/// `settled` are the calls something else already gave their arguments, by block and
+/// statement.
+///
+/// Before propagation and not at print, so that a value set for no one is dropped with
+/// what computed it, a value used once is written where it is used, and every reader of
+/// the blocks sees one list.
+///
+/// A store that put an argument on the stack, and that nothing else can read, is the
+/// argument and no statement of its own.
+pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], flow: &RawFlow, own: &Uses, settled: &BTreeSet<(usize, usize)>) {
+    let ints = abi_arg_regs(ctx);
+    if ints.is_empty() {
+        return;
+    }
+    let floats = crate::ir::float_arg_registers(ctx);
+    let all: Vec<&str> = ints.iter().chain(floats).copied().collect();
+    let raw = blocks.to_vec();
+    let mut values = Values::new(cfg, &raw, &all);
+    let id = crate::typeinfer::ctx_identity(ctx);
+    let mut calls = Vec::new();
+    for (bi, b) in raw.iter().enumerate() {
+        for (si, s) in b.stmts.iter().enumerate() {
+            let MicroStmt::Call { target, .. } = &s.stmt else { continue };
+            if !is_real_call(target) || settled.contains(&(bi, si)) {
+                continue;
+            }
+            let callee = callee_of(ctx, cfg, target);
+            let uses = crate::callee::uses_of(ctx, id.as_deref(), callee, crate::callee::depth(&id));
+            values.note_taken(bi, si, &uses, &ints, floats);
+            calls.push((bi, si, target, callee, uses));
+        }
+    }
+    // A result known to be floating is the vector register's, also where it is returned as it
+    // is: the lift has every call and every `ret` name the integer one.
+    let given = |target: &CallTarget| crate::callee::float_result(ctx, cfg, target).is_some();
+    let floating: Vec<(usize, usize)> = calls.iter().filter(|(_, _, target, ..)| given(target)).map(|&(bi, si, ..)| (bi, si)).collect();
+    if let (false, Some(float)) = (floating.is_empty(), crate::ir::float_return_registers(ctx).0) {
+        let returned = |s: &MicroStmt| matches!(s, MicroStmt::Return(Some(MicroExpr::Var(_))));
+        let mut read: BTreeSet<&str> = BTreeSet::new();
+        for b in &raw {
+            read.extend(b.phis.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
+            b.stmts.iter().filter(|s| !returned(&s.stmt) && crate::callee::call_target_of(&s.stmt).is_none()).flat_map(|s| crate::optimize::stmt_read_exprs(&s.stmt)).chain(&b.condition).for_each(|e| vars_of(e, &mut read));
+        }
+        for (bi, si) in floating {
+            let MicroStmt::Call { ret: Some(whole), .. } = &raw[bi].stmts[si].stmt else { continue };
+            let left = |s: &crate::ssa::SsaStmt| s.va == raw[bi].stmts[si].va && matches!(&s.stmt, MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER && base(dst) == float);
+            let Some(marker) = (si..raw[bi].stmts.len()).find(|&i| left(&raw[bi].stmts[i])).filter(|_| !read.contains(whole.as_str())) else { continue };
+            let MicroStmt::Assign { dst: float, .. } = &raw[bi].stmts[marker].stmt else { continue };
+            name_result(blocks, bi, (si, marker), whole, float);
+        }
+    }
+    // `f(g(x))` of two that work in floating point: nothing between the calls reads the
+    // register, so it is the second that says the first gives its result there.
+    for &(bi, si, _, _, uses) in &calls {
+        if uses.of(true, 0) == Read::Yes
+            && let Some((call, marker)) = floats.first().and_then(|reg| values.result_left_in(bi, si, reg))
+            && let Some(MicroStmt::Assign { dst: float, .. }) = raw[marker.0].stmts.get(marker.1).map(|s| &s.stmt)
+            && let MicroStmt::Call { ret: Some(whole), .. } = &raw[call.0].stmts[call.1].stmt
+        {
+            name_result(blocks, call.0, (call.1, marker.1), whole, float);
+        }
+    }
+    let mut outgoing = Outgoing::new(ctx, cfg, &raw, flow, &values);
+    for (bi, si, target, callee, uses) in calls {
+        let words = outgoing.as_mut().map(|o| o.given_at(bi, si, &uses)).unwrap_or_default();
+        let call = AtCall { ctx, values: &values, ints: &ints, floats, own, at: (bi, si), target, uses, words };
+        let given = match callee {
+            Callee::Library(p) => call.by_prototype(p),
+            _ => call.by_registers(),
+        };
+        if let MicroStmt::Call { args, .. } = &mut blocks[bi].stmts[si].stmt {
+            *args = given;
+        }
+    }
+    for (bi, si) in outgoing.map(|o| o.only_arguments(blocks)).unwrap_or_default() {
+        blocks[bi].stmts[si].stmt = MicroStmt::Nop;
+    }
+}
+
+/// The call at statement `call` of block `b` gives its result in `float` and not in `whole`,
+/// which the statement at `marker` then leaves undefined; and what is returned of it follows.
+fn name_result(blocks: &mut [SsaBlock], b: usize, (call, marker): (usize, usize), whole: &str, float: &str) {
+    if let MicroStmt::Call { ret, .. } = &mut blocks[b].stmts[call].stmt {
+        *ret = Some(float.to_string());
+    }
+    if let MicroStmt::Assign { dst, .. } = &mut blocks[b].stmts[marker].stmt {
+        *dst = whole.to_string();
+    }
+    for s in blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let MicroStmt::Return(Some(MicroExpr::Var(v))) = &mut s.stmt
+            && v == whole
+        {
+            *v = float.to_string();
+        }
+    }
+}
+
+/// What stands in one word of the stack where a call is made.
+#[derive(Clone, Debug)]
+struct Word {
+    value: MicroExpr,
+    /// The store that put it there for this call alone: after the call before it, to a
+    /// place nothing here loads from or points to.
+    set_for_this_call: bool,
+}
+
+/// The words of the stack each call is made over ([`crate::stack_args::Past`]).
+struct Outgoing<'a, 'b> {
+    ctx: &'a Ctx<'a>,
+    past: crate::stack_args::Past,
+    sp: &'static str,
+    blocks: &'b [SsaBlock],
+    flow: &'a RawFlow,
+    values: &'a Values<'b>,
+    idom: Vec<Option<usize>>,
+    leaves: Vec<bool>,
+    /// The frame placed from the stack pointer at entry, and from what a realignment left
+    /// it at (`and rsp,-32`), past which the offset from entry is lost and a call's
+    /// arguments are still a constant away. By the version they are placed from.
+    frames: HashMap<String, Placed>,
+    /// The stores that became arguments, with the frame and the offset each is at, and the
+    /// words read out of the frame instead.
+    became: Vec<((usize, usize), String, i128)>,
+    read_back: BTreeSet<(String, i128)>,
+}
+
+struct Placed {
+    at: crate::ssa::Frame,
+    /// But for what only [`Outgoing::takes_away`] loads.
+    loaded: BTreeSet<i128>,
+    stored: BTreeSet<i128>,
+    pointed: BTreeSet<i128>,
+}
+
+impl<'a, 'b> Outgoing<'a, 'b> {
+    fn new(ctx: &'a Ctx<'a>, cfg: &CfgArtifact, blocks: &'b [SsaBlock], flow: &'a RawFlow, values: &'a Values<'b>) -> Option<Outgoing<'a, 'b>> {
+        let past = crate::stack_args::Past::of(ctx)?;
+        let sp = ctx.arch.stack_pointer()?;
+        let leaves = (0..blocks.len()).map(|i| cfg.blocks.get(i).is_some_and(|b| b.terminator == "tail-call")).collect();
+        Some(Outgoing { ctx, past, sp, blocks, flow, values, idom: crate::dom::idom_of(cfg), leaves, frames: HashMap::new(), became: Vec::new(), read_back: BTreeSet::new() })
+    }
+
+    /// The version the stack pointer at `version` is placed from.
+    fn placed(&mut self, version: &str) -> String {
+        let word_bytes = self.ctx.arch.pointer_size();
+        let (blocks, sp, values) = (self.blocks, self.sp, self.values);
+        let place = |at: crate::ssa::Frame| Placed {
+            loaded: crate::stack_args::loaded_by(blocks, &at, &|s| Self::takes_away(s).is_none_or(|(dst, _)| values.read.contains(dst))),
+            stored: crate::stack_args::stored_offsets(blocks, &at),
+            pointed: crate::ssa::pointed_offsets(blocks, &at, sp),
+            at,
+        };
+        let entry = format!("{sp}.0");
+        let from_entry = self.frames.entry(entry.clone()).or_insert_with(|| place(crate::ssa::frame_offsets(blocks, sp, word_bytes)));
+        if from_entry.at.get(version).is_some() {
+            return entry;
+        }
+        let root = crate::ssa::frame_root(blocks, version, word_bytes);
+        self.frames.entry(root.clone()).or_insert_with(|| place(crate::ssa::frame_offsets_from(blocks, &root, word_bytes)));
+        root
+    }
+
+    /// The words the call at statement `si` of block `bi` is made over: those its callee
+    /// takes, and past them those set for it.
+    fn given_at(&mut self, bi: usize, si: usize, uses: &Uses) -> Vec<Word> {
+        let Some(version) = version_before(self.blocks, &self.idom, bi, si, self.sp) else { return Vec::new() };
+        let root = self.placed(&version);
+        let from_entry = root == format!("{}.0", self.sp);
+        let placed = &self.frames[&root];
+        let Some(call_sp) = placed.at.get(&version) else { return Vec::new() };
+        let last = !self.blocks[bi].stmts[si + 1..].iter().any(|s| crate::callee::call_target_of(&s.stmt).is_some());
+        let tail = self.leaves[bi] && last && from_entry && call_sp == 0;
+        let mut out = Vec::new();
+        for k in 0..crate::stack_args::Past::MOST {
+            let at = self.past.at_call(call_sp, tail, k);
+            let elsewhere = |offsets: &BTreeSet<i128>| self.past.holds(offsets, at);
+            let put = stored_before(&self.blocks[bi], si, &placed.at, at);
+            let only_this = !tail && !elsewhere(&placed.loaded) && !elsewhere(&placed.pointed);
+            let taken = uses.of_word(k) == Read::Yes;
+            // `push rbx` at the top keeps the caller's register, and what a call is given
+            // would lie under it.
+            let keeps = matches!(&put, Some((_, MicroExpr::Var(v))) if self.flow.saved.contains(v));
+            if !taken && (keeps || !(only_this && put.is_some() && uses.of_word(k) == Read::Unknown)) {
+                break;
+            }
+            let word = match put {
+                // A value that is itself a load is what stood there when it was stored. Of
+                // the word it is read back, which is for the memory rules to follow.
+                Some((store, value)) if !reads_memory(&value) => {
+                    if only_this && taken {
+                        self.became.push(((bi, store), root.clone(), at));
+                    }
+                    Word { value, set_for_this_call: only_this }
+                }
+                _ if tail && self.past.untouched(self.flow, k) => Word { value: MicroExpr::Var(self.past.entry(k)), set_for_this_call: false },
+                _ if elsewhere(&placed.stored) || elsewhere(&placed.pointed) => {
+                    self.read_back.insert((root.clone(), at));
+                    let bits = uses.word_bits(k).or_else(|| widest_store(self.blocks, &placed.at, at)).unwrap_or(self.past.bits());
+                    let addr = match at - call_sp {
+                        0 => MicroExpr::Var(version.clone()),
+                        off => MicroExpr::Binary(n0xis_arch::BinOp::Add, Box::new(MicroExpr::Var(version.clone())), Box::new(MicroExpr::Const { value: off, bits: self.past.bits() })),
+                    };
+                    Word { value: MicroExpr::load(addr, bits, false), set_for_this_call: put.is_some() && only_this }
+                }
+                _ => Word { value: MicroExpr::Unknown(format!("stack argument {}", self.past.regs + k)), set_for_this_call: false },
+            };
+            out.push(word);
+        }
+        out
+    }
+
+    /// `pop rcx` after a call takes a word off the stack, and into a register nothing reads.
+    /// What it loads, and where from.
+    fn takes_away(s: &MicroStmt) -> Option<(&str, &MicroExpr)> {
+        match s {
+            MicroStmt::Assign { dst, value: MicroExpr::Load { addr, .. } } => Some((dst, addr)),
+            _ => None,
+        }
+    }
+
+    /// The stores that are arguments and nothing else, once every call in `given` has what it
+    /// passes, and the loads that only take them away.
+    fn only_arguments(self, given: &[SsaBlock]) -> Vec<(usize, usize)> {
+        if self.became.is_empty() {
+            return Vec::new();
+        }
+        let mut used: BTreeSet<&str> = BTreeSet::new();
+        for b in given {
+            used.extend(b.phis.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
+            b.stmts.iter().flat_map(|s| crate::optimize::stmt_read_exprs(&s.stmt)).chain(&b.condition).for_each(|e| vars_of(e, &mut used));
+        }
+        let loads: Vec<((usize, usize), &str, &MicroExpr)> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(bi, b)| b.stmts.iter().enumerate().filter_map(move |(si, s)| Self::takes_away(&s.stmt).map(|(dst, addr)| ((bi, si), dst, addr))))
+            .collect();
+        let mut out = Vec::new();
+        for (store, root, at) in &self.became {
+            let placed = &self.frames[root];
+            let away: Vec<_> = loads.iter().filter(|(_, _, addr)| placed.at.offset_of(addr) == Some(*at)).collect();
+            if !self.read_back.contains(&(root.clone(), *at)) && away.iter().all(|(_, dst, _)| !used.contains(dst)) {
+                out.push(*store);
+                out.extend(away.iter().map(|(load, _, _)| *load));
+            }
+        }
+        out
+    }
+}
+
+/// The last store to the word at `want` before statement `at` of `block`, and what it put
+/// there. None past a call: a callee owns its arguments and may have changed them.
+fn stored_before(block: &SsaBlock, at: usize, frame: &crate::ssa::Frame, want: i128) -> Option<(usize, MicroExpr)> {
+    for (i, s) in block.stmts[..at].iter().enumerate().rev() {
+        match &s.stmt {
+            MicroStmt::Store { addr, value, bits } if *bits <= 64 && frame.offset_of(addr) == Some(want) => return Some((i, value.clone())),
+            // Over a part of it, or over it and the next.
+            MicroStmt::Store { addr, bits, .. } if frame.offset_of(addr).is_some_and(|off| off < want + 8 && want < off + i128::from(*bits) / 8) => return None,
+            s if crate::callee::call_target_of(s).is_some() => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// How wide the word at `want` is stored anywhere here.
+fn widest_store(blocks: &[SsaBlock], frame: &crate::ssa::Frame, want: i128) -> Option<n0xis_arch::Bits> {
+    let bits = blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match &s.stmt {
+        MicroStmt::Store { addr, bits, .. } if frame.offset_of(addr) == Some(want) => Some(*bits),
+        _ => None,
+    });
+    bits.max().filter(|b| *b <= 64)
+}
+
+fn reads_memory(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Load { .. } | MicroExpr::Call { .. } | MicroExpr::Unknown(_)) || crate::typeinfer::expr_children(e).into_iter().any(reads_memory)
+}
+
+/// One call, and what is asked to say what it passes.
+struct AtCall<'a, 'b> {
+    ctx: &'a Ctx<'a>,
+    values: &'a Values<'b>,
+    ints: &'a [&'a str],
+    floats: &'a [&'a str],
+    own: &'a Uses,
+    at: (usize, usize),
+    target: &'b CallTarget,
+    uses: Uses,
+    /// The words of the stack it is made over: [`Outgoing::given_at`].
+    words: Vec<Word>,
+}
+
+impl AtCall<'_, '_> {
+    fn register(&self, float: bool, at: usize) -> Option<&str> {
+        if float { self.floats.get(at).copied() } else { self.ints.get(at).copied() }
+    }
+
+    /// The version in that register and what it is.
+    fn holds(&self, float: bool, at: usize) -> Option<(String, Standing)> {
+        self.values.at(self.at.0, self.at.1, self.register(float, at)?)
+    }
+
+    fn standing(&self, float: bool, at: usize) -> Standing {
+        self.holds(float, at).map_or(Standing::Nothing, |(_, s)| s)
+    }
+
+    fn value(&self, float: bool, at: usize) -> MicroExpr {
+        let value = self.holds(float, at).map_or_else(|| MicroExpr::Unknown("argument".into()), |(v, _)| MicroExpr::Var(v));
+        match self.register(float, at) {
+            Some(reg) if float && self.uses.of(true, at) == Read::Unknown => crate::floats::passed_in(value, self.float_bits(at), reg),
+            _ if float => crate::floats::passed_as(value, self.float_bits(at)),
+            _ => value,
+        }
+    }
+
+    /// How wide the callee takes it. A `float` past the named parameters of a variadic
+    /// function is passed as a `double`.
+    fn float_bits(&self, at: usize) -> Option<n0xis_arch::Bits> {
+        let of = self.uses.of(true, at);
+        let unnamed = self.uses.variadic && of != Read::Yes;
+        // One it takes with no width known prints as a `double` in its own line, and does here.
+        let as_its_line = unnamed || matches!(of, Read::Yes | Read::Declared);
+        self.uses.float_bits(at).or(as_its_line.then_some(64)).or_else(|| self.values.float_bits(&self.holds(true, at)?.0))
+    }
+
+    /// Whether what stands there could have been passed: a value of this body, or one it
+    /// was given and takes.
+    fn could_be(&self, float: bool, at: usize) -> bool {
+        match self.standing(float, at) {
+            Standing::Nothing => false,
+            Standing::AsItCame => self.own.of(float, at) == Read::Yes,
+            Standing::Held | Standing::SetForACall => true,
+        }
+    }
+
+    /// Whether the call certainly passes that register: its callee reads it, or does not
+    /// say and the register was set for a call and nothing else reads it.
+    fn certain(&self, float: bool, at: usize) -> bool {
+        match self.uses.of(float, at) {
+            Read::Yes => true,
+            // What the caller set for something else too is not vouched for by a name: a
+            // compiler that sees every caller drops an argument and leaves the name.
+            // One whose body was not read whole is not that.
+            // One that stands as it came is passed where this function takes it.
+            Read::Declared => match self.standing(float, at) {
+                Standing::SetForACall => true,
+                Standing::AsItCame => self.own.of(float, at) == Read::Yes,
+                Standing::Held => self.uses.may_read(float, at),
+                Standing::Nothing => false,
+            },
+            Read::No => false,
+            Read::Unknown => self.standing(float, at) == Standing::SetForACall || float && self.counted_vectors().is_some_and(|n| at < n),
+        }
+    }
+
+    /// How many vector registers a System V call to a variadic function says it uses: the
+    /// caller puts the count in `al`.
+    fn counted_vectors(&self) -> Option<usize> {
+        if !self.uses.variadic || crate::ir::float_args_share_position(self.ctx) {
+            return None;
+        }
+        let al = crate::ir::abi_return_register(self.ctx)?;
+        let (version, _) = self.values.at(self.at.0, self.at.1, &al)?;
+        usize::try_from(self.values.constant(&version)?).ok().filter(|n| *n <= self.floats.len())
+    }
+
+    /// A position below one that is passed, which its callee does not read or does not say
+    /// it reads. It was passed: a convention fills its registers in order. What stands
+    /// there is what was passed. Where nothing does, a callee that does not read the place
+    /// is given [`NOT_READ`], and one that does not say is given what is there: a register an
+    /// earlier call left.
+    fn below(&self, float: bool, at: usize) -> MicroExpr {
+        let unknown = matches!(self.uses.of(float, at), Read::Unknown | Read::Declared);
+        if self.could_be(float, at) || unknown && self.standing(float, at) == Standing::AsItCame {
+            self.value(float, at)
+        } else {
+            MicroExpr::Unknown(if unknown { n0xis_arch::CALL_CLOBBER } else { NOT_READ }.into())
+        }
+    }
+
+    fn by_prototype(&self, p: Prototype) -> Vec<MicroExpr> {
+        let slots = slots_of(self.ctx, p);
+        let mut out: Vec<MicroExpr> = slots
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| match *slot {
+                Slot::Int(i) => self.value(false, i),
+                Slot::Float(i) => self.value(true, i),
+                Slot::Stack(k) => self.word(k).unwrap_or_else(|| MicroExpr::Unknown(format!("stack argument {at}"))),
+            })
+            .collect();
+        if p.variadic() {
+            let named = |float: bool| slots.iter().filter_map(|s| match *s { Slot::Int(i) if !float => Some(i + 1), Slot::Float(i) if float => Some(i + 1), _ => None }).max().unwrap_or(0);
+            let shared = crate::ir::float_args_share_position(self.ctx);
+            let from = if shared { (slots.len(), slots.len()) } else { (named(false), named(true)) };
+            out.extend(self.unsaid(from, slots.iter().filter(|s| matches!(s, Slot::Stack(_))).count()));
+        }
+        out
+    }
+
+    fn by_registers(&self) -> Vec<MicroExpr> {
+        self.unsaid((0, 0), 0)
+    }
+
+    /// The value in word `k` of the stack.
+    fn word(&self, k: usize) -> Option<MicroExpr> {
+        let by_value = |w: &Word| match &w.value {
+            MicroExpr::Var(v) if v.starts_with("xmm") => self.values.float_bits(v),
+            _ => None,
+        };
+        self.words.get(k).map(|w| crate::floats::passed_as(w.value.clone(), self.uses.word_bits(k).or_else(|| by_value(w))))
+    }
+
+    /// How many words of the stack the call certainly passes: the ones its callee takes,
+    /// and where it does not say, those set for this call alone, once the registers they
+    /// come after are full. Below that such a word is a local nothing reads, or a
+    /// structure passed by value.
+    fn certain_words(&self) -> usize {
+        let taken = (0..self.words.len()).take_while(|&k| self.uses.of_word(k) == Read::Yes).count();
+        let set = (taken..self.words.len()).take_while(|&k| self.words[k].set_for_this_call).count();
+        let full = |float: bool| {
+            let regs = if float { self.floats } else { self.ints };
+            !regs.is_empty() && (0..regs.len()).all(|i| self.certain(float, i))
+        };
+        let after_full = match crate::ir::float_args_share_position(self.ctx) {
+            true => (0..self.ints.len()).all(|i| self.could_be(false, i) || self.could_be(true, i)),
+            false => full(false) || full(true),
+        };
+        if taken > 0 || after_full { taken + set } else { 0 }
+    }
+
+    /// The registers from `from` (of the integer file, of the floating one) and the words
+    /// of the stack from `from_word` that the call certainly passes, in order, and after
+    /// them the ones it may pass.
+    fn unsaid(&self, from: (usize, usize), from_word: usize) -> Vec<MicroExpr> {
+        let mut out = Vec::new();
+        let words = self.certain_words();
+        let mut taken: BTreeSet<(bool, usize)> = BTreeSet::new();
+        if crate::ir::float_args_share_position(self.ctx) {
+            let count = self.ints.len();
+            let end = (from.0..count).filter(|&i| self.certain(false, i) || self.certain(true, i)).max().map_or(from.0, |i| i + 1);
+            // The fifth argument is on the stack, after four in registers.
+            let end = if words > from_word { count.max(from.0) } else { end };
+            for i in from.0..end {
+                let float = self.which_file(i);
+                match float {
+                    Some(float) => {
+                        // A variadic call passes a `double` in both.
+                        taken.extend([(false, i), (true, i)]);
+                        out.push(if self.certain(float, i) { self.value(float, i) } else { self.below(float, i) });
+                    }
+                    None => out.push(MicroExpr::Unknown("not known".into())),
+                }
+            }
+        } else {
+            for (float, from, regs) in [(false, from.0, self.ints), (true, from.1, self.floats)] {
+                let end = (from..regs.len()).filter(|&i| self.certain(float, i)).max().map_or(from, |i| i + 1);
+                for i in from..end {
+                    taken.insert((float, i));
+                    out.push(if self.certain(float, i) { self.value(float, i) } else { self.below(float, i) });
+                }
+            }
+        }
+        out.extend((from_word..words).filter_map(|k| self.word(k)));
+        for (float, from, regs) in [(false, from.0, self.ints), (true, from.1, self.floats)] {
+            for (i, reg) in regs.iter().enumerate().skip(from) {
+                if taken.contains(&(float, i)) || !matches!(self.uses.of(float, i), Read::Unknown | Read::Declared) || !self.could_be(float, i) {
+                    continue;
+                }
+                let Some((version, _)) = self.holds(float, i) else { continue };
+                if !matches!(self.target, CallTarget::Indirect(t) if self.values.makes_the_target(&version, t)) {
+                    out.push(possible(reg, MicroExpr::Var(version)));
+                }
+            }
+        }
+        for k in from_word.max(words)..self.words.len() {
+            out.push(possible(&format!("stack word {k}"), self.words[k].value.clone()));
+        }
+        out
+    }
+
+    /// On a convention where a position is one register of either file, which it is at `i`,
+    /// as far as that is known: `Some(true)` for the floating one.
+    fn which_file(&self, i: usize) -> Option<bool> {
+        let read = |float| self.uses.of(float, i) == Read::Yes;
+        let set = |float| self.certain(float, i);
+        let could = |float| self.could_be(float, i);
+        if read(true) || read(false) {
+            return Some(read(true));
+        }
+        // Both are set only for a callee that is variadic, or that nothing declares: it is
+        // given a `double` in the two registers of its position.
+        if set(false) && set(true) || set(false) && self.holds(false, i).zip(self.holds(true, i)).is_some_and(|((int, _), (float, _))| self.values.is_made_of(&int, &float)) {
+            return Some(true);
+        }
+        match ((set(false), set(true)), (could(false), could(true))) {
+            ((true, false), _) => Some(false),
+            ((false, true), _) => Some(true),
+            ((false, false), (_, false)) => Some(false),
+            ((false, false), (false, true)) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+fn vars_of<'e>(e: &'e MicroExpr, out: &mut BTreeSet<&'e str>) {
+    if let MicroExpr::Var(v) = e {
+        out.insert(v);
+    }
+    crate::typeinfer::expr_children(e).into_iter().for_each(|c| vars_of(c, out));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Pass;
+    use n0xis_arch::X64;
+    use n0xis_sources::{MemorySource, Snapshot, SourceError};
+
+    /// Nothing to read, on the convention named.
+    struct Convention(Snapshot, &'static str);
+    impl MemorySource for Convention {
+        fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, SourceError> {
+            self.0.read(va, len)
+        }
+        fn abi_name(&self) -> &'static str {
+            self.1
+        }
+        fn contains(&self, va: Va) -> bool {
+            self.0.contains(va)
+        }
+        fn identity(&self) -> Option<n0xis_sources::SourceId> {
+            self.0.identity()
+        }
+        fn label(&self) -> String {
+            self.0.label()
+        }
+    }
+
+    fn convention(abi: &'static str) -> Convention {
+        Convention(Snapshot::builder().region(Va(0x1000), vec![0xc3]).build(), abi)
+    }
+
+    const F: u64 = 0x1000;
+    const G: u64 = 0x1100;
+
+    /// `f` at `F` and what it calls at `G`, and the function at `va` as it prints.
+    fn printed(abi: &'static str, f: &[u8], g: &[u8], va: u64) -> crate::PseudoFunction {
+        printed_with(abi, f, g, va, None)
+    }
+
+    /// `G` under a name.
+    struct Named(&'static str);
+    impl n0xis_sources::SymbolProvider for Named {
+        // What is known of a callee is kept by this, and other names give another answer.
+        fn symbol_fingerprint(&self) -> String {
+            self.0.into()
+        }
+        fn slot_target(&self, _va: Va) -> Option<Va> {
+            None
+        }
+        fn declared_prototype(&self, _va: Va) -> Option<n0xis_contracts::DeclaredPrototype> {
+            None
+        }
+        fn symbol_at(&self, va: Va) -> Option<n0xis_contracts::Symbol> {
+            use n0xis_contracts::SymKind;
+            let (module, name, kind) = self.0.split_once('!').map_or(("", self.0, SymKind::Function), |(m, n)| (m, n, SymKind::Import));
+            (va.0 == G).then(|| n0xis_contracts::Symbol { va, module: module.into(), name: name.into(), kind })
+        }
+    }
+
+    fn printed_with(abi: &'static str, f: &[u8], g: &[u8], va: u64, name: Option<&'static str>) -> crate::PseudoFunction {
+        let mut bytes = vec![0xcc; 0x200];
+        bytes[..f.len()].copy_from_slice(f);
+        bytes[0x100..0x100 + g.len()].copy_from_slice(g);
+        let source = Convention(Snapshot::builder().region(Va(F), bytes).build(), abi);
+        let arch = X64::new();
+        let named = Named(name.unwrap_or_default());
+        let ctx = Ctx::new(&source, &arch);
+        let ctx = if name.is_some() { ctx.with_symbols(&named) } else { ctx };
+        let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(va), 0x100)).unwrap();
+        let input = crate::DecompInput { cfg, style: crate::DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        crate::DecompPass.run(&ctx, input).unwrap()
+    }
+
+    fn call_g(code: &mut Vec<u8>) {
+        code.push(0xe8);
+        code.extend((G as i32 - (F as i32 + code.len() as i32 + 4)).to_le_bytes());
+    }
+
+    /// `mov rax,[rsp+8]; add rax,[rsp+0x10]; ret` takes two words over the return address,
+    /// after the six in registers, which it may have and does not read: neither showed.
+    /// `push 8; push 7; call` gives it them, and the pushes are no writes to a local.
+    #[test]
+    fn words_past_the_registers_are_parameters_and_arguments() {
+        let g = [0x48, 0x8b, 0x44, 0x24, 0x08, 0x48, 0x03, 0x44, 0x24, 0x10, 0xc3];
+        let callee = printed("sysv", &[0xc3], &g, G);
+        assert!(callee.signature.contains("(uint64_t arg6, uint64_t arg7)"), "{}", callee.signature);
+        assert!(callee.pseudo.join("\n").contains("return (arg6 + arg7);"), "{}", callee.pseudo.join("\n"));
+        let mut f = vec![0x6a, 0x08, 0x6a, 0x07];
+        call_g(&mut f);
+        f.extend([0x48, 0x83, 0xc4, 0x10, 0xc3]);
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(0x7, 0x8)") && !text.contains("local_"), "{text}");
+    }
+
+    /// Win64 has four words of home space under the fifth argument, and a fifth argument
+    /// means there are four before it.
+    #[test]
+    fn the_fifth_argument_on_win64_is_past_the_home_space() {
+        let g = [0x48, 0x8b, 0x44, 0x24, 0x28, 0xc3]; // mov rax,[rsp+0x28]; ret
+        let callee = printed("win64", &[0xc3], &g, G);
+        assert!(callee.signature.contains("(uint64_t rcx, uint64_t rdx, uint64_t r8, uint64_t r9, uint64_t arg4)"), "{}", callee.signature);
+        // sub rsp,0x28; mov qword [rsp+0x20],5; the four registers; call g; add rsp,0x28; ret
+        let mut f = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0xc7, 0x44, 0x24, 0x20, 5, 0, 0, 0];
+        let registers = [0xb9, 1, 0, 0, 0, 0xba, 2, 0, 0, 0, 0x41, 0xb8, 3, 0, 0, 0, 0x41, 0xb9, 4, 0, 0, 0];
+        f.extend(registers);
+        call_g(&mut f);
+        f.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        let text = printed("win64", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(0x1, 0x2, 0x3, 0x4, 0x5)") && !text.contains("local_"), "{text}");
+        // Through a pointer nothing says how many: all five were set for this call.
+        let mut f = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xc8, 0x48, 0xc7, 0x44, 0x24, 0x20, 5, 0, 0, 0];
+        f.extend(registers);
+        f.extend([0xff, 0x10, 0x48, 0x83, 0xc4, 0x28, 0xc3]); // call [rax], which was rcx
+        let text = printed("win64", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(0x1, 0x2, 0x3, 0x4, 0x5)"), "{text}");
+    }
+
+    /// `call [rbx]; mov esi,2; call G`, and `G` reads `esi` alone: what the first call left in
+    /// `rdi` is passed and does not matter, and the place was empty. A callee nobody knows may
+    /// read it, and is not said not to.
+    #[test]
+    fn a_place_the_callee_does_not_read_is_a_value_that_says_so() {
+        let g = [0x89, 0xf0, 0xc3]; // mov eax,esi; ret
+        let mut f = vec![0x53, 0x48, 0x89, 0xfb, 0xff, 0x13, 0xbe, 2, 0, 0, 0]; // push rbx; mov rbx,rdi; call [rbx]; mov esi,2
+        let unknown = [f.as_slice(), &[0xff, 0x53, 0x08, 0x5b, 0xc3]].concat(); // call [rbx+8]; pop rbx; ret
+        call_g(&mut f);
+        f.extend([0x5b, 0xc3]);
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(0 /*not read*/, 0x2)"), "{text}");
+        let text = printed("sysv", &unknown, &g, F).pseudo.join("\n");
+        assert!(text.contains("(/*call-clobbered*/, 0x2"), "{text}");
+    }
+
+    /// `addsd xmm0,[rsp+8]; ret`: the ninth `double`, pushed by its caller, whose `pop rcx`
+    /// only takes it off the stack.
+    #[test]
+    fn a_double_on_the_stack_is_a_double() {
+        let g = [0xf2, 0x0f, 0x58, 0x44, 0x24, 0x08, 0xc3];
+        let callee = printed("sysv", &[0xc3], &g, G);
+        assert!(callee.signature.contains("(double xmm0, double arg6)"), "{}", callee.signature);
+        // mov rax,2.5; push rax; call g; pop rcx; ret
+        let mut f = vec![0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0x04, 0x40, 0x50];
+        call_g(&mut f);
+        f.extend([0x59, 0xc3]);
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(xmm0, rax.1)") && !text.contains("local_"), "{text}");
+    }
+
+    /// A clone gcc makes of a variadic function that is always asked for four: it keeps
+    /// those four of the five registers, and starts its `va_list` with the first unnamed
+    /// one, the save area and the first word on the stack. That word read as a parameter.
+    #[test]
+    fn what_starts_an_argument_list_says_where_the_named_ones_end() {
+        let g = [
+            0x48, 0x83, 0xec, 0x58, 0x48, 0x89, 0x54, 0x24, 0x30, 0x48, 0x8d, 0x54, 0x24, 0x20, 0x48, 0x89, 0x74, 0x24, 0x28, 0x48, 0x89, 0x4c, 0x24, 0x38, 0x4c, 0x89, 0x44, 0x24,
+            0x40, 0x48, 0x8d, 0x44, 0x24, 0x60, 0xc7, 0x04, 0x24, 0x08, 0x00, 0x00, 0x00, 0x48, 0x89, 0x44, 0x24, 0x08, 0x8b, 0x44, 0x24, 0x30, 0x48, 0x89, 0x54, 0x24, 0x10, 0x03,
+            0x44, 0x24, 0x28, 0x03, 0x44, 0x24, 0x38, 0x03, 0x44, 0x24, 0x40, 0x48, 0x83, 0xc4, 0x58, 0xc3,
+        ];
+        let callee = printed("sysv", &[0xc3], &g, G);
+        assert!(callee.signature.contains("...)") && !callee.signature.contains("arg6"), "{}", callee.signature);
+        // mov edi,4; mov esi,10; mov edx,20; mov ecx,30; mov r8d,40; xor eax,eax; call g; ret
+        let mut f = vec![0xbf, 4, 0, 0, 0, 0xbe, 10, 0, 0, 0, 0xba, 20, 0, 0, 0, 0xb9, 30, 0, 0, 0, 0x41, 0xb8, 40, 0, 0, 0, 0x31, 0xc0];
+        call_g(&mut f);
+        f.push(0xc3);
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("(0x4, 0xa, 0x14, 0x1e, 0x28)"), "{text}");
+    }
+
+    /// `add qword [rsp+8],1; mov rax,[rsp+8]; ret` changes its parameter in place: what it
+    /// gives back is made of what it was given.
+    #[test]
+    fn a_word_written_over_was_given_first() {
+        let g = [0x48, 0x83, 0x44, 0x24, 0x08, 0x01, 0x48, 0x8b, 0x44, 0x24, 0x08, 0xc3];
+        let callee = printed("sysv", &[0xc3], &g, G);
+        assert!(callee.signature.contains("(uint64_t arg6)"), "{}", callee.signature);
+        assert!(callee.pseudo.join("\n").contains("return (arg6 + 0x1);"), "{}", callee.pseudo.join("\n"));
+    }
+
+    /// MSVC's check of the stack's cookie, `cmp; jne fail; ret; fail: report`: what stands
+    /// in `rax` over it is the function's result, and it printed `void`.
+    #[test]
+    fn a_result_survives_a_call_that_leaves_its_register_alone() {
+        let g = [0x48, 0x83, 0xf9, 0x55, 0x75, 0x01, 0xc3, 0x0f, 0x0b]; // cmp rcx,0x55; jne 1f; ret; 1: ud2
+        let mut f = vec![0x48, 0x8d, 0x47, 0x03, 0xb9, 0x55, 0, 0, 0]; // lea rax,[rdi+3]; mov ecx,0x55
+        call_g(&mut f);
+        f.push(0xc3);
+        let kept = printed("sysv", &f, &g, F);
+        assert!(kept.signature.starts_with("uint64_t ") && kept.signature.contains("(uint64_t rdi)"), "{}", kept.signature);
+        let text = kept.pseudo.join("\n");
+        assert!(text.contains("rax.1 = (rdi + 0x3);") && text.contains("return rax.1;"), "{text}");
+        // One that writes `rax` on the way back leaves its own there.
+        let g = [0x31, 0xc0, 0x48, 0x83, 0xf9, 0x55, 0x75, 0x01, 0xc3, 0x0f, 0x0b];
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(!text.contains("rdi + 0x3"), "{text}");
+        // `xor eax,eax` before a call may be the count a variadic call is given and no result:
+        // the text does not claim either.
+        let g = [0x48, 0xc7, 0x07, 1, 0, 0, 0, 0xc3]; // mov qword [rdi],1; ret
+        let mut f = vec![0x31, 0xc0];
+        call_g(&mut f);
+        f.push(0xc3);
+        let said = printed("sysv", &f, &g, F).signature;
+        assert!(said.starts_with("/*unknown*/ "), "{said}");
+    }
+
+    /// clang makes room with `push rax` and gives it back with `pop rax`, and gcc takes the
+    /// thread's guard away in `rax`: neither is a result.
+    #[test]
+    fn what_a_frame_leaves_in_rax_is_no_result() {
+        // push rax; mov qword [rdi],1; pop rax; ret
+        let f = [0x50, 0x48, 0xc7, 0x07, 1, 0, 0, 0, 0x58, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("void "), "{said}");
+        // mov rax,fs:0x28; mov [rsp-8],rax; mov qword [rdi],1; mov rax,[rsp-8]; sub rax,fs:0x28; jne 1f; ret; 1: ud2
+        let guard = [0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0];
+        let mut f = guard.to_vec();
+        f.extend([0x48, 0x89, 0x44, 0x24, 0xf8, 0x48, 0xc7, 0x07, 1, 0, 0, 0, 0x48, 0x8b, 0x44, 0x24, 0xf8]);
+        f.extend([0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0, 0x75, 0x01, 0xc3, 0x0f, 0x0b]);
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("void "), "{said}");
+    }
+
+    /// `operator delete(void*, unsigned long)` does not read the size, and every caller
+    /// passes one: the name declares it. Without a name nothing says there is a second.
+    #[test]
+    fn a_parameter_the_name_declares_is_passed_though_the_body_ignores_it() {
+        let g = [0x48, 0x8b, 0x07, 0xc3]; // mov rax,[rdi]; ret
+        let mut f = vec![0xbf, 1, 0, 0, 0, 0xbe, 2, 0, 0, 0]; // mov edi,1; mov esi,2
+        call_g(&mut f);
+        f.push(0xc3);
+        let text = |name| printed_with("sysv", &f, &g, F, name).pseudo.join("\n");
+        assert!(text(Some("_Z4dropPvm")).contains("(0x1, 0x2)"), "{}", text(Some("_Z4dropPvm")));
+        assert!(text(None).contains("(0x1)"), "{}", text(None));
+    }
+
+    /// `call g; addsd xmm0,xmm0; ret` and `call g; call g; ret`: what is read of the vector
+    /// register after a call is the call's result, and so is what the next one is given.
+    #[test]
+    fn a_floating_result_is_the_calls() {
+        let g = [0xf2, 0x0f, 0x58, 0xc0, 0xc3]; // addsd xmm0,xmm0; ret
+        for (after, name) in [(vec![0xf2, 0x0f, 0x58, 0xc0], "added"), (Vec::new(), "passed on")] {
+            let mut f = Vec::new();
+            call_g(&mut f);
+            if after.is_empty() {
+                call_g(&mut f);
+            }
+            f.extend(after);
+            f.push(0xc3);
+            let p = printed("sysv", &f, &g, F);
+            let text = p.pseudo.join("\n");
+            assert!(p.signature.starts_with("double ") && text.contains("sub_1100(xmm0)") && !text.contains("clobbered"), "{name}: {text}");
+            assert!(!text.contains("rax"), "{name}: {text}");
+        }
+    }
+
+    /// `double f(int n) { return g(n); }`: an instruction reads `edi` for a number only the
+    /// call takes. Before anybody said the call takes it, both were dropped, and the
+    /// function took nothing.
+    #[test]
+    fn what_a_floating_argument_is_made_of_is_a_parameter() {
+        let g = [0xf2, 0x0f, 0x58, 0xc0, 0xc3]; // addsd xmm0,xmm0; ret
+        let mut f = vec![0xf2, 0x0f, 0x2a, 0xc7]; // cvtsi2sd xmm0,edi
+        call_g(&mut f);
+        f.push(0xc3);
+        let p = printed("sysv", &f, &g, F);
+        assert!(p.signature.contains("(uint64_t rdi)"), "{}", p.signature);
+        let g = [0x0f, 0x57, 0xc0, 0x48, 0x89, 0xf8, 0xc3]; // xorps xmm0,xmm0; mov rax,rdi; ret: it takes no such number
+        let p = printed("sysv", &f, &g, F);
+        assert!(!p.pseudo.join("\n").contains("cvtsi2sd"), "{}", p.pseudo.join("\n"));
+    }
+
+    /// `test edi,edi; je 1f; xorps xmm1,xmm1; 1: call [rsi]`: on one path `xmm1` is what it
+    /// was at entry, and joined with a value it was read as a number made of one. Every
+    /// destructor that calls through a pointer took eight of them.
+    #[test]
+    fn a_join_makes_no_number_of_what_came_in() {
+        let f = [0x85, 0xff, 0x74, 0x03, 0x0f, 0x57, 0xc9, 0xff, 0x16, 0x31, 0xc0, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(!said.contains("xmm") && said.contains("rdi"), "{said}");
+    }
+
+    /// An error handler that calls itself and never comes back: `movsd xmm0,[rsi]; call self;
+    /// ud2`. Whether it takes the number was asked while it was itself being lifted, and that
+    /// lift asked again: the recursion had no end, and a function that reached one through
+    /// its callees ran out of memory.
+    #[test]
+    fn a_callee_asked_about_while_it_is_lifted_asks_nothing_itself() {
+        let mut f = vec![0xf2, 0x0f, 0x10, 0x07]; // movsd xmm0,[rdi]
+        call_g(&mut f);
+        f.push(0xc3);
+        let mut g = vec![0xf2, 0x0f, 0x10, 0x06, 0xe8]; // movsd xmm0,[rsi]; call g
+        g.extend((-(g.len() as i32 + 4)).to_le_bytes());
+        g.extend([0x0f, 0x0b]);
+        let text = printed("sysv", &f, &g, F).pseudo.join("\n");
+        assert!(text.contains("sub_1100("), "{text}");
+    }
+
+    /// `void say(p) { puts(p); }`: `puts` gives an `int` nobody asked for, and what its
+    /// caller gives is not known by it. A result that something reads is the call's still.
+    #[test]
+    fn a_librarys_result_left_in_the_register_is_not_known_to_be_returned() {
+        let sub = |last: &[u8]| {
+            let mut f = vec![0x48, 0x83, 0xec, 0x08]; // sub rsp,8; call puts; ...; add rsp,8; ret
+            call_g(&mut f);
+            f.extend(last);
+            f.extend([0x48, 0x83, 0xc4, 0x08, 0xc3]);
+            printed_with("sysv", &f, &[0xff, 0xe0], F, Some("libc.so.6!puts"))
+        };
+        let left = sub(&[]);
+        assert!(left.signature.starts_with("/*unknown*/"), "{}", left.signature);
+        let read = sub(&[0x83, 0xc0, 0x01]); // add eax,1
+        assert!(!read.signature.starts_with("/*unknown*/") && read.pseudo.join("\n").contains("puts("), "{}", read.pseudo.join("\n"));
+    }
+
+    /// `for (p = v; p != v + 40; p += 8) *p = 0;` with the end counted past the frame: the
+    /// function compares with that address and reads nothing there. Passed on, the same
+    /// address is a structure the caller put on the stack.
+    #[test]
+    fn where_a_loop_ends_is_no_word_of_the_callers() {
+        // sub rsp,0x18; mov rax,rsp; lea rsi,[rsp+0x28]; 1: mov [rax],0; add rax,8; cmp rax,rsi; jne 1b; add rsp,0x18; ret
+        let f = [
+            0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xe0, 0x48, 0x8d, 0x74, 0x24, 0x28, //
+            0x48, 0xc7, 0x00, 0, 0, 0, 0, 0x48, 0x83, 0xc0, 0x08, 0x48, 0x39, 0xf0, 0x75, 0xf0, 0x48, 0x83, 0xc4, 0x18, 0xc3,
+        ];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(!said.contains("arg"), "{said}");
+        // lea rdi,[rsp+8]; call g; ret; g: mov rax,[rdi]; ret
+        let mut f = vec![0x48, 0x8d, 0x7c, 0x24, 0x08];
+        call_g(&mut f);
+        f.push(0xc3);
+        let said = printed("sysv", &f, &[0x48, 0x8b, 0x07, 0xc3], F).signature;
+        assert!(said.contains("arg6"), "{said}");
+    }
+
+    /// `f`, with the calls of `tried` unwinding to `pad`.
+    fn with_pad(f: &[u8], tried: std::ops::Range<u64>, pad: u64) -> crate::PseudoFunction {
+        let mut bytes = vec![0xcc; 0x200];
+        bytes[..f.len()].copy_from_slice(f);
+        let source = Convention(Snapshot::builder().region(Va(F), bytes).build(), "sysv");
+        let arch = X64::new();
+        let eh = [crate::EhRegion { try_start: Va(F + tried.start), try_end: Va(F + tried.end), landing_pad: Va(F + pad), pushed_arguments: false }];
+        let ctx = Ctx::new(&source, &arch).with_eh(&eh);
+        let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(F), 0x100)).unwrap();
+        let input = crate::DecompInput { cfg, style: crate::DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        crate::DecompPass.run(&ctx, input).unwrap()
+    }
+
+    /// A local cleaned up after a throw, in a function whose block goes on from the call to
+    /// its `ret`: `[rsp+8]` of the pad is that local, and counted from the end of the block
+    /// it was the caller's first word on the stack. Two parameters nobody passes.
+    #[test]
+    fn a_local_a_landing_pad_reads_is_no_parameter() {
+        // test rdi,rdi; je 1f; push rbx; sub rsp,0x20; mov qword [rsp+8],1; call [rdi]; add rsp,0x20; pop rbx; ret
+        // pad: mov rdi,[rsp+8]; call rdi; ud2; 1: ret
+        let f = [
+            0x48, 0x85, 0xff, 0x74, 0x1f, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0xc7, 0x44, 0x24, 0x08, 1, 0, 0, 0, 0xff, 0x17, 0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3, //
+            0x48, 0x8b, 0x7c, 0x24, 0x08, 0xff, 0xd7, 0x0f, 0x0b, 0xc3,
+        ];
+        let said = with_pad(&f, 19..21, 27);
+        let text = said.pseudo.join("\n");
+        assert!(text.contains("landing pad") && !said.signature.contains("arg") && !text.contains("arg"), "{text}");
+    }
+
+    /// `float r = (*p->f)(p); *q = r;` with an object to destroy: the landing pad reads `rax`,
+    /// the exception the unwinder hands it, and that is no read of what the call gave.
+    #[test]
+    fn what_a_landing_pad_reads_is_not_what_the_call_gave() {
+        // push rbx; mov rbx,rsi; call [rdi]; jmp 1f; pad: mov [rbx+8],rax; ud2; 1: movss [rbx],xmm0; pop rbx; ret
+        let f = [0x53, 0x48, 0x89, 0xf3, 0xff, 0x17, 0xeb, 0x06, 0x48, 0x89, 0x43, 0x08, 0x0f, 0x0b, 0xf3, 0x0f, 0x11, 0x03, 0x5b, 0xc3];
+        let text = with_pad(&f, 4..6, 8).pseudo.join("\n");
+        assert!(text.contains("landing pad") && text.contains("xmm0.1 = (*") && !text.contains("stack word"), "{text}");
+    }
+
+    /// `cvtsi2ss` writes one lane and keeps the rest, of which the two lanes looked at in the
+    /// end hold nothing: what was in the register at entry is no parameter.
+    #[test]
+    fn what_a_lane_write_keeps_and_nothing_reads_is_no_parameter() {
+        // cvtsi2ss xmm3,edi; movss xmm1,[rsi]; unpcklps xmm3,xmm1; mulps xmm3,xmm3; cvtps2pd xmm0,xmm3; movups [rsi],xmm0; ret
+        let f = [0xf3, 0x0f, 0x2a, 0xdf, 0xf3, 0x0f, 0x10, 0x0e, 0x0f, 0x14, 0xd9, 0x0f, 0x59, 0xdb, 0x0f, 0x5a, 0xc3, 0x0f, 0x11, 0x06, 0xc3];
+        let of = |f: &[u8]| printed("sysv", f, &[0xc3], F).signature;
+        assert!(!of(&f).contains("xmm") && !of(&f).contains("double") && of(&f).contains("rsi"), "a register kept and not looked at is taken: {}", of(&f));
+        // The same with all four lanes stored.
+        let whole = [&f[..14], &[0x0f, 0x11, 0x1e, 0xc3]].concat();
+        assert!(of(&whole).contains("xmm3"), "{}", of(&whole));
+    }
+
+    /// `do x = x + *a; while (n-- && (x = x * x, 1)); return x`: each round reads the sum of
+    /// the one before, and nothing else does.
+    #[test]
+    fn a_running_sum_is_the_result() {
+        // pxor xmm0,xmm0; 1: addsd xmm0,[rdi]; sub esi,1; jb 2f; mulsd xmm0,xmm0; jmp 1b; 2: ret
+        let f = [0x66, 0x0f, 0xef, 0xc0, 0xf2, 0x0f, 0x58, 0x07, 0x83, 0xee, 1, 0x72, 6, 0xf2, 0x0f, 0x59, 0xc0, 0xeb, 0xf1, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("double "), "{said}");
+    }
+
+    /// `g(50.5); *p = 1;` gives nothing: what is still in `xmm0` after a call that leaves it
+    /// alone was the call's.
+    #[test]
+    fn an_argument_left_in_its_register_is_no_result() {
+        let g = [0xf2, 0x0f, 0x11, 0x06, 0xc3]; // movsd [rsi],xmm0; ret
+        let mut f = vec![0x53, 0x48, 0x89, 0xfb, 0xf2, 0x0f, 0x10, 0x07]; // push rbx; mov rbx,rdi; movsd xmm0,[rdi]
+        call_g(&mut f);
+        f.extend([0x48, 0xc7, 0x03, 1, 0, 0, 0, 0x5b, 0xc3]); // mov qword [rbx],1; pop rbx; ret
+        let said = printed("sysv", &f, &g, F).signature;
+        assert!(said.starts_with("void "), "{said}");
+    }
+
+    /// `add rsp,0x20; pop rbx; ret` takes off the stack what it did not put there: the end
+    /// of a function, and what it loads is no argument.
+    #[test]
+    fn the_end_of_a_function_takes_no_words() {
+        let end = printed("sysv", &[0xc3], &[0x48, 0x83, 0xc4, 0x20, 0x5b, 0xc3], G);
+        assert!(end.signature.contains("(void)"), "{}", end.signature);
+    }
+
+    /// `movapd xmm2,xmm1; movapd xmm1,xmm0; movapd xmm0,xmm2; jmp g` hands both on, crossed.
+    #[test]
+    fn floating_values_handed_on_crossed_are_parameters() {
+        let g = [0xf2, 0x0f, 0x5c, 0xc1, 0xc3]; // subsd xmm0,xmm1; ret
+        let mut f = vec![0x66, 0x0f, 0x28, 0xd1, 0x66, 0x0f, 0x28, 0xc8, 0x66, 0x0f, 0x28, 0xc2, 0xe9];
+        f.extend((G as i32 - (F as i32 + f.len() as i32 + 4)).to_le_bytes());
+        let passes = printed("sysv", &f, &g, F);
+        assert!(passes.signature.contains("(double xmm0, double xmm1)"), "{}", passes.signature);
+        assert!(passes.pseudo.join("\n").contains("(xmm1, xmm0)"), "{}", passes.pseudo.join("\n"));
+    }
+
+    /// What a name gives: the integer registers read for certain, the ones that may be,
+    /// the floating ones, by position.
+    fn said(abi: &'static str, name: &str) -> Option<(u64, u64, u64, u64)> {
+        let snap = convention(abi);
+        let arch = X64::new();
+        uses_of_name(&Ctx::new(&snap, &arch), name).map(|u| (u.ints.read, u.ints.maybe, u.floats.read, u.floats.maybe))
+    }
+
+    /// The lift offers every argument register at every call, and
+    /// `QPixmap::QPixmap()(rdi.1, rsi, rdx, rcx.2)` was three arguments of the caller's
+    /// own. A constructor's name states its arity: a `this` and the listed ones. An
+    /// ordinary function's leaves open a `this` and the address of a large result.
+    #[test]
+    fn a_name_states_the_registers_its_function_takes() {
+        for abi in ["sysv", "win64"] {
+            let said = |name| said(abi, name);
+            assert_eq!(said("QPixmap::QPixmap()"), Some((0b1, 0, 0, 0)), "this only");
+            assert_eq!(said("QFont::QFont(QString const&, int)"), Some((0b111, 0, 0, 0)), "this + 2");
+            assert_eq!(said("QList<QPair<int, int> >::QList(int, int)"), Some((0b111, 0, 0, 0)),
+                       "a template argument's comma is not a parameter separator");
+            assert_eq!(said("QPixmap::~QPixmap()"), Some((0b1, 0, 0, 0)), "a destructor too");
+            assert_eq!(said("QPixmap::isNull()"), Some((0, 0b11, 0, 0)), "an ordinary method may have both, and lists none");
+            assert_eq!(said("QPixmap::isNull() const"), Some((0b1, 0b10, 0, 0)), "a const one has a this");
+            assert_eq!(said("f(int, char*)"), Some((0b11, 0b100, 0, 0)), "a plain function may return a large object");
+            assert_eq!(said("sub_1400"), None, "an unnamed callee has nothing to read");
+            assert_eq!(said("f(int) [clone .constprop.0]"), None, "a copy made for one caller is another function");
+        }
+        assert_eq!(said("sysv", "V::set(double, int, float)"), Some((0b1, 0b110, 0b11, 0)), "each file by its own count");
+        assert_eq!(said("win64", "V::V(double, int, float)"), Some((0b101, 0, 0b1010, 0)), "a position is one register");
+        assert_eq!(said("win64", "V::set(double)"), Some((0, 0b111, 0, 0b111)), "a this that may be there moves the rest");
+        assert_eq!(said("sysv", "f(Point, int)"), Some((0b1, 0b1110, 0, 0b11)), "a class by value takes none, one or two");
+    }
+
+    /// Where a prototype puts each argument, on the two conventions.
+    #[test]
+    fn a_prototype_puts_its_arguments_where_the_convention_does() {
+        use Slot::{Float, Int, Stack};
+        let at = |abi, line| {
+            let snap = convention(abi);
+            let arch = X64::new();
+            slots_of(&Ctx::new(&snap, &arch), Prototype::of_line(line))
+        };
+        assert_eq!(at("sysv", "gdfp>v"), [Float(0), Int(0), Float(1), Int(1)]);
+        assert_eq!(at("win64", "gdfp>v"), [Float(0), Int(1), Float(2), Int(3)]);
+        assert_eq!(at("sysv", "ddddddddg>v"), [Int(0), Int(1), Int(2), Int(3), Int(4), Int(5), Stack(0), Stack(1), Float(0)]);
+        assert_eq!(at("win64", "ddddg>v"), [Int(0), Int(1), Int(2), Int(3), Stack(0)]);
+        assert_eq!(at("sysv", "xdx>x"), [Stack(0), Int(0), Stack(2)]);
+        assert_eq!(at("win64", "xd>x"), [Int(0), Int(1)]);
+    }
+}
+
+#[cfg(all(test, feature = "oracle"))]
+mod measure {
+    //! How often the rule for a callee nobody knows is right, on calls whose callee is
+    //! known: its answer is put aside, the rule is asked, and the two are compared.
+    //!
+    //!     N0XIS_RULE_FILES='label=image=functions.txt ...' cargo test -p n0xis-core \
+    //!         --features oracle the_rule_for_an_unknown_callee -- --nocapture
+    //!
+    //! `functions.txt` lists function addresses, one a line in hex.
+    use super::*;
+    use crate::callee::{Callee, Read, callee_of, own_uses, uses_of};
+    use crate::{CfgInput, CfgPass, OptimizePass, Pass, SsaPass};
+    use n0xis_sources::ImageSource;
+
+    #[derive(Default)]
+    struct Count {
+        right: usize,
+        wrong: usize,
+        shown: Vec<String>,
+    }
+
+    #[test]
+    fn the_rule_for_an_unknown_callee() {
+        let Ok(files) = std::env::var("N0XIS_RULE_FILES") else { return };
+        for entry in files.split_whitespace() {
+            let mut parts = entry.split('=');
+            let (label, image, list) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+            let source = ImageSource::load(std::path::Path::new(image)).unwrap();
+            let arch = n0xis_arch::X64::new();
+            let mut ctx = Ctx::new(&source, &arch);
+            ctx.symbols = Some(&source);
+            let mut counts: BTreeMap<(&str, &str, &str), Count> = BTreeMap::new();
+            let mut missed: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            let (mut calls, mut functions) = (0, 0);
+            for line in std::fs::read_to_string(list).unwrap().lines() {
+                let va = Va(u64::from_str_radix(line.trim().trim_start_matches("0x"), 16).unwrap());
+                let Ok(cfg) = CfgPass.run(&ctx, CfgInput::new(va, 0x8000)) else { continue };
+                let Ok(ssa) = SsaPass.run(&ctx, cfg.clone()) else { continue };
+                let Ok(opt) = OptimizePass.run(&ctx, ssa.clone()) else { continue };
+                functions += 1;
+                let own = own_uses(&ctx, &cfg, &opt.blocks, &opt.raw_flow);
+                let (ints, floats) = (abi_arg_regs(&ctx), crate::ir::float_arg_registers(&ctx));
+                let shared = crate::ir::float_args_share_position(&ctx);
+                let all: Vec<&str> = ints.iter().chain(floats).copied().collect();
+                let values = Values::new(&cfg, &ssa.blocks, &all);
+                let id = crate::typeinfer::ctx_identity(&ctx);
+                let mut outgoing = Outgoing::new(&ctx, &cfg, &ssa.blocks, &ssa.raw_flow, &values).unwrap();
+                for (bi, b) in ssa.blocks.iter().enumerate() {
+                    for (si, s) in b.stmts.iter().enumerate() {
+                        let MicroStmt::Call { target, .. } = &s.stmt else { continue };
+                        if !is_real_call(target) {
+                            continue;
+                        }
+                        let callee = callee_of(&ctx, &cfg, target);
+                        let uses = uses_of(&ctx, id.as_deref(), callee, 4);
+                        if uses.open || uses.variadic || uses.ints.maybe | uses.floats.maybe != 0 {
+                            continue;
+                        }
+                        calls += 1;
+                        let truth = if matches!(callee, Callee::Library(_)) { "header" } else { "body" };
+                        let words = outgoing.given_at(bi, si, &Uses::UNKNOWN);
+                        let hidden = AtCall { ctx: &ctx, values: &values, ints: &ints, floats, own: &own, at: (bi, si), target, uses: Uses::UNKNOWN, words };
+                        let certain = hidden.certain_words();
+                        for k in 0..uses.words.max(hidden.words.len()) {
+                            let how = match k {
+                                k if k < certain => "set for it",
+                                k if k < hidden.words.len() => "maybe",
+                                _ => "nothing seen",
+                            };
+                            let c = counts.entry(("stack", how, truth)).or_default();
+                            if k < uses.words { c.right += 1 } else { c.wrong += 1 }
+                            if (k < uses.words) != (k < certain) && c.shown.len() < 5000 {
+                                c.shown.push(format!("{:#x}#{k}", s.va.0));
+                            }
+                        }
+                        let standing = |regs: &[&str]| -> Vec<Standing> { regs.iter().map(|r| values.at(bi, si, r).map_or(Standing::Nothing, |(_, s)| s)).collect() };
+                        let held = [("int", standing(&ints), false), ("float", standing(floats), true)];
+                        let top = |float: bool| held.iter().filter(|h| shared || h.2 == float).flat_map(|h| h.1.iter().enumerate()).filter(|(_, s)| **s == Standing::SetForACall).map(|(i, _)| i).max();
+                        for (class, regs, float) in &held {
+                            for (i, &st) in regs.iter().enumerate() {
+                                // One position, two registers: the one set for the call is printed.
+                                if shared && st != Standing::SetForACall && held.iter().any(|h| h.2 != *float && h.1.get(i) == Some(&Standing::SetForACall)) {
+                                    continue;
+                                }
+                                let reads = uses.of(*float, i) == Read::Yes;
+                                let own_param = own.of(*float, i) == Read::Yes;
+                                let how = match st {
+                                    Standing::SetForACall => "set for it",
+                                    Standing::Nothing if reads => {
+                                        missed.entry(class).or_default().push(format!("{:#x}#{i}", s.va.0));
+                                        continue;
+                                    }
+                                    Standing::Nothing => continue,
+                                    _ if top(*float).is_some_and(|t| i < t) => match st {
+                                        Standing::Held => "below, held",
+                                        _ if own_param => "below, own parameter",
+                                        _ => "below, as it came",
+                                    },
+                                    Standing::Held => "maybe, held",
+                                    _ if own_param => "maybe, own parameter",
+                                    _ => "maybe, as it came",
+                                };
+                                let c = counts.entry((class, how, truth)).or_default();
+                                if reads { c.right += 1 } else { c.wrong += 1 }
+                                if !reads && c.shown.len() < 5000 {
+                                    c.shown.push(format!("{:#x}#{i}", s.va.0));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{label}: {functions} functions, {calls} calls with a callee known whole");
+            for ((class, how, truth), c) in counts {
+                println!("  {class:5} {how:21} {truth:6} read {:6}  not read {:6}  {}", c.right, c.wrong, c.shown.join(" "));
+            }
+            for (class, at) in missed {
+                println!("  {class:5} nothing there         any    read {:6}  not read {:6}  {}", 0, at.len(), at.join(" "));
+            }
+        }
+    }
+}

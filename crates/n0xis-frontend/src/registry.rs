@@ -975,8 +975,9 @@ fn function_vars(
         keys.extend(vars.iter().filter_map(|v| v.get("key").and_then(|k| k.as_str())).map(str::to_string));
     }
     let (cfg, _) = n0xis_pipeline::cfg_cached(ctx, input).map_err(|e| e.to_string())?;
-    let slots_named_as_written = n0xis_core::slots_named_as_written(ctx, cfg).map_err(|e| e.to_string())?;
-    Ok(n0xis_project::annotate::FunctionVars { keys, slots_named_as_written })
+    let slots_named_as_written = n0xis_core::slots_named_as_written(ctx, cfg.clone()).map_err(|e| e.to_string())?;
+    let parameters = n0xis_core::slot_names_of_parameters(ctx, cfg).map_err(|e| e.to_string())?;
+    Ok(n0xis_project::annotate::FunctionVars { keys, slots_named_as_written, parameters })
 }
 
 /// [`function_vars`] for the function a request names (`addr` and an

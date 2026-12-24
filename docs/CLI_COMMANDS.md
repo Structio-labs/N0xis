@@ -702,10 +702,14 @@ How a body reads:
   to a callee in this image that reads it. `/*from caller*/rsi.0` is a read of what an argument or return register
   held on arrival, in a function whose signature does not list it: what the caller left there, or a parameter that
   could not be shown to be one.
-- A call shows what it is passed: a callee in this image is asked how many it takes, a `printf`-family call takes
-  what its format asks for, and any other keeps what a definition reaches. A signature says `void` where the
-  return register holds nothing the function gave it, and `/*unknown*/` where it holds what a callee nothing can
-  ask left there, or a value something else also reads. `// unreachable: call does not return` follows a call
+- A call shows what it is passed, and a function's own line the same: which registers, integer and floating,
+  and which words of the stack (`arg6`, `arg7` past six registers) its body reads. A library function's prototype
+  and a mangled name's parameter list say theirs, and a `printf`-family call takes what its format asks for. Of a
+  callee nothing can ask, what was set for this call and for nothing else is an argument, and what only may be one
+  stands in a comment: `(*rdi)(0x1904 /* maybe also: rdx */)`, `(*rdi)(/* maybe: rdi, rsi */)`, with the register
+  where the name does not say it (`v3 in rdx`). `0 /*not read*/` is a place the callee does not read.
+- A signature says `void` where the return register holds nothing the function gave it, and `/*unknown*/` where
+  it holds what a callee nothing can ask left there, or a value something else also reads. `// unreachable: call does not return` follows a call
   whose callee's own graph shows it never comes back. `switch (/*table not read*/)` is a dispatch whose table
   could not be read: its cases have no values.
 - A `local_` is a slot of this function's frame: reached through `rsp`, or through `rbp` where the function

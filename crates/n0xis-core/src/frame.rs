@@ -69,6 +69,10 @@ impl FrameTarget {
         self.pushes_return_address() && *base == Base::Frame && (0..self.word_bytes.map_or(0, i128::from)).contains(&off)
     }
 
+    pub(crate) fn home_space(&self) -> i128 {
+        self.home_space
+    }
+
     fn is_preserved(&self, register: &str) -> bool {
         self.preserved.contains(register)
             || self.volatile_vectors.as_ref().is_some_and(|v| register.starts_with("xmm") && !v.contains(register))
@@ -802,6 +806,27 @@ pub fn slots_named_as_written(ctx: &Ctx, cfg: crate::CfgArtifact) -> Result<bool
     let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, cfg)?;
     let ssa = crate::Pass::run(&crate::SsaPass, ctx, cfg)?;
     Ok(ssa.raw_flow.slots.all_as_written(&ssa.blocks, sp))
+}
+
+/// What the words over the return address were called while they were slots of the frame,
+/// each with the parameter it is now (`local_8` → `arg6`). A name a user saved for one is a
+/// name of that parameter. In a function whose slots kept their names, that is
+/// ([`slots_named_as_written`]); in another the names here say nothing of a saved one.
+///
+/// Only the words the body reads, writes or points to: a parameter that is on the line for
+/// the one after it (`arg6` of a function that reads `arg7`) was no slot of any listing,
+/// and no name can have been saved for it.
+pub fn slot_names_of_parameters(ctx: &Ctx, cfg: crate::CfgArtifact) -> Result<std::collections::BTreeMap<String, String>, crate::CoreError> {
+    let (Some(sp @ "rsp"), Some(past)) = (ctx.arch.stack_pointer(), crate::stack_args::Past::of(ctx)) else { return Ok(Default::default()) };
+    let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, cfg)?;
+    let flow = crate::Pass::run(&crate::SsaPass, ctx, cfg)?.raw_flow;
+    let slots = &flow.slots;
+    let entry = format!("{sp}.0");
+    let named = |k: usize| {
+        let off = slots.offset(&entry, i64::try_from(past.own(k)).ok()?)?;
+        Some((crate::typeinfer::stack_local_name(off), crate::stack_args::arg_name(past.regs + k)))
+    };
+    Ok((0..crate::stack_args::Past::MOST).filter(|k| past.touched(&flow, *k)).filter_map(named).collect())
 }
 
 /// Is `e` built only from the stack pointer and constants, at any depth? A one-level

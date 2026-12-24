@@ -17,7 +17,7 @@
 
 use std::collections::BTreeSet;
 
-use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
+use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 
 use crate::Ctx;
@@ -26,7 +26,7 @@ use crate::ssa::{Frame, SsaBlock, frame_offsets};
 
 /// The bytes a stack argument slot takes, where the convention passes every
 /// argument on the stack: one with no integer argument register. `None` on a
-/// register convention, whose few stack arguments this does not read yet.
+/// register convention, whose stack arguments are [`Past`] the registers.
 pub(crate) fn stack_word(ctx: &Ctx) -> Option<i128> {
     let cc = crate::ir::abi_conv(ctx)?;
     if !cc.int_args.is_empty() {
@@ -34,6 +34,155 @@ pub(crate) fn stack_word(ctx: &Ctx) -> Option<i128> {
     }
     ctx.arch.stack_pointer()?;
     ctx.arch.pointer_size().map(i128::from).filter(|w| *w > 0)
+}
+
+/// Where the arguments past the registers are, on a convention that has registers for the
+/// first ones: words over the return address, and on Win64 over the four words of home
+/// space every caller leaves there for the registers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Past {
+    word: i128,
+    home: i128,
+    /// The integer argument registers. The first word past them is `arg<regs>`, which on
+    /// Win64 is its position, and on System V is where nothing is passed in the vector file.
+    pub regs: usize,
+}
+
+impl Past {
+    /// More words than this no function here is read to take.
+    pub const MOST: usize = 64;
+
+    /// `None` where no register carries an argument, and where a call leaves its return
+    /// address in a register, whose words start elsewhere: not read yet.
+    pub(crate) fn of(ctx: &Ctx) -> Option<Past> {
+        let regs = crate::ir::abi_conv(ctx)?.int_args.len();
+        let target = crate::frame::FrameTarget::of(ctx);
+        let word = i128::from(ctx.arch.pointer_size()?);
+        (regs > 0 && target.pushes_return_address()).then_some(Past { word, home: target.home_space(), regs })
+    }
+
+    /// Where the function finds word `k`, from the stack pointer it is entered with.
+    pub(crate) fn own(&self, k: usize) -> i128 {
+        self.at_call(0, true, k)
+    }
+
+    /// Where a call made with the stack pointer at `call_sp` is given word `k`.
+    pub(crate) fn at_call(&self, call_sp: i128, tail: bool, k: usize) -> i128 {
+        self.home + call_slot(self.word, call_sp, tail, k)
+    }
+
+    /// The word of the function's own arguments that frame offset `off` lies in.
+    pub(crate) fn word_of(&self, off: i128) -> Option<usize> {
+        usize::try_from((off - self.own(0)).div_euclid(self.word)).ok().filter(|k| *k < Self::MOST)
+    }
+
+    /// Whether one of `offsets` lies in the word at `at`.
+    pub(crate) fn holds(&self, offsets: &BTreeSet<i128>, at: i128) -> bool {
+        offsets.range(at..at + self.word).next().is_some()
+    }
+
+    /// What word `k` is called: its value at entry, as `rdi.0` is a register's.
+    pub(crate) fn entry(&self, k: usize) -> String {
+        arg_entry(self.regs + k)
+    }
+
+    pub(crate) fn bits(&self) -> n0xis_arch::Bits {
+        n0xis_arch::Bits::try_from(self.word * 8).unwrap_or(64)
+    }
+
+    /// Whether word `k` holds what the caller put there for as long as the function runs:
+    /// it stores nothing there and makes no pointer to it.
+    pub(crate) fn untouched(&self, flow: &crate::ssa::RawFlow, k: usize) -> bool {
+        !self.holds(&flow.frame.stored, self.own(k)) && !self.holds(&flow.frame.pointed, self.own(k))
+    }
+
+    /// Whether the body reads word `k`, writes it or points to it.
+    pub(crate) fn touched(&self, flow: &crate::ssa::RawFlow, k: usize) -> bool {
+        [&flow.frame.loaded, &flow.frame.stored, &flow.frame.pointed].into_iter().any(|at| self.holds(at, self.own(k)))
+    }
+
+    /// How many words the function's own body says it was given: up to the last it loads,
+    /// stores to or points to. The words over the return address are the caller's, so a
+    /// function writes there only where it was given room by an argument.
+    ///
+    /// A variadic one points past its named arguments, to where the unnamed ones start. One
+    /// that realigns its stack keeps a pointer to the first word to find its way back by,
+    /// and that says nothing.
+    pub(crate) fn taken(&self, blocks: &[SsaBlock], flow: &crate::ssa::RawFlow, sp: &str, variadic: bool) -> usize {
+        if flow.frame.unwinds {
+            return 0;
+        }
+        let realigns = blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.stmt, MicroStmt::Assign { dst, value } if dst.split('.').next() == Some(sp) && matches!(value, MicroExpr::Binary(BinOp::And, ..))));
+        let pointed = flow.frame.pointed.iter().filter(|_| !realigns).filter_map(|off| self.word_of(*off)).map(|k| if variadic { k } else { k + 1 });
+        let direct = flow.frame.loaded.iter().chain(&flow.frame.stored).filter_map(|off| self.word_of(*off)).map(|k| k + 1);
+        direct.filter(|_| !(variadic && flow.frame.pointed.iter().any(|p| self.word_of(*p).is_some()))).chain(pointed).max().unwrap_or(0)
+    }
+}
+
+/// Name the words past the registers that the function only reads: a load of word `k` is
+/// `arg<k>` at entry, as a register the function was given is `rdi.0`. Before propagation,
+/// so that it is followed as one: what is computed of it, what it is passed on to, whether
+/// it is a `double`.
+pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow) {
+    let Some(past) = Past::of(ctx) else { return };
+    if !flow.frame.loaded.iter().any(|off| past.word_of(*off).is_some()) {
+        return;
+    }
+    let frame = frame_of(ctx, blocks);
+    let word_bits = past.bits();
+    let mut name = |e: MicroExpr| match &e {
+        MicroExpr::Load { addr, bits, signed } => {
+            let found = frame.offset_of(addr).and_then(|off| Some((off, past.word_of(off).filter(|k| past.untouched(flow, *k))?)));
+            let Some((off, k)) = found else { return e };
+            let arg = MicroExpr::Var(past.entry(k));
+            let above = n0xis_arch::Bits::try_from((off - past.own(k)) * 8).unwrap_or(0);
+            match above {
+                0 if *bits == word_bits => arg,
+                // The last `int` of a structure passed by value is the high half of its word.
+                _ if above + *bits <= word_bits => {
+                    let there = if above == 0 { arg } else { MicroExpr::Binary(BinOp::Shr, Box::new(arg), Box::new(MicroExpr::Const { value: above.into(), bits: word_bits })) };
+                    MicroExpr::Cast { signed: *signed, bits: *bits, expr: Box::new(there) }
+                }
+                _ => e,
+            }
+        }
+        _ => e,
+    };
+    map_all(blocks, &mut name);
+}
+
+/// The words the function writes to, or points to, or reads across the end of, are memory:
+/// say at the top what they hold. `count` is how many it takes.
+pub(crate) fn keep_words(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow, count: usize) {
+    let (Some(past), Some(sp)) = (Past::of(ctx), ctx.arch.stack_pointer()) else { return };
+    let Some(entry) = cfg.blocks.iter().position(|b| b.start == cfg.start) else { return };
+    // At the head of a loop it would be said again each time round.
+    if cfg.blocks.iter().flat_map(|b| &b.successors).any(|s| s.to == cfg.start) || !blocks.get(entry).is_some_and(|b| b.phis.is_empty()) {
+        return;
+    }
+    let frame = frame_of(ctx, blocks);
+    // What [`name_words`] could not name is still a load of the slot.
+    let mut read = Vec::new();
+    each_stmt_load(blocks, &|_| true, &mut |addr, bits| read.extend(frame.offset_of(addr).map(|off| (off, off + i128::from(bits / 8)))));
+    let across = |k: usize| read.iter().any(|(from, to)| *from < past.own(k + 1) && *to > past.own(k));
+    let said = (0..count).filter(|k| !past.untouched(flow, *k) || across(*k)).map(|k| MicroStmt::Store {
+        addr: MicroExpr::Binary(BinOp::Add, Box::new(MicroExpr::Var(format!("{sp}.0"))), Box::new(MicroExpr::Const { value: past.own(k), bits: past.bits() })),
+        value: MicroExpr::Var(past.entry(k)),
+        bits: past.bits(),
+    });
+    let said: Vec<crate::ssa::SsaStmt> = said.map(|stmt| crate::ssa::SsaStmt { va: cfg.start, stmt }).collect();
+    blocks[entry].stmts.splice(0..0, said);
+}
+
+fn map_all(blocks: &mut [SsaBlock], f: &mut impl FnMut(MicroExpr) -> MicroExpr) {
+    for b in blocks.iter_mut() {
+        for s in &mut b.stmts {
+            s.stmt = crate::optimize::map_stmt_exprs(&s.stmt, f);
+        }
+        if let Some(c) = b.condition.take() {
+            b.condition = Some(crate::optimize::map_expr(&c, f));
+        }
+    }
 }
 
 /// The argument a frame offset names in the function's own frame: the word over
@@ -67,9 +216,9 @@ fn each_load<'e>(e: &'e MicroExpr, f: &mut impl FnMut(&'e MicroExpr, n0xis_arch:
     }
 }
 
-fn each_stmt_load<'b>(blocks: &'b [SsaBlock], f: &mut impl FnMut(&'b MicroExpr, n0xis_arch::Bits)) {
+fn each_stmt_load<'b>(blocks: &'b [SsaBlock], of: &dyn Fn(&MicroStmt) -> bool, f: &mut impl FnMut(&'b MicroExpr, n0xis_arch::Bits)) {
     for b in blocks {
-        for s in &b.stmts {
+        for s in b.stmts.iter().filter(|s| of(&s.stmt)) {
             for e in crate::optimize::stmt_read_exprs(&s.stmt) {
                 each_load(e, f);
             }
@@ -90,8 +239,13 @@ fn ends(off: i128, bits: n0xis_arch::Bits) -> [i128; 2] {
 /// The frame offsets a load reads anywhere in these blocks: the first and the last
 /// byte of each.
 pub(crate) fn loaded_offsets(blocks: &[SsaBlock], frame: &Frame) -> BTreeSet<i128> {
+    loaded_by(blocks, frame, &|_| true)
+}
+
+/// The same of the statements `of` picks.
+pub(crate) fn loaded_by(blocks: &[SsaBlock], frame: &Frame, of: &dyn Fn(&MicroStmt) -> bool) -> BTreeSet<i128> {
     let mut out = BTreeSet::new();
-    each_stmt_load(blocks, &mut |addr, bits| {
+    each_stmt_load(blocks, of, &mut |addr, bits| {
         if let Some(off) = frame.offset_of(addr) {
             out.extend(ends(off, bits));
         }
@@ -129,17 +283,14 @@ pub(crate) struct OwnArgs<'b> {
     pub written: BTreeSet<usize>,
 }
 
-/// `flow` is the function's, read before propagation ([`crate::ssa::RawFlow::frame`]):
-/// what was loaded and stored there is what the bytes do.
-pub(crate) fn own_args<'b>(ctx: &Ctx, cfg: &CfgArtifact, blocks: &'b [SsaBlock], flow: &crate::ssa::RawFlow) -> Option<OwnArgs<'b>> {
-    let word = stack_word(ctx)?;
-    let sp = ctx.arch.stack_pointer()?;
-    let frame = frame_offsets(blocks, sp, ctx.arch.pointer_size());
-    let slots = |offsets: &BTreeSet<i128>| -> BTreeSet<usize> { offsets.iter().filter_map(|off| param_slot(word, *off)).collect() };
-    let read = slots(&flow.frame.loaded).last().map_or(0, |k| k + 1);
-    // A copy, not the stack pointer itself: what a `ret` leaves it at says nothing.
-    let open = frame.iter().any(|(v, off)| *off >= word && v.split('.').next() != Some(sp));
-    let written = slots(&flow.frame.stored);
+/// The calls that leave with this function's own arguments where they came: a tail jump
+/// with the stack pointer back at entry.
+pub(crate) fn tails<'b>(ctx: &Ctx, cfg: &CfgArtifact, blocks: &'b [SsaBlock]) -> Vec<&'b CallTarget> {
+    let Some(sp) = ctx.arch.stack_pointer() else { return Vec::new() };
+    if cfg.blocks.iter().all(|c| c.terminator != "tail-call") {
+        return Vec::new();
+    }
+    let frame = frame_of(ctx, blocks);
     let mut tails = Vec::new();
     let idom = crate::dom::idom_of(cfg);
     for (bi, b) in blocks.iter().enumerate() {
@@ -152,6 +303,21 @@ pub(crate) fn own_args<'b>(ctx: &Ctx, cfg: &CfgArtifact, blocks: &'b [SsaBlock],
             tails.push(target);
         }
     }
+    tails
+}
+
+/// `flow` is the function's, read before propagation ([`crate::ssa::RawFlow::frame`]):
+/// what was loaded and stored there is what the bytes do.
+pub(crate) fn own_args<'b>(ctx: &Ctx, cfg: &CfgArtifact, blocks: &'b [SsaBlock], flow: &crate::ssa::RawFlow) -> Option<OwnArgs<'b>> {
+    let word = stack_word(ctx)?;
+    let sp = ctx.arch.stack_pointer()?;
+    let frame = frame_offsets(blocks, sp, ctx.arch.pointer_size());
+    let slots = |offsets: &BTreeSet<i128>| -> BTreeSet<usize> { offsets.iter().filter_map(|off| param_slot(word, *off)).collect() };
+    let read = slots(&flow.frame.loaded).last().map_or(0, |k| k + 1);
+    // A copy, not the stack pointer itself: what a `ret` leaves it at says nothing.
+    let open = frame.iter().any(|(v, off)| *off >= word && v.split('.').next() != Some(sp));
+    let written = slots(&flow.frame.stored);
+    let tails = tails(ctx, cfg, blocks);
     Some(OwnArgs { read, open, tails, written })
 }
 
@@ -195,14 +361,7 @@ pub(crate) fn name_params(ctx: &Ctx, blocks: &mut [SsaBlock], count: usize) {
         },
         _ => e,
     };
-    for b in blocks.iter_mut() {
-        for s in &mut b.stmts {
-            s.stmt = crate::optimize::map_stmt_exprs(&s.stmt, &mut rename);
-        }
-        if let Some(c) = b.condition.take() {
-            b.condition = Some(crate::optimize::map_expr(&c, &mut rename));
-        }
-    }
+    map_all(blocks, &mut rename);
 }
 
 /// The name stack argument `k` prints as, in the signature and in the body.

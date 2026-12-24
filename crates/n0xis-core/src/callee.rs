@@ -19,7 +19,7 @@
 //! a command line runs one process per function, and every one of them asked the same
 //! callees again, which doubled the time of a body.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
@@ -27,6 +27,7 @@ use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
 use crate::ir::{CfgArtifact, CfgInput, CfgPass};
+use crate::prototypes::Prototype;
 use crate::signatures::{KnownSignature, known_signature};
 use crate::ssa::{Defines, RawFlow, SsaBlock};
 use crate::typeinfer::{CALLEE_SCAN_SIZE, abi_arg_regs, collect_definite_param_regs, ctx_identity};
@@ -34,6 +35,13 @@ use crate::{Ctx, OptimizePass, Pass, SsaPass};
 
 /// How many calls down a question goes.
 const DEPTH: u8 = 4;
+
+/// How far a question goes for a source of this identity: one with none (a live process)
+/// keeps no memo, and asking further down would analyse the same callees again for every
+/// path to them.
+pub(crate) fn depth(id: &Option<String>) -> u8 {
+    if id.is_some() { DEPTH } else { 1 }
+}
 
 /// How many arguments a function takes, in the positions of the integer argument
 /// registers.
@@ -54,22 +62,225 @@ impl Takes {
     }
 }
 
+/// Of one file of argument registers, by position in the convention's order: the ones a
+/// function reads, and the ones it hands on as they came to something that does not say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Regs {
+    /// Not read by the body, and in the parameter list the function's name states, or before
+    /// the first argument a variadic one leaves unnamed: a caller passes it all the same.
+    /// `operator delete(void*, unsigned long)` ignores the size.
+    pub declared: u64,
+    pub read: u64,
+    pub maybe: u64,
+}
+
+impl Regs {
+    pub(crate) fn first(n: usize) -> Regs {
+        Regs { read: if n >= 64 { u64::MAX } else { (1 << n) - 1 }, ..Regs::default() }
+    }
+
+    /// One past the highest position read.
+    fn floor(self) -> usize {
+        (64 - self.read.leading_zeros()) as usize
+    }
+}
+
+fn bit(at: usize) -> u64 {
+    if at < 64 { 1 << at } else { 0 }
+}
+
+/// What a function reads of what it is given: **the** one answer its own signature and
+/// every call to it are printed from. Per register and not a count, since `f(a, b, c)`
+/// whose body ignores `b` leaves whatever was in the second register to be read as an
+/// argument, and since the floating registers are a file of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Uses {
+    pub ints: Regs,
+    pub floats: Regs,
+    /// Which of the floating ones hold a `float`, and which a `double`. One in neither is
+    /// of a width nothing said.
+    pub single: u64,
+    pub double: u64,
+    /// The words of the stack past the registers', on a convention that has both
+    /// ([`crate::stack_args::Past`]): so many are given, and up to `words_maybe` may be. A
+    /// count, since a word is given only where every one below it is.
+    pub words: usize,
+    pub words_maybe: usize,
+    /// As `single` and `double`, of the words.
+    pub word_single: u64,
+    pub word_double: u64,
+    /// Of the words of the stack, on a convention that passes everything there.
+    pub slots: usize,
+    /// It may read more than this says: a jump not resolved, a body not read to its end.
+    pub open: bool,
+    /// What it reads past the last of these depends on what each call says it passed.
+    pub variadic: bool,
+}
+
+/// What [`Uses`] says of one register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Yes,
+    /// Passed by what the name states, and not read ([`Regs::declared`]).
+    Declared,
+    No,
+    Unknown,
+}
+
+impl Uses {
+    /// Nothing known.
+    pub(crate) const UNKNOWN: Uses = Uses { ints: Regs { declared: 0, read: 0, maybe: 0 }, floats: Regs { declared: 0, read: 0, maybe: 0 }, single: 0, double: 0, words: 0, words_maybe: 0, word_single: 0, word_double: 0, slots: 0, open: true, variadic: false };
+
+    /// What a body shows, filled in by what its name states: the registers either has. What
+    /// the name leaves open counts where the body was not read whole. A body that takes
+    /// more than its name states, or another register, is right: a compiler that sees every
+    /// caller changes what a function is given and leaves the name.
+    fn with(self, by_name: Uses) -> Uses {
+        let part = self.open || self.ints.maybe | self.floats.maybe != 0;
+        let join = |body: Regs, name: Regs| {
+            let declared = (body.declared | name.read) & !body.read;
+            if part {
+                // Of a body read in part the name is not denied: both are said, and a caller
+                // that has nothing in the register gives none.
+                return Regs { read: body.read, declared, maybe: (name.maybe | declared) & !body.read };
+            }
+            // The name does not say whether there is a `this`: with one, the last it lists is
+            // a register further on, the first of those it leaves open. One alone is for the
+            // address of a large result, which a body cannot do without reading.
+            let last = if name.maybe.count_ones() > 1 { name.maybe & name.maybe.wrapping_neg() } else { 0 };
+            Regs { read: body.read, declared, maybe: last & !(body.read | declared) }
+        };
+        let words = self.words.max(by_name.words);
+        let mut both = Uses {
+            ints: join(self.ints, by_name.ints),
+            floats: join(self.floats, by_name.floats),
+            words,
+            words_maybe: if part { by_name.words_maybe.max(words) } else { words },
+            word_single: self.word_single | by_name.word_single,
+            word_double: self.word_double | by_name.word_double,
+            open: false,
+            variadic: self.variadic || by_name.variadic,
+            ..self
+        };
+        for at in 0..64 {
+            if both.float_bits(at).is_none() {
+                both.say_float_bits(at, by_name.float_bits(at));
+            }
+        }
+        both
+    }
+
+    /// How wide the floating argument in that register is, where something says.
+    pub(crate) fn float_bits(&self, at: usize) -> Option<n0xis_arch::Bits> {
+        match (self.single & bit(at) != 0, self.double & bit(at) != 0) {
+            (true, false) => Some(32),
+            (false, true) => Some(64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn say_word_bits(&mut self, k: usize, bits: n0xis_arch::Bits) {
+        match bits {
+            32 => self.word_single |= bit(k),
+            64 => self.word_double |= bit(k),
+            _ => {}
+        }
+    }
+
+    /// Whether word `k` past the registers is given.
+    pub(crate) fn of_word(&self, k: usize) -> Read {
+        if k < self.words {
+            Read::Yes
+        } else if self.open || self.variadic || k < self.words_maybe {
+            Read::Unknown
+        } else {
+            Read::No
+        }
+    }
+
+    /// How wide the floating number in word `k` is, where one is known to be there.
+    pub(crate) fn word_bits(&self, k: usize) -> Option<n0xis_arch::Bits> {
+        match (self.word_single & bit(k) != 0, self.word_double & bit(k) != 0) {
+            (true, false) => Some(32),
+            (false, true) => Some(64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn say_float_bits(&mut self, at: usize, bits: Option<n0xis_arch::Bits>) {
+        match bits {
+            Some(32) => self.single |= bit(at),
+            Some(64) => self.double |= bit(at),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn of(&self, float: bool, at: usize) -> Read {
+        let regs = if float { self.floats } else { self.ints };
+        if regs.read & bit(at) != 0 || !float && at < self.slots {
+            Read::Yes
+        } else if regs.declared & bit(at) != 0 {
+            Read::Declared
+        } else if self.open || self.variadic || regs.maybe & bit(at) != 0 {
+            Read::Unknown
+        } else {
+            Read::No
+        }
+    }
+
+    /// How many whole registers it takes by the last of those it does not read.
+    pub(crate) fn taken_unread(&self) -> usize {
+        Regs { read: self.ints.declared, ..Regs::default() }.floor()
+    }
+
+    /// Whether the body was not read far enough to say it does not read that register.
+    pub(crate) fn may_read(&self, float: bool, at: usize) -> bool {
+        (if float { self.floats } else { self.ints }).maybe & bit(at) != 0
+    }
+
+    /// The count, for what is asked in positions: of the integer registers, or of either
+    /// file where the two share theirs (`shared`).
+    fn takes(&self, shared: bool) -> Takes {
+        let floats = if shared { self.floats } else { Regs::default() };
+        let n = self.slots.max(self.ints.floor()).max(floats.floor());
+        let above = |r: Regs| n < 64 && r.maybe >> n != 0;
+        if self.open || self.variadic || above(self.ints) || above(floats) { Takes::AtLeast(n) } else { Takes::Exactly(n) }
+    }
+}
+
 /// Who a call goes to, as far as the image says.
 #[derive(Clone, Copy, Debug)]
-enum Callee {
+pub(crate) enum Callee {
+    /// An import, by the library's own headers ([`crate::prototypes`]).
+    Library(Prototype),
     Known(&'static KnownSignature),
+    /// A function of this image under a name the table of names lists. Its body speaks,
+    /// and the table only for what the body leaves open: a program has a `send` of its own.
+    Named { sig: &'static KnownSignature, body: Va },
     /// A body whose return the image declares ([`crate::declared`]): what it gives
     /// back is the declaration's; what it takes is still its body's to show.
     Declared { body: Va, returns: Returned },
     /// A printf-family call whose format is known here: this many, read off the format.
     Counted(usize),
+    /// Another module's function, by the parameter list of its C++ name.
+    Mangled(Uses),
     Body(Va),
     Unknown,
 }
 
+impl Callee {
+    /// The function of this image it is, where it is one.
+    fn body(self) -> Option<Va> {
+        match self {
+            Callee::Body(va) | Callee::Declared { body: va, .. } | Callee::Named { body: va, .. } => Some(va),
+            Callee::Library(_) | Callee::Mangled(_) | Callee::Known(_) | Callee::Counted(_) | Callee::Unknown => None,
+        }
+    }
+}
+
 /// What a declared callee gives back.
 #[derive(Clone, Copy, Debug)]
-enum Returned {
+pub(crate) enum Returned {
     Nothing,
     /// In the integer return register, this much of it.
     Register(Defines),
@@ -80,11 +291,18 @@ enum Returned {
 /// A register that came in and goes on into a call.
 #[derive(Clone, Copy, Debug)]
 struct Forward {
+    /// Of the floating registers; of the integer ones, or a word of the stack, otherwise.
+    float: bool,
     /// The position it came in at.
     pos: usize,
     callee: Callee,
     /// The position it is passed at.
     at: usize,
+    /// It is passed in a floating register.
+    to_float: bool,
+    /// Not it but a number made of it is passed there: an instruction here read it, and for
+    /// a call that takes the number. `f(double)` called as `f((double)n)` is given `n`.
+    made: bool,
     /// The bits of it that are passed, where a write to the rest of the register
     /// replaced the others ([`crate::demand::kept_only_for_calls`]); all of them
     /// otherwise.
@@ -94,19 +312,39 @@ struct Forward {
 /// What a function's own body says, before anything it calls is asked.
 #[derive(Clone, Debug, Default)]
 struct Shape {
-    /// Positions read by this body itself.
-    read: usize,
+    /// The registers this body itself reads.
+    ints: u64,
+    floats: u64,
+    /// See [`Uses::single`].
+    single: u64,
+    double: u64,
+    /// See [`Uses::words`].
+    words: usize,
+    word_single: u64,
+    word_double: u64,
+    /// The calls that leave with the words where they came, and which of them this body
+    /// wrote over.
+    words_passed: Vec<(Callee, u64)>,
+    /// How many words of the stack, on a convention that passes everything there.
+    slots: usize,
     /// The registers a call takes as they came in.
     forwards: Vec<Forward>,
     /// Something in it reads what cannot be listed: an unresolved jump, an instruction
     /// not lifted whose reads are only a bound, a body cut by the window.
     open: bool,
+    /// It keeps its unnamed arguments where `va_arg` finds them.
+    variadic: bool,
+    /// The whole registers before the first of those: C asks for one named parameter at
+    /// least, and the function takes them whether or not it reads them.
+    named: u64,
     /// Whether a path computes what it returns.
     returns_value: bool,
     /// And computes it for nothing else.
     only_returned: bool,
     /// Whose result a path returns untouched.
     returns_of: Vec<Callee>,
+    /// How wide the floating-point number is that it computes and returns, if it does.
+    returns_float: Option<n0xis_arch::Bits>,
     /// It has a `ret`.
     returns_at_all: bool,
     /// How much of the return register the paths that compute a value define
@@ -125,9 +363,11 @@ pub(crate) enum Gives {
 
 #[derive(Default)]
 struct Memo {
-    shapes: HashMap<u64, Option<Arc<Shape>>>,
-    takes: HashMap<(u64, u8), Takes>,
-    gives: HashMap<(u64, u8), Gives>,
+    /// Apart, here and below, for the form whose lift asked its callees and the one whose
+    /// did not ([`Ctx::lift_asks_callees`]).
+    shapes: HashMap<(u64, bool), Option<Arc<Shape>>>,
+    uses: HashMap<(u64, u8, bool), Uses>,
+    gives: HashMap<(u64, u8, bool), Gives>,
     /// How much of the return register each defines; `None` is "not known", an answer
     /// like the others.
     defines: HashMap<(u64, u8), Option<Defines>>,
@@ -135,7 +375,7 @@ struct Memo {
     flows: HashMap<u64, Option<Flow>>,
     /// The bits each function's own body looks at of each argument register
     /// ([`own_looks`]).
-    looks: HashMap<u64, Option<Arc<Vec<u128>>>>,
+    looks: HashMap<(u64, bool), Option<Arc<Vec<u128>>>>,
     /// The volatile registers a call to each function can change, where its own
     /// instructions are all of it ([`closed_clobbers`]).
     clobbers: HashMap<u64, Option<Arc<BTreeSet<String>>>>,
@@ -150,7 +390,7 @@ impl Memo {
     /// The answers, not the shapes and graphs they were worked out from: those are
     /// cheap beside the questions and large beside the answers.
     fn answers(&self) -> usize {
-        self.takes.len() + self.gives.len() + self.comes_back.len() + self.defines.len()
+        self.uses.keys().filter(|(.., asked)| *asked).count() + self.gives.keys().filter(|(.., asked)| *asked).count() + self.comes_back.len() + self.defines.len()
     }
 }
 
@@ -172,7 +412,7 @@ fn with_memo<R>(id: &str, f: impl FnOnce(&mut Memo) -> R) -> R {
 /// they are read and written only here, so a store holds nothing it can get wrong.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct KeptAnswers {
-    takes: Vec<(u64, u8, Takes)>,
+    uses: Vec<(u64, u8, Uses)>,
     gives: Vec<(u64, u8, Gives)>,
     comes_back: Vec<(u64, u8, bool)>,
     #[serde(default)]
@@ -182,7 +422,7 @@ pub struct KeptAnswers {
 impl KeptAnswers {
     /// How many answers it holds.
     pub fn len(&self) -> usize {
-        self.takes.len() + self.gives.len() + self.comes_back.len() + self.defines.len()
+        self.uses.len() + self.gives.len() + self.comes_back.len() + self.defines.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -211,14 +451,14 @@ pub fn with_kept_answers<R>(ctx: &Ctx, store: &dyn AnswerStore, f: impl FnOnce()
         with_memo(&id, |m| {
             m.taken_in = true;
             m.kept = kept.len();
-            for (va, depth, t) in kept.takes {
-                if m.takes.len() < MEMO_MAX {
-                    m.takes.entry((va, depth)).or_insert(t);
+            for (va, depth, t) in kept.uses {
+                if m.uses.len() < MEMO_MAX {
+                    m.uses.entry((va, depth, true)).or_insert(t);
                 }
             }
             for (va, depth, g) in kept.gives {
                 if m.gives.len() < MEMO_MAX {
-                    m.gives.entry((va, depth)).or_insert(g);
+                    m.gives.entry((va, depth, true)).or_insert(g);
                 }
             }
             for (va, depth, d) in kept.defines {
@@ -238,8 +478,8 @@ pub fn with_kept_answers<R>(ctx: &Ctx, store: &dyn AnswerStore, f: impl FnOnce()
         (m.taken_in && m.answers() > m.kept).then(|| {
             m.kept = m.answers();
             KeptAnswers {
-                takes: m.takes.iter().map(|(&(va, d), &t)| (va, d, t)).collect(),
-                gives: m.gives.iter().map(|(&(va, d), &g)| (va, d, g)).collect(),
+                uses: m.uses.iter().filter(|((.., asked), _)| *asked).map(|(&(va, d, _), &t)| (va, d, t)).collect(),
+                gives: m.gives.iter().filter(|((.., asked), _)| *asked).map(|(&(va, d, _), &g)| (va, d, g)).collect(),
                 comes_back: m.comes_back.iter().map(|(&(va, d), &b)| (va, d, b)).collect(),
                 defines: m.defines.iter().map(|(&(va, d), &w)| (va, d, w)).collect(),
             }
@@ -253,10 +493,21 @@ pub fn with_kept_answers<R>(ctx: &Ctx, store: &dyn AnswerStore, f: impl FnOnce()
 
 /// A call's callee, by the names the graph resolved for it. A call through a PLT to a
 /// function this image defines is that function.
-fn callee_of(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) -> Callee {
+pub(crate) fn callee_of(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) -> Callee {
     let (name, va) = name_and_body(cfg, target);
-    if let Some(sig) = name.and_then(|n| known_signature(n.rsplit('!').next().unwrap_or(n))) {
-        return Callee::Known(sig);
+    if let Some(p) = name.and_then(|n| crate::prototypes::imported(ctx, n)) {
+        return Callee::Library(p);
+    }
+    let sig = name.and_then(|n| known_signature(n.rsplit('!').next().unwrap_or(n)));
+    match (sig, va) {
+        (Some(sig), Some(va)) if name.is_some_and(|n| !n.contains('!')) => {
+            return Callee::Named { sig, body: ctx.symbols.and_then(|s| s.thunk_to(va)).unwrap_or(va) };
+        }
+        (Some(sig), _) => return Callee::Known(sig),
+        (None, _) => {}
+    }
+    if let Some(uses) = name.and_then(|n| n.split_once('!')).and_then(|(_, n)| crate::interface::uses_of_name(ctx, &crate::demangle::demangle(n))) {
+        return Callee::Mangled(uses);
     }
     let Some(va) = va else { return Callee::Unknown };
     let body = ctx.symbols.and_then(|s| s.thunk_to(va)).unwrap_or(va);
@@ -270,6 +521,21 @@ fn callee_of(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) -> Callee {
         Some(returns) => Callee::Declared { body, returns },
         None => Callee::Body(body),
     }
+}
+
+/// The row of the table of names that speaks for the callee at `va` under `name`: of an
+/// import by its name, of a function of this image only where its body does not say what
+/// it is. A program's own `send` is not the library's, and its arguments are not a socket
+/// and a buffer.
+pub(crate) fn listed_prototype(ctx: &Ctx, name: &str, va: Option<Va>) -> Option<&'static KnownSignature> {
+    let sig = known_signature(name.rsplit('!').next().unwrap_or(name))?;
+    // A call to one is given what its format asks for, by the name.
+    if format_position(name).is_some() {
+        return Some(sig);
+    }
+    let own = va.filter(|_| !name.contains('!')).map(|va| ctx.symbols.and_then(|s| s.thunk_to(va)).unwrap_or(va));
+    let id = ctx_identity(ctx);
+    own.is_none_or(|body| said_by_name(ctx, id.as_deref(), sig, body, depth(&id))).then_some(sig)
 }
 
 fn name_and_body<'c>(cfg: &'c CfgArtifact, target: &CallTarget) -> (Option<&'c str>, Option<Va>) {
@@ -589,22 +855,21 @@ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, 
     used.extend(flow.moved.iter().cloned());
     // Propagation drops a store nothing loads, and storing it did read the register.
     used.extend(flow.stored_at.keys().filter(|e| !flow.saved.contains(*e)).cloned());
+    used.extend(flow.stored_part.keys().cloned());
     let mut forwards = Vec::new();
     let assigns = assigns_of(blocks);
     let layout = arg_layout(ctx, arg_regs.len());
-    let idom = crate::dom::idom_of(cfg);
-    for (bi, b) in blocks.iter().enumerate() {
-        for (si, s) in b.stmts.iter().enumerate() {
-            let Some((target, args)) = call_of_stmt(&s.stmt) else { continue };
-            let Some(fc) = format_call(ctx, cfg, target, args, &assigns) else { continue };
-            // A double a format asks for and nothing here set: that is a parameter too.
-            for p in places(&layout, fc.fixed, &fc.conversions) {
-                if let Place::Float(i) = p
-                    && let Some(reg) = crate::ir::float_arg_registers(ctx).get(i)
-                    && version_before(blocks, &idom, bi, si, reg).is_some_and(|v| v.ends_with(".0"))
-                {
-                    used.insert(format!("{reg}.0"));
-                }
+    for s in blocks.iter().flat_map(|b| &b.stmts) {
+        let Some((target, args)) = call_of_stmt(&s.stmt) else { continue };
+        let Some(fc) = format_call(ctx, cfg, target, args, &assigns) else { continue };
+        // A double a format asks for and nothing here set: that is a parameter too. A call
+        // folded into what is returned takes the `ret`'s address, after its own.
+        let Some(passed) = flow.floats_passed.iter().filter(|p| p.at <= s.va && p.target == *target).max_by_key(|p| p.at) else { continue };
+        for p in places(&layout, fc.fixed, &fc.conversions) {
+            if let Place::Float(i) = p
+                && let Some((_, given)) = passed.holds.iter().find(|(at, _)| *at == i)
+            {
+                used.insert(format!("{}.0", crate::ir::float_arg_registers(ctx)[*given]));
             }
         }
     }
@@ -615,70 +880,150 @@ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, 
         };
         for (pos, a) in args.iter().enumerate() {
             if own_slot(pos, a, arg_regs) {
-                forwards.push(Forward { pos, callee, at: pos, part: None });
+                forwards.push(Forward { float: false, pos, callee, at: pos, to_float: false, made: false, part: None });
             }
         }
     });
+    for p in &flow.floats_passed {
+        let callee = callee_of(ctx, cfg, &p.target);
+        forwards.extend(p.holds.iter().map(|&(at, pos)| Forward { float: true, pos, callee, at, to_float: true, made: false, part: None }));
+        for (at, entry) in &p.made_of {
+            let place = |regs: &[&str]| regs.iter().position(|r| entry.strip_suffix(".0") == Some(*r));
+            if let Some((float, pos)) = place(arg_regs).map(|i| (false, i)).or_else(|| Some((true, place(crate::ir::float_arg_registers(ctx))?))) {
+                forwards.push(Forward { float, pos, callee, at: *at, to_float: true, made: true, part: None });
+            }
+        }
+    }
     for k in kept.iter().flat_map(|(_, goes)| goes) {
         if let Some(pos) = arg_regs.iter().position(|r| k.entry.strip_suffix(".0") == Some(*r)) {
-            forwards.push(Forward { pos, callee: callee_of(ctx, cfg, k.target), at: k.argument, part: Some(k.bits) });
+            forwards.push(Forward { float: false, pos, callee: callee_of(ctx, cfg, k.target), at: k.argument, to_float: false, made: false, part: Some(k.bits) });
         }
     }
     forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
     (used, forwards)
 }
 
-fn highest_read(used: &BTreeSet<String>, arg_regs: &[&str]) -> usize {
-    arg_regs.iter().enumerate().filter(|(_, r)| used.contains(&format!("{r}.0"))).map(|(i, _)| i + 1).max().unwrap_or(0)
+/// The positions of `regs` whose entry value is in `used`.
+fn positions(used: &BTreeSet<String>, regs: &[&str]) -> u64 {
+    regs.iter().enumerate().filter(|(_, r)| used.contains(&format!("{r}.0"))).fold(0, |m, (i, _)| m | bit(i))
 }
 
+/// How many arguments, for what is asked in positions.
 fn takes_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Takes {
+    uses_of(ctx, id, callee, depth).takes(crate::ir::float_args_share_position(ctx))
+}
+
+pub(crate) fn uses_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Uses {
     match callee {
-        Callee::Known(sig) if sig.variadic => Takes::AtLeast(sig.params.len()),
-        Callee::Known(sig) => Takes::Exactly(sig.params.len()),
-        Callee::Counted(n) => Takes::Exactly(n),
-        Callee::Unknown => Takes::AtLeast(0),
-        Callee::Body(va) | Callee::Declared { body: va, .. } => takes_of_body(ctx, id, va, depth),
+        Callee::Library(p) => crate::interface::uses_of_prototype(ctx, p),
+        Callee::Known(sig) => counted_uses(ctx, sig.params.len(), sig.variadic),
+        Callee::Named { sig, body } => match said_by_name(ctx, id, sig, body, depth) {
+            true => uses_of(ctx, id, Callee::Known(sig), depth),
+            false => uses_of_body(ctx, id, body, depth),
+        },
+        Callee::Counted(n) => counted_uses(ctx, n, false),
+        Callee::Mangled(uses) => uses,
+        Callee::Unknown => Uses::UNKNOWN,
+        Callee::Body(va) | Callee::Declared { body: va, .. } => uses_of_body(ctx, id, va, depth),
     }
 }
 
-fn takes_of_body(ctx: &Ctx, id: Option<&str>, va: Va, depth: u8) -> Takes {
+/// So many whole arguments: in the registers there are, and past them on the stack.
+fn counted_uses(ctx: &Ctx, n: usize, variadic: bool) -> Uses {
+    match abi_arg_regs(ctx).len() {
+        0 => Uses { ints: Regs::first(n), variadic, ..Uses::default() },
+        regs => Uses { ints: Regs::first(n.min(regs)), words: n.saturating_sub(regs), variadic, ..Uses::default() },
+    }
+}
+
+/// Whether the prototype a name goes by has to speak for the body under it: the body was
+/// not read whole, and reads nothing the prototype does not have.
+fn said_by_name(ctx: &Ctx, id: Option<&str>, sig: &KnownSignature, body: Va, depth: u8) -> bool {
+    let uses = uses_of_body(ctx, id, body, depth);
+    uses.open && uses.floats.read == 0 && uses.takes(false).floor() <= sig.params.len()
+}
+
+fn uses_of_body(ctx: &Ctx, id: Option<&str>, va: Va, depth: u8) -> Uses {
     if depth == 0 {
-        return Takes::AtLeast(0);
+        return Uses::UNKNOWN;
     }
     if let Some(id) = id
-        && let Some(t) = with_memo(id, |m| m.takes.get(&(va.0, depth)).copied())
+        && let Some(t) = with_memo(id, |m| m.uses.get(&(va.0, depth, ctx.lift_asks_callees)).copied())
     {
         return t;
     }
     let answer = match shape_of(ctx, id, va) {
-        None => Takes::AtLeast(0),
+        None => Uses::UNKNOWN,
         Some(shape) => resolve(ctx, id, &shape, depth),
+    };
+    // What the body does not read, or does not say, its name's own parameter list may.
+    let named = || crate::ir::symbol_on_entry(ctx, va).and_then(|s| crate::interface::uses_of_name(ctx, &crate::demangle::demangle(&s.name)));
+    let answer = match named() {
+        Some(by_name) => answer.with(by_name),
+        None => answer,
     };
     if let Some(id) = id {
         with_memo(id, |m| {
-            if m.takes.len() < MEMO_MAX {
-                m.takes.insert((va.0, depth), answer);
+            if m.uses.len() < MEMO_MAX {
+                m.uses.insert((va.0, depth, ctx.lift_asks_callees), answer);
             }
         });
     }
     answer
 }
 
-fn resolve(ctx: &Ctx, id: Option<&str>, shape: &Shape, depth: u8) -> Takes {
-    let mut n = shape.read;
-    let mut exact = !shape.open;
+fn resolve(ctx: &Ctx, id: Option<&str>, shape: &Shape, depth: u8) -> Uses {
+    let mut uses = Uses {
+        ints: Regs { read: shape.ints, declared: shape.named & !shape.ints, ..Regs::default() },
+        floats: Regs { read: shape.floats, ..Regs::default() },
+        single: shape.single,
+        double: shape.double,
+        words: shape.words,
+        words_maybe: 0,
+        word_single: shape.word_single,
+        word_double: shape.word_double,
+        slots: shape.slots,
+        open: shape.open,
+        variadic: shape.variadic,
+    };
     for f in &shape.forwards {
-        if f.pos < n {
+        let have = if f.float { &uses.floats } else { &uses.ints };
+        let known = have.read & bit(f.pos) != 0 || !f.float && f.pos < uses.slots;
+        if known && !(f.float && !f.made && uses.float_bits(f.pos).is_none()) {
             continue;
         }
-        match takes_of(ctx, id, f.callee, depth - 1) {
-            t if t.floor() > f.at => n = if reads_part(ctx, id, f, depth - 1) { f.pos + 1 } else { n },
-            Takes::Exactly(_) => {}
-            Takes::AtLeast(_) => exact = false,
+        let callee = uses_of(ctx, id, f.callee, depth - 1);
+        // Handed on as it came to one whose name declares it and whose body does not read
+        // it: given here too, or dropped by a compiler that saw both and left the name.
+        let said = match callee.of(f.to_float, f.at) {
+            Read::Unknown | Read::Declared if f.made => Read::Yes,
+            Read::Declared => Read::Unknown,
+            said => said,
+        };
+        if f.float && !f.made && said == Read::Yes {
+            uses.say_float_bits(f.pos, callee.float_bits(f.at));
+        }
+        if known {
+            continue;
+        }
+        let reads = said == Read::Yes && (f.to_float || reads_part(ctx, id, f, depth - 1));
+        let have = if f.float { &mut uses.floats } else { &mut uses.ints };
+        if reads {
+            have.read |= bit(f.pos);
+        } else if said == Read::Unknown {
+            have.maybe |= bit(f.pos);
         }
     }
-    if exact { Takes::Exactly(n) } else { Takes::AtLeast(n) }
+    // The room its own words take is the callee's too, so a jump there passes no more of them
+    // than the function was given: one that writes none and passes four was given four.
+    for (callee, written) in &shape.words_passed {
+        let theirs = uses_of(ctx, id, *callee, depth - 1);
+        uses.words = uses.words.max(theirs.words);
+        uses.words_maybe = uses.words_maybe.max(theirs.words_maybe);
+        uses.word_single |= theirs.word_single & !written;
+        uses.word_double |= theirs.word_double & !written;
+    }
+    uses
 }
 
 /// Whether the callee of `f`, known to take that argument, looks at any of the bits
@@ -690,12 +1035,15 @@ fn reads_part(ctx: &Ctx, id: Option<&str>, f: &Forward, depth: u8) -> bool {
 /// The bits `callee` looks at of its argument `at`, asked down as [`takes_of`] is.
 /// All of them wherever something of it is not seen.
 fn looks_at(ctx: &Ctx, id: Option<&str>, callee: Callee, at: usize, depth: u8) -> u128 {
-    let (Callee::Body(va) | Callee::Declared { body: va, .. }) = callee else { return u128::MAX };
+    let Some(va) = callee.body() else { return u128::MAX };
     let Some(shape) = (depth > 0).then(|| shape_of(ctx, id, va)).flatten() else { return u128::MAX };
     let Some(own) = own_looks(ctx, id, va) else { return u128::MAX };
     let mut looks = own.get(at).copied().unwrap_or(u128::MAX);
-    for f in shape.forwards.iter().filter(|f| f.pos == at) {
-        if takes_of(ctx, id, f.callee, depth - 1).floor() > f.at {
+    for f in shape.forwards.iter().filter(|f| !f.float && f.pos == at) {
+        if f.made {
+            return u128::MAX;
+        }
+        if uses_of(ctx, id, f.callee, depth - 1).of(false, f.at) == Read::Yes {
             looks |= f.part.unwrap_or(u128::MAX) & looks_at(ctx, id, f.callee, f.at, depth - 1);
         }
     }
@@ -707,7 +1055,7 @@ fn looks_at(ctx: &Ctx, id: Option<&str>, callee: Callee, at: usize, depth: u8) -
 /// passes to calls left out; a register it moves or stores is looked at whole.
 fn own_looks(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Vec<u128>>> {
     if let Some(id) = id
-        && let Some(l) = with_memo(id, |m| m.looks.get(&va.0).cloned())
+        && let Some(l) = with_memo(id, |m| m.looks.get(&(va.0, ctx.lift_asks_callees)).cloned())
     {
         return l;
     }
@@ -723,7 +1071,7 @@ fn own_looks(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Vec<u128>>> {
     if let Some(id) = id {
         with_memo(id, |m| {
             if m.looks.len() < MEMO_MAX {
-                m.looks.insert(va.0, looks.clone());
+                m.looks.insert((va.0, ctx.lift_asks_callees), looks.clone());
             }
         });
     }
@@ -732,7 +1080,7 @@ fn own_looks(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Vec<u128>>> {
 
 fn shape_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Shape>> {
     if let Some(id) = id
-        && let Some(s) = with_memo(id, |m| m.shapes.get(&va.0).cloned())
+        && let Some(s) = with_memo(id, |m| m.shapes.get(&(va.0, ctx.lift_asks_callees)).cloned())
     {
         return s;
     }
@@ -740,7 +1088,7 @@ fn shape_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Shape>> {
     if let Some(id) = id {
         with_memo(id, |m| {
             if m.shapes.len() < MEMO_MAX {
-                m.shapes.insert(va.0, shape.clone());
+                m.shapes.insert((va.0, ctx.lift_asks_callees), shape.clone());
             }
         });
     }
@@ -748,24 +1096,37 @@ fn shape_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Shape>> {
 }
 
 /// The volatile registers a call to the function at `va` can change, normalized,
-/// where the function's own instructions are all of it: a leaf read to its end
-/// ([`crate::summary::writes_are_all_of_it`]), its writes as the decoder lists them
-/// ([`crate::summary::volatile_writes`]), the same answer `function summary` gives
-/// as `clobbers` with `clobbers_complete`. `None` is "any of them".
+/// where the function's own instructions are all of it: its writes as the decoder lists
+/// them ([`crate::summary::volatile_writes`]) on the paths that come back
+/// ([`blocks_that_come_back`]). `None` is "any of them".
 fn closed_clobbers(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<BTreeSet<String>>> {
     if let Some(id) = id
         && let Some(c) = with_memo(id, |m| m.clobbers.get(&va.0).cloned())
     {
         return c;
     }
-    // Built with nothing asked, as `flow_of`'s: a leaf calls nothing to ask about, and
-    // what is not a leaf is not looked at further.
-    let plain = Ctx { noreturn_on_demand: false, ..*ctx };
-    let found = CfgPass
-        .run(&plain, CfgInput::new(va, CALLEE_SCAN_SIZE))
-        .ok()
-        .filter(|cfg| cfg.start == va && !cfg.blocks.is_empty() && crate::summary::writes_are_all_of_it(cfg))
-        .map(|cfg| Arc::new(crate::summary::volatile_writes(ctx, &cfg).iter().map(|r| ctx.arch.normalize_reg(r)).collect()));
+    // The graph first, which is kept: nearly every function calls something on its way
+    // back, and is answered without its instructions being read again.
+    // Of a source that keeps no answers only a leaf is asked, read once.
+    let read = || {
+        let plain = Ctx { noreturn_on_demand: false, ..*ctx };
+        CfgPass.run(&plain, CfgInput::new(va, CALLEE_SCAN_SIZE)).ok().filter(|cfg| cfg.start == va && !cfg.blocks.is_empty())
+    };
+    let whole = || {
+        let cfg = read().filter(crate::summary::writes_are_all_of_it)?;
+        Some(Arc::new(crate::summary::volatile_writes(ctx, &cfg).iter().map(|r| ctx.arch.normalize_reg(r)).collect()))
+    };
+    let of_the_paths = |id| blocks_that_come_back(ctx, id, va).and_then(|on_the_way| {
+        let cfg = read()?;
+        // A jump out of the function on one side of a branch is a call site, and no edge.
+        let leaves = |b: &crate::ir::CfgBlock| b.terminator == "cjmp" && b.successors.len() < 2;
+        let blocks: Vec<&crate::ir::CfgBlock> = on_the_way.iter().filter_map(|&i| cfg.blocks.get(i)).collect();
+        if cfg.end_by.is_cut() || blocks.iter().any(|b| leaves(b)) {
+            return None;
+        }
+        Some(Arc::new(crate::summary::volatile_writes_of(ctx, blocks).iter().map(|r| ctx.arch.normalize_reg(r)).collect()))
+    });
+    let found = id.map_or_else(whole, of_the_paths);
     if let Some(id) = id {
         with_memo(id, |m| {
             if m.clobbers.len() < MEMO_MAX {
@@ -774,6 +1135,38 @@ fn closed_clobbers(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<BTreeSet<S
         });
     }
     found
+}
+
+/// The blocks of the function at `va` that lie on a path from its entry which may come
+/// back, as indexes into its graph, where none of them calls anything that comes back and
+/// each path ends in a `ret`: what is written there is all a caller can see changed. A
+/// path that ends in a call that never returns changes nothing for the caller, and a check
+/// of the stack's cookie has one: `cmp; jne fail; ret; fail: call report`.
+fn blocks_that_come_back(ctx: &Ctx, id: &str, va: Va) -> Option<Vec<usize>> {
+    let flow = flow_of(ctx, id, va)?;
+    let ends = |t: &Va| !comes_back(ctx, id, *t, DEPTH - 1);
+    let (mut seen, mut work, mut out) = (vec![false; flow.1.len()], vec![flow.0], Vec::new());
+    while let Some(i) = work.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let b = &flow.1[i];
+        if b.calls.iter().any(ends) {
+            continue;
+        }
+        if b.calls_out {
+            return None;
+        }
+        match &b.exit {
+            FlowExit::Ends => continue,
+            FlowExit::Tail(Some(t)) if ends(t) => continue,
+            FlowExit::Returns => {}
+            FlowExit::Goes(next) => work.extend(next.iter().copied()),
+            FlowExit::Tail(_) | FlowExit::MayReturn => return None,
+        }
+        out.push(i);
+    }
+    Some(out)
 }
 
 /// A register a direct call's callee does not write keeps its value across the
@@ -794,6 +1187,18 @@ fn closed_clobbers(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<BTreeSet<S
 /// later by its count. Counted as reads they made a kept register an argument of the
 /// next call whose count is not known (`luaV_equalobj` given 6 where it takes 3), and
 /// made every call site ask its callee, a third more time on a decompile.
+///
+/// The register a result is left in is one like the others, whatever reads it after: a
+/// function's `ret` does. `mov rax,rbx; mov rcx,[cookie]; xor rcx,rsp; call check; ret`
+/// returned what the check gives, which is nothing, and the function printed `void`.
+///
+/// And where the floating result register is read after a call that may change it, and the
+/// integer one is not, what is read is the call's result: the lift gives every call the
+/// integer one, and `atan(x) + 1.0` added one to a register nothing defines.
+///
+/// Whether a callee takes a number or gives one is read off its own SSA form, made by this
+/// same step: that one is made without asking, and what would be asked is left as the lift
+/// has it ([`Ctx::lift_asks_callees`]).
 pub(crate) fn keep_what_callees_leave(ctx: &Ctx, cfg: &CfgArtifact, lifted: &mut crate::lift::LiftedFunction) {
     if ctx.arch.name() != "x86-64" {
         return;
@@ -807,6 +1212,12 @@ pub(crate) fn keep_what_callees_leave(ctx: &Ctx, cfg: &CfgArtifact, lifted: &mut
     }
     let live_out = registers_read_after(ctx, cfg, lifted);
     let id = ctx_identity(ctx);
+    let below = ctx.asking_nothing();
+    let takes_a_float = |callee: Va| !ctx.lift_asks_callees || uses_of(&below, id.as_deref(), callee_of(&below, cfg, &CallTarget::Direct { va: callee }), depth(&id)).of(true, 0) != Read::No;
+    let float_result = crate::ir::float_return_registers(ctx).0.map(|r| ctx.arch.normalize_reg(r));
+    let result = crate::ir::abi_return_register(ctx);
+    // A `ret` reads the floating one too where this function put something there.
+    let makes_a_float = lifted.blocks.iter().flat_map(|b| &b.stmts).any(|s| marked(s).is_none() && matches!(&s.stmt, MicroStmt::Assign { dst, .. } if float_result == Some(ctx.arch.normalize_reg(dst))));
     for (i, block) in lifted.blocks.iter_mut().enumerate() {
         let calls: HashMap<Va, Va> = block
             .stmts
@@ -816,58 +1227,92 @@ pub(crate) fn keep_what_callees_leave(ctx: &Ctx, cfg: &CfgArtifact, lifted: &mut
                 _ => None,
             })
             .collect();
-        if calls.is_empty() {
+        if !block.stmts.iter().any(|s| marked(s).is_some()) {
             continue;
         }
+        // Each call whose floating result is read, and the marker over that register.
+        let mut floating: Vec<(usize, usize)> = Vec::new();
+        let mut marker: Option<(usize, Va)> = None;
         let mut written: HashMap<Va, Option<Arc<BTreeSet<String>>>> = HashMap::new();
         // Read backwards: a marker is worth asking about where what follows it reads it.
-        let mut read: BTreeSet<String> = live_out.get(i).cloned().unwrap_or_default();
+        let mut read: BTreeMap<String, bool> = live_out.get(i).cloned().unwrap_or_default();
         let mut keep = vec![true; block.stmts.len()];
         for (k, s) in block.stmts.iter().enumerate().rev() {
             if let Some(reg) = marked(s)
-                && read.remove(&reg)
-                && let Some(&callee) = calls.get(&s.va)
+                && (read.contains_key(&reg) || makes_a_float && float_result.as_ref() == Some(&reg))
             {
-                let changes = written.entry(callee).or_insert_with(|| closed_clobbers(ctx, id.as_deref(), callee));
-                keep[k] = changes.as_ref().is_none_or(|w| w.contains(&reg));
+                let beside_a_lane = read.remove(&reg);
+                let read_after = beside_a_lane.is_some();
+                if let Some(&callee) = calls.get(&s.va) {
+                    let changes = written.entry(callee).or_insert_with(|| closed_clobbers(ctx, id.as_deref(), callee));
+                    // What only the `ret` would read may have been the call's argument, where it
+                    // takes one there: `f(50.5); return;` is no `return 50.5`.
+                    let argument = || !read_after && takes_a_float(callee);
+                    keep[k] = changes.as_ref().is_none_or(|w| w.contains(&reg)) || argument();
+                }
+                if keep[k] && beside_a_lane == Some(false) && float_result.as_ref() == Some(&reg) {
+                    marker = Some((k, s.va));
+                }
                 continue;
+            }
+            if matches!(s.stmt, MicroStmt::Call { .. })
+                && let Some((at, _)) = marker.take().filter(|(_, va)| *va == s.va)
+                // Where both are read the callee may still say: an `fnstsw %ax` writes part of
+                // `rax` and so reads the rest, and that is no use of what `atan` left there.
+                && (result.as_ref().is_some_and(|r| !read.contains_key(r))
+                    || matches!(&s.stmt, MicroStmt::Call { target, .. } if ctx.lift_asks_callees && float_given(&below, id.as_deref(), callee_of(&below, cfg, target), depth(&id)).is_some()))
+            {
+                floating.push((k, at));
             }
             step_back(ctx, &s.stmt, &mut read);
         }
         // What the callee leaves is the value from before the call: the marker becomes
         // a copy of the register into itself, so the version after the call says it
-        // came through one ([`kept_through_a_call`]).
+        // came through one.
         for (s, keep) in block.stmts.iter_mut().zip(keep) {
             if !keep && let MicroStmt::Assign { dst, value } = &mut s.stmt {
                 *value = MicroExpr::Var(dst.clone());
             }
         }
-    }
-}
-
-/// The versions `blocks` (SSA, unoptimized) carries through a call that leaves the
-/// register ([`keep_what_callees_leave`]): the copy of a register into itself at a
-/// call's address.
-fn kept_through_a_call(blocks: &[SsaBlock]) -> BTreeSet<&str> {
-    let mut out = BTreeSet::new();
-    for b in blocks {
-        let calls: BTreeSet<Va> = b.stmts.iter().filter(|s| matches!(s.stmt, MicroStmt::Call { .. })).map(|s| s.va).collect();
-        for s in &b.stmts {
-            if let MicroStmt::Assign { dst, value: MicroExpr::Var(src) } = &s.stmt
-                && calls.contains(&s.va)
-                && dst.split('.').next() == src.split('.').next()
-            {
-                out.insert(dst.as_str());
+        for (call, marker) in floating {
+            let (before, after) = block.stmts.split_at_mut(marker);
+            if let (MicroStmt::Call { ret: Some(ret), .. }, MicroStmt::Assign { dst, .. }) = (&mut before[call].stmt, &mut after[0].stmt) {
+                std::mem::swap(ret, dst);
             }
         }
+        // The integer result's register has no marker, since the call is given it.
+        let mut stmts = Vec::with_capacity(block.stmts.len());
+        for mut s in std::mem::take(&mut block.stmts) {
+            let mut copy = None;
+            if let MicroStmt::Call { target: CallTarget::Direct { va }, ret, .. } = &mut s.stmt
+                && ret.is_some()
+                && *ret == result
+                && let Some(reg) = &result
+                && closed_clobbers(ctx, id.as_deref(), *va).is_some_and(|w| !w.contains(&ctx.arch.normalize_reg(reg)))
+                // One that gives a floating number gives it in the other register, and the
+                // lift's form is what says so where nothing here reads it but the `ret`.
+                && ctx.lift_asks_callees
+                && float_given(&below, id.as_deref(), Callee::Body(*va), depth(&id)).is_none()
+            {
+                *ret = None;
+                copy = Some(crate::lift::LiftedStmt { va: s.va, stmt: MicroStmt::Assign { dst: reg.clone(), value: MicroExpr::Var(reg.clone()) } });
+            }
+            stmts.push(s);
+            stmts.extend(copy);
+        }
+        block.stmts = stmts;
     }
-    out
 }
 
 /// `read` before `stmt`, from `read` after it: what it writes is not read before it,
 /// what it reads is. A call's argument list is not a read (see
-/// [`keep_what_callees_leave`]); its target, where computed, is.
-fn step_back(ctx: &Ctx, stmt: &MicroStmt, read: &mut BTreeSet<String>) {
+/// [`keep_what_callees_leave`]); its target, where computed, is. Nor is a `ret`, which the
+/// lift has return the integer register whatever the function gives.
+///
+/// With each register, whether all that reads it is a write of one lane, which keeps the
+/// rest of it ([`n0xis_arch::lane_merge`]): `cvtsi2sd xmm0,ebx` after a call is no use of
+/// a number the call gave there.
+fn step_back(ctx: &Ctx, stmt: &MicroStmt, read: &mut BTreeMap<String, bool>) {
     let written = match stmt {
         MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } => Some(ctx.arch.normalize_reg(dst)),
         _ => None,
@@ -877,29 +1322,44 @@ fn step_back(ctx: &Ctx, stmt: &MicroStmt, read: &mut BTreeSet<String>) {
     }
     let exprs: Vec<&MicroExpr> = match stmt {
         MicroStmt::Call { target: CallTarget::Indirect(t), .. } => vec![t],
-        MicroStmt::Call { .. } => Vec::new(),
+        MicroStmt::Call { .. } | MicroStmt::Return(_) => Vec::new(),
         other => crate::optimize::stmt_read_exprs(other),
     };
-    let mut vars = BTreeSet::new();
-    for e in exprs {
+    let kept = match stmt {
+        MicroStmt::Assign { value, .. } => n0xis_arch::lane_merge(value),
+        _ => None,
+    };
+    let (kept, exprs) = kept.map_or((None, exprs), |(kept, written, _)| (Some(kept), vec![written]));
+    for (e, beside_a_lane) in kept.map(|e| (e, true)).into_iter().chain(exprs.into_iter().map(|e| (e, false))) {
+        let mut vars = BTreeSet::new();
         crate::ssa::collect_expr_vars(e, &mut vars);
+        note_reads(vars.iter().map(|v| (ctx.arch.normalize_reg(v), beside_a_lane)), read);
     }
-    read.extend(vars.iter().map(|v| ctx.arch.normalize_reg(v)));
+}
+
+/// A register read in two places is read beside a lane where both of them read it so.
+fn note_reads(reads: impl Iterator<Item = (String, bool)>, into: &mut BTreeMap<String, bool>) {
+    for (reg, beside_a_lane) in reads {
+        into.entry(reg).and_modify(|b| *b &= beside_a_lane).or_insert(beside_a_lane);
+    }
 }
 
 /// For each lifted block, the registers some path from its end reads before writing,
 /// by [`step_back`]: the usual liveness, to a fixed point over the graph's edges.
-fn registers_read_after(ctx: &Ctx, cfg: &CfgArtifact, lifted: &crate::lift::LiftedFunction) -> Vec<BTreeSet<String>> {
+fn registers_read_after(ctx: &Ctx, cfg: &CfgArtifact, lifted: &crate::lift::LiftedFunction) -> Vec<BTreeMap<String, bool>> {
     let index: HashMap<u64, usize> = cfg.blocks.iter().enumerate().map(|(i, b)| (b.start.0, i)).collect();
     let succ: Vec<Vec<usize>> = cfg.blocks.iter().map(|b| b.successors.iter().filter_map(|s| index.get(&s.to.0).copied()).collect()).collect();
     let n = lifted.blocks.len().min(cfg.blocks.len());
-    let mut live_in: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
-    let mut live_out: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut live_in: Vec<BTreeMap<String, bool>> = vec![BTreeMap::new(); n];
+    let mut live_out = live_in.clone();
     let mut changed = true;
     while changed {
         changed = false;
         for i in (0..n).rev() {
-            let out: BTreeSet<String> = succ[i].iter().filter(|&&s| s < n).flat_map(|&s| live_in[s].iter().cloned()).collect();
+            let mut out = BTreeMap::new();
+            for &s in succ[i].iter().filter(|&&s| s < n) {
+                note_reads(live_in[s].iter().map(|(reg, b)| (reg.clone(), *b)), &mut out);
+            }
             let mut inn = out.clone();
             for s in lifted.blocks[i].stmts.iter().rev() {
                 step_back(ctx, &s.stmt, &mut inn);
@@ -919,32 +1379,106 @@ fn analyse(ctx: &Ctx, va: Va) -> Option<Shape> {
     if cfg.start != va {
         return None;
     }
-    let ssa = SsaPass.run(ctx, cfg.clone()).ok()?;
+    let mut ssa = SsaPass.run(ctx, cfg.clone()).ok()?;
+    crate::stack_args::name_words(ctx, &mut ssa.blocks, &ssa.raw_flow);
     let opt = OptimizePass.run(ctx, ssa).ok()?;
+    let taken = what_it_takes(ctx, &cfg, &opt.blocks, &opt.raw_flow);
+    let returns = &opt.raw_flow.returns;
+    let returns_of = returns.calls.iter().map(|t| callee_of(ctx, &cfg, t)).filter(|c| c.body() != Some(va)).collect();
+    let returns_float = opt.float_return.then(|| crate::typeinfer::float_return_bits(&opt.blocks, &|e| match e {
+        MicroExpr::Var(v) => {
+            let at = crate::ir::float_arg_registers(ctx).iter().position(|r| v.strip_suffix(".0") == Some(*r))?;
+            Uses { single: taken.single, double: taken.double, ..Uses::default() }.float_bits(at)
+        }
+        _ => None,
+    }));
+    Some(Shape { returns_float, returns_value: returns.value, only_returned: returns.only_returned, returns_of, returns_at_all: returns.any, defines: returns.defines, ..taken })
+}
+
+/// The half of a [`Shape`] that says what the function is given.
+fn what_it_takes(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Shape {
     let arg_regs = abi_arg_regs(ctx);
-    let (mut used, mut forwards) = read_here(ctx, &cfg, &opt.blocks, &opt.raw_flow, &arg_regs);
-    let stack = stack_shape(ctx, &cfg, &opt.blocks, &opt.raw_flow);
+    let float_regs = crate::ir::float_arg_registers(ctx);
+    let (mut used, mut forwards) = read_here(ctx, cfg, blocks, flow, &arg_regs);
+    let stack = stack_shape(ctx, cfg, blocks, flow);
     if let Some((_, f, _)) = &stack {
         forwards.extend(f.iter().copied());
     }
-    let unnamed_from = unnamed_arguments_from(&opt.raw_flow, &arg_regs, ctx.arch.pointer_size());
+    let unnamed_from = unnamed_arguments_from(ctx, blocks, flow, &arg_regs);
     if let Some(from) = unnamed_from {
         // What it keeps there it may or may not read, by what the caller said.
-        let copied: BTreeSet<&str> = opt.raw_flow.moved.iter().map(String::as_str).collect();
+        let copied: BTreeSet<&str> = flow.moved.iter().map(String::as_str).collect();
         for r in &arg_regs[from..] {
             let entry = format!("{r}.0");
             if !copied.contains(entry.as_str()) {
                 used.remove(&entry);
             }
         }
+        // The vector registers are kept beside them, whole, all eight, whichever of them
+        // hold an argument: what the body does with one besides is what says it is read.
+        let entries: BTreeSet<String> = float_regs.iter().map(|r| format!("{r}.0")).filter(|e| flow.stored_at.contains_key(e)).collect();
+        if !entries.is_empty() {
+            let mut besides = blocks.to_vec();
+            for b in &mut besides {
+                b.stmts.retain(|s| !matches!(&s.stmt, MicroStmt::Store { value: MicroExpr::Var(v), .. } if entries.contains(v)));
+            }
+            let read = collect_definite_param_regs(&besides, flow);
+            used.retain(|e| !entries.contains(e) || copied.contains(e.as_str()) || read.contains(e) || flow.stored_part.contains_key(e));
+        }
     }
-    let shares = crate::ir::float_args_share_position(ctx);
-    let float = highest_read(&used, crate::ir::float_arg_registers(ctx));
-    let read = highest_read(&used, &arg_regs).max(if shares { float } else { 0 }).max(stack.as_ref().map_or(0, |(n, _, _)| *n));
-    let open = unnamed_from.is_some() || reads_what_cannot_be_listed(&cfg, &opt.blocks) || stack.is_some_and(|(_, _, open)| open);
-    let returns = &opt.raw_flow.returns;
-    let returns_of = returns.calls.iter().map(|t| callee_of(ctx, &cfg, t)).filter(|c| !matches!(c, Callee::Body(b) if *b == va)).collect();
-    Some(Shape { read, forwards, open, returns_value: returns.value, only_returned: returns.only_returned, returns_of, returns_at_all: returns.any, defines: returns.defines })
+    let floats = positions(&used, float_regs);
+    // By what the body does with it, and by the width it is stored at.
+    let (mut single, mut double) = (0, 0);
+    for (i, reg) in float_regs.iter().enumerate().filter(|(i, _)| floats & bit(*i) != 0) {
+        let entry = format!("{reg}.0");
+        match crate::typeinfer::float_param_bits(blocks, &entry).or_else(|| flow.stored_part.get(&entry).copied()) {
+            Some(32) => single |= bit(i),
+            Some(64) => double |= bit(i),
+            _ => {}
+        }
+    }
+    let (mut words, mut word_single, mut word_double, mut words_passed) = (0, 0, 0, Vec::new());
+    if let (Some(past), Some(sp)) = (crate::stack_args::Past::of(ctx), ctx.arch.stack_pointer()) {
+        words = past.taken(blocks, flow, sp, unnamed_from.is_some());
+        for k in 0..words {
+            match crate::typeinfer::float_param_bits(blocks, &past.entry(k)) {
+                Some(32) => word_single |= bit(k),
+                Some(64) => word_double |= bit(k),
+                _ => {}
+            }
+        }
+        let written = (0..crate::stack_args::Past::MOST).filter(|k| past.holds(&flow.frame.stored, past.own(*k))).fold(0, |m, k| m | bit(k));
+        words_passed = crate::stack_args::tails(ctx, cfg, blocks).into_iter().map(|t| (callee_of(ctx, cfg, t), written)).collect();
+    }
+    Shape {
+        ints: positions(&used, &arg_regs),
+        floats,
+        single,
+        double,
+        words,
+        word_single,
+        word_double,
+        words_passed,
+        slots: stack.as_ref().map_or(0, |(n, _, _)| *n),
+        forwards,
+        open: reads_what_cannot_be_listed(cfg, blocks) || flow.frame.unwinds || stack.is_some_and(|(_, _, open)| open),
+        variadic: unnamed_from.is_some(),
+        // A position on Win64 is of either class, and which one is not said there. One that
+        // keeps no whole register, since it asks for `double`s only, says nothing of them.
+        named: unnamed_from.filter(|&n| n < arg_regs.len() && !crate::ir::float_args_share_position(ctx)).map_or(0, |n| Regs::first(n).read),
+        ..Shape::default()
+    }
+}
+
+/// What the function in hand reads of what it is given, by the same reading as a caller of
+/// it goes by.
+pub(crate) fn own_uses(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Uses {
+    if let Some(known) = flow.own {
+        return known;
+    }
+    let id = ctx_identity(ctx);
+    let depth = depth(&id);
+    resolve(ctx, id.as_deref(), &what_it_takes(ctx, cfg, blocks, flow), depth + 1)
 }
 
 /// How far down a tail jump's slots are offered to its callee: past this a function
@@ -959,7 +1493,7 @@ type StackShape = (usize, Vec<Forward>, bool);
 
 fn stack_shape(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Option<StackShape> {
     let own = crate::stack_args::own_args(ctx, cfg, blocks, flow)?;
-    let passed = |t, k| Forward { pos: k, callee: callee_of(ctx, cfg, t), at: k, part: None };
+    let passed = |t, k| Forward { float: false, pos: k, callee: callee_of(ctx, cfg, t), at: k, to_float: false, made: false, part: None };
     let mut forwards: Vec<Forward> =
         own.tails.iter().flat_map(|t| (0..TAIL_SLOTS).filter(|k| !own.written.contains(k)).map(move |k| (t, k))).map(|(t, k)| passed(t, k)).collect();
     forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
@@ -971,28 +1505,86 @@ fn stack_shape(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow
 pub(crate) fn stack_params(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Option<Takes> {
     let (read, forwards, open) = stack_shape(ctx, cfg, blocks, flow)?;
     let id = ctx_identity(ctx);
-    let depth = if id.is_some() { DEPTH } else { 1 };
-    let shape = Shape { read, forwards, open, ..Shape::default() };
-    Some(resolve(ctx, id.as_deref(), &shape, depth + 1))
+    let depth = depth(&id);
+    let shape = Shape { slots: read, forwards, open, ..Shape::default() };
+    Some(resolve(ctx, id.as_deref(), &shape, depth + 1).takes(false))
 }
 
-/// The position a variadic function's unnamed arguments start at, from its register
-/// save area: the last argument registers stored as they came, each in the word after
-/// the one before. `luaL_error(L, fmt, ...)` stores `rdx`, `rcx`, `r8`, `r9` so, and
+/// The position a variadic function's unnamed arguments start at, from where it keeps
+/// them for `va_arg`. `luaL_error(L, fmt, ...)` stores `rdx`, `rcx`, `r8`, `r9` so, and
 /// read as parameters they gave it six, and with it everything that passes it along.
-/// A function at `-O0` on an ABI whose home slots ascend looks the same, and it only
-/// costs that function its exact count. Two registers at the least: one is any spill.
-fn unnamed_arguments_from(flow: &RawFlow, arg_regs: &[&str], word: Option<u8>) -> Option<usize> {
-    let word = i128::from(word?);
+///
+/// System V: what `va_start` writes says it outright ([`named_by_va_start`]). Where that is
+/// not found, the last argument registers stored as they came, each in the word after the
+/// one before, by a function that tests `al` (how many vector registers a call to a
+/// variadic function used), or makes a pointer to its first stack argument (what
+/// `va_start` puts beside the save area; gcc tests no `al` where only integers are asked
+/// for), or all of them. The unoptimized spill of ordinary parameters runs the other way,
+/// and two parameters put in an array do neither.
+///
+/// Win64: every convention's function may store its registers in the home slots above the
+/// return address, and an unoptimized one with four parameters stores all four. What only
+/// a variadic one does is make a pointer to the home of its first unnamed argument
+/// (`va_start`) and load none of the homes from there on by itself; or, with that pointer
+/// gone since nothing used it, store the homes past the named ones and not the first: a
+/// spill of parameters starts at the first.
+fn unnamed_arguments_from(ctx: &Ctx, blocks: &[SsaBlock], flow: &RawFlow, arg_regs: &[&str]) -> Option<usize> {
+    let word = i128::from(ctx.arch.pointer_size()?);
     let at = |pos: usize| flow.stored_at.get(&format!("{}.0", arg_regs[pos])).copied();
     let last = arg_regs.len().checked_sub(1)?;
+    let vectors = crate::ir::abi_return_register(ctx).map(|r| format!("{r}.0"));
+    let tested = |b: &SsaBlock| {
+        let mut read = BTreeSet::new();
+        b.condition.iter().for_each(|c| crate::ssa::collect_expr_vars(c, &mut read));
+        vectors.as_ref().is_some_and(|v| read.contains(v))
+    };
+    if crate::ir::float_args_share_position(ctx) {
+        let home = |pos: usize| word * (pos as i128 + 1);
+        let kept = |pos: usize| at(pos) == Some(home(pos)) && !flow.frame.loaded.contains(&home(pos));
+        let run = (0..=last).rev().take_while(|&pos| kept(pos)).last()?;
+        let pointed = (run.max(1)..=last).find(|&from| flow.frame.pointed.contains(&home(from)));
+        return pointed.or_else(|| (0 < run && run < last).then_some(run));
+    }
+    // One that asks for nothing but `double`s keeps the vector registers alone, all of them.
+    let of = |reg: &&str| flow.stored_at.get(&format!("{reg}.0")).copied();
+    let kept: Option<Vec<i128>> = crate::ir::float_arg_registers(ctx).iter().map(of).collect();
+    if at(last).is_none() && kept.is_some_and(|k| !k.is_empty() && k.windows(2).all(|w| w[1] == w[0] + 2 * word)) && blocks.iter().any(tested) {
+        return Some(arg_regs.len());
+    }
+    let overflow = flow.frame.pointed.range(word..).next().is_some();
+    if overflow && let Some(named) = named_by_va_start(ctx, blocks) {
+        return Some(named.min(arg_regs.len()));
+    }
     let mut from = last;
     let mut off = at(last)?;
     while from > 0 && at(from - 1) == Some(off - word) {
         from -= 1;
         off -= word;
     }
-    (from < last).then_some(from)
+    (from == 0 || from < last && (overflow || blocks.iter().any(tested))).then_some(from)
+}
+
+/// How many whole argument registers are named, by the `va_list` a System V function
+/// starts: a word that says how far into the save area the first unnamed one is, a word
+/// for the vector registers, a pointer to the first argument on the stack and one to the
+/// save area. An optimizer that knows how many it will be asked for keeps only those
+/// registers, so the save area alone does not say it: `f(4, a, b, c, d)` kept four of the
+/// five, and the pointer to the stack read as a sixth parameter nobody passes.
+fn named_by_va_start(ctx: &Ctx, blocks: &[SsaBlock]) -> Option<usize> {
+    let frame = crate::ssa::frame_offsets(blocks, ctx.arch.stack_pointer()?, ctx.arch.pointer_size());
+    let (mut counts, mut on_the_stack, mut kept) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+    for s in blocks.iter().flat_map(|b| &b.stmts) {
+        let MicroStmt::Store { addr, value, .. } = &s.stmt else { continue };
+        let Some(at) = frame.offset_of(addr) else { continue };
+        match (value, frame.offset_of(value)) {
+            // The two counts are written as one word by some compilers.
+            (MicroExpr::Const { value, .. }, _) if value & 0xffff_ffff <= 48 && value & 7 == 0 => counts.push((at, (value & 0xffff_ffff) as usize / 8)),
+            (_, Some(to)) if to > 0 => drop(on_the_stack.insert(at)),
+            (_, Some(_)) => drop(kept.insert(at)),
+            _ => {}
+        }
+    }
+    counts.into_iter().filter(|(at, _)| on_the_stack.contains(&(at + 8)) && kept.contains(&(at + 16))).map(|(_, named)| named).min()
 }
 
 fn reads_what_cannot_be_listed(cfg: &CfgArtifact, blocks: &[SsaBlock]) -> bool {
@@ -1002,38 +1594,32 @@ fn reads_what_cannot_be_listed(cfg: &CfgArtifact, blocks: &[SsaBlock]) -> bool {
     window || jump || unlifted
 }
 
-/// The entry values of the function in hand that are its parameters: what it reads
-/// ([`collect_definite_param_regs`]), what a copy carried to a call
-/// ([`RawFlow::moved`]), and a register passed on as it came to a callee known to
-/// read that position. A register a call takes untouched, on its way to something
-/// unknown, stays out: the lift passes every register at every call, and counting
-/// those made nearly every function take all of them.
+/// The entry values of the function in hand that are its parameters ([`own_uses`]). A
+/// register a call takes untouched, on its way to something unknown, stays out: the lift
+/// passes every register at every call, and counting those made nearly every function
+/// take all of them.
 pub(crate) fn params_read(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, arg_regs: &[&str]) -> BTreeSet<String> {
-    let (mut used, forwards) = read_here(ctx, cfg, blocks, flow, arg_regs);
-    let id = ctx_identity(ctx);
-    // A source with no identity (a live process) keeps no memo, and asking further
-    // down would analyse the same callees again for every path to them.
-    let depth = if id.is_some() { DEPTH } else { 1 };
-    for f in forwards {
-        if takes_of(ctx, id.as_deref(), f.callee, depth).floor() > f.at && reads_part(ctx, id.as_deref(), &f, depth) {
-            used.insert(format!("{}.0", arg_regs[f.pos]));
-        }
-    }
-    used
+    let uses = own_uses(ctx, cfg, blocks, flow);
+    let of = |regs: Regs, names: &[&str]| -> Vec<String> { names.iter().enumerate().filter(|(i, _)| regs.read & bit(*i) != 0).map(|(_, r)| format!("{r}.0")).collect() };
+    let mut out: BTreeSet<String> = of(uses.ints, arg_regs).into_iter().collect();
+    out.extend(of(uses.floats, crate::ir::float_arg_registers(ctx)));
+    out
 }
 
 fn gives_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Gives {
     match callee {
+        Callee::Library(p) => p.returns().map_or(Gives::Nothing, |_| Gives::Value),
+        Callee::Named { sig, body } => gives_of(ctx, id, if said_by_name(ctx, id, sig, body, depth) { Callee::Known(sig) } else { Callee::Body(body) }, depth),
         Callee::Known(sig) if sig.ret.is_some() => Gives::Value,
         Callee::Known(_) => Gives::Nothing,
         Callee::Declared { returns: Returned::Nothing, .. } => Gives::Nothing,
         Callee::Declared { .. } => Gives::Value,
         Callee::Counted(_) => Gives::Value,
-        Callee::Unknown => Gives::Unknown,
+        Callee::Unknown | Callee::Mangled(_) => Gives::Unknown,
         Callee::Body(_) if depth == 0 => Gives::Unknown,
         Callee::Body(va) => {
             if let Some(id) = id
-                && let Some(g) = with_memo(id, |m| m.gives.get(&(va.0, depth)).copied())
+                && let Some(g) = with_memo(id, |m| m.gives.get(&(va.0, depth, ctx.lift_asks_callees)).copied())
             {
                 return g;
             }
@@ -1047,13 +1633,50 @@ fn gives_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Gives {
             if let Some(id) = id {
                 with_memo(id, |m| {
                     if m.gives.len() < MEMO_MAX {
-                        m.gives.insert((va.0, depth), answer);
+                        m.gives.insert((va.0, depth, ctx.lift_asks_callees), answer);
                     }
                 });
             }
             answer
         }
     }
+}
+
+/// How wide the floating-point number is that a callee returns, where it returns one: by
+/// the library's header, or by its body, through the calls whose result it passes on.
+fn float_given(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<n0xis_arch::Bits> {
+    match callee {
+        Callee::Library(p) => p.returns().filter(|v| v.class == crate::prototypes::Class::Float).map(|v| v.bits),
+        Callee::Named { body: va, .. } | Callee::Declared { body: va, .. } | Callee::Body(va) if depth > 0 => {
+            let shape = shape_of(ctx, id, va)?;
+            shape.returns_float.or_else(|| if shape.returns_value { None } else { one_float(ctx, id, &shape.returns_of, depth - 1) })
+        }
+        _ => None,
+    }
+}
+
+/// The same of a result that is one of several callees'.
+fn one_float(ctx: &Ctx, id: Option<&str>, callees: &[Callee], depth: u8) -> Option<n0xis_arch::Bits> {
+    let mut each = callees.iter().map(|c| float_given(ctx, id, *c, depth));
+    let first = each.next()??;
+    each.all(|b| b == Some(first)).then_some(first)
+}
+
+/// How wide the floating-point number is that a call returns, where it returns one.
+pub(crate) fn float_result(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) -> Option<n0xis_arch::Bits> {
+    let id = ctx_identity(ctx);
+    float_given(ctx, id.as_deref(), callee_of(ctx, cfg, target), depth(&id))
+}
+
+/// How wide the floating-point number is that the function in hand passes on from the
+/// calls it returns the results of: `return atan(x);` computes nothing itself.
+pub(crate) fn passes_on_a_float(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Option<n0xis_arch::Bits> {
+    if flow.returns.value {
+        return None;
+    }
+    let id = ctx_identity(ctx);
+    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
+    one_float(ctx, id.as_deref(), &callees, depth(&id))
 }
 
 /// One path that gives a value makes it a function that does; one that nothing can
@@ -1063,6 +1686,10 @@ fn join_gives(ctx: &Ctx, id: Option<&str>, callees: &[Callee], depth: u8) -> Giv
     let mut unknown = false;
     for &c in callees {
         match gives_of(ctx, id, c, depth) {
+            // What a library's function gives is mostly dropped: a `void` function whose
+            // last call is a `printf` or a `memcpy` was said to return an `int32_t`, 33 of
+            // the 241 of one set of programs, against 4 that do return it.
+            Gives::Value if matches!(c, Callee::Library(_)) => unknown = true,
             Gives::Value => return Gives::Value,
             Gives::Unknown => unknown = true,
             Gives::Nothing => {}
@@ -1075,9 +1702,22 @@ fn join_gives(ctx: &Ctx, id: Option<&str>, callees: &[Callee], depth: u8) -> Giv
 /// is a return; an entry value or a call's marker is none; a call's result is what
 /// that callee gives.
 pub(crate) fn function_gives(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Gives {
+    // A constructor and a destructor return `void` in the C++ ABI of every system but
+    // Windows, where they return `this`: what stands in the register is what the last thing
+    // they did left there, and it printed as their result. The mangled name says it, and
+    // not the readable one alone: `history::history()` may be a function of a namespace.
+    let mangled = |s: &str| s.contains("_ZN") && ["C1E", "C2E", "C1I", "C2I", "D0E", "D1E", "D2E"].iter().any(|k| s.contains(k));
+    if ctx.arch.name() == "x86-64"
+        && ctx.source.abi_name() == "sysv"
+        && let Some(own) = crate::ir::symbol_on_entry(ctx, cfg.start)
+        && mangled(&own.name)
+        && crate::classlayout::ctor_class_in(&own.name).is_some()
+    {
+        return Gives::Nothing;
+    }
     let id = ctx_identity(ctx);
-    let depth = if id.is_some() { DEPTH } else { 1 };
-    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| !matches!(c, Callee::Body(b) if *b == cfg.start)).collect();
+    let depth = depth(&id);
+    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
     weigh(flow.returns.value, flow.returns.only_returned, || join_gives(ctx, id.as_deref(), &callees, depth))
 }
 
@@ -1086,6 +1726,13 @@ pub(crate) fn function_gives(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Gi
 /// the prototype table names defines what its declared return type holds, and an
 /// extension to it: an import's result is the caller's to trust as declared.
 fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<Defines> {
+    if let Callee::Library(p) = callee {
+        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits, signed: v.signed, whole: true });
+    }
+    if let Callee::Named { sig, body } = callee {
+        let by_name = said_by_name(ctx, id, sig, body, depth);
+        return defines_of(ctx, id, if by_name { Callee::Known(sig) } else { Callee::Body(body) }, depth);
+    }
     if let Callee::Known(sig) = callee {
         let word = ctx.arch.pointer_size().map(|bytes| n0xis_arch::Bits::from(bytes) * 8)?;
         let (bits, signed) = crate::signatures::declared_width(sig.ret?, word)?;
@@ -1139,8 +1786,8 @@ fn join_defines(ctx: &Ctx, id: Option<&str>, own: Option<Defines>, callees: &[Ca
 /// [`function_gives`] and asked the same way.
 pub(crate) fn function_defines(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Option<Defines> {
     let id = ctx_identity(ctx);
-    let depth = if id.is_some() { DEPTH } else { 1 };
-    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| !matches!(c, Callee::Body(b) if *b == cfg.start)).collect();
+    let depth = depth(&id);
+    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
     join_defines(ctx, id.as_deref(), flow.returns.defines, &callees, depth)
 }
 
@@ -1217,12 +1864,16 @@ type Flow = Arc<(usize, Vec<FlowBlock>)>;
 struct FlowBlock {
     /// Who it calls, in order, where the image says.
     calls: Vec<Va>,
+    /// It calls something, named or not.
+    calls_out: bool,
     exit: FlowExit,
 }
 
 #[derive(Clone, Debug)]
 enum FlowExit {
-    /// A `ret`, or an exit that cannot be shown to end.
+    /// A `ret`.
+    Returns,
+    /// An exit that cannot be shown to end.
     MayReturn,
     /// Ends here for certain.
     Ends,
@@ -1258,7 +1909,9 @@ fn flow_of(ctx: &Ctx, id: &str, va: Va) -> Option<Flow> {
                         .filter(|c| b.insns.iter().any(|i| i.va == c.from && i.flow == n0xis_arch::InsnKind::Call))
                         .filter_map(|c| c.target)
                         .collect(),
+                    calls_out: b.insns.iter().any(|i| i.flow == n0xis_arch::InsnKind::Call),
                     exit: match b.terminator.as_str() {
+                        "ret" => FlowExit::Returns,
                         "call-noreturn" | "trap" => FlowExit::Ends,
                         "tail-call" if crate::noreturn_ipa::tail_call_is_noreturn(b, &Default::default()) => FlowExit::Ends,
                         "tail-call" => FlowExit::Tail(b.insns.last().and_then(|i| i.target)),
@@ -1342,7 +1995,7 @@ fn walk_flow(ctx: &Ctx, id: &str, entry: usize, flow: &[FlowBlock], depth: u8) -
             continue;
         }
         match &b.exit {
-            FlowExit::MayReturn => return true,
+            FlowExit::Returns | FlowExit::MayReturn => return true,
             FlowExit::Ends => {}
             FlowExit::Tail(None) => return true,
             FlowExit::Tail(Some(t)) => {
@@ -1351,97 +2004,6 @@ fn walk_flow(ctx: &Ctx, id: &str, entry: usize, flow: &[FlowBlock], depth: u8) -
                 }
             }
             FlowExit::Goes(next) => free.extend(next.iter().copied().filter(|n| !seen[*n])),
-        }
-    }
-}
-
-/// What stands behind a name in these blocks, for the question "did anything put a
-/// value here for this call".
-enum Def<'b> {
-    /// The marker a call writes over what it may have changed: no value. So is the selector
-    /// the unwinder leaves in a landing pad ([`crate::landing_pad::is_the_selector`]): it
-    /// lies in the register of an argument whether or not a call there passes one.
-    Clobber,
-    Copy(&'b str),
-    Phi(Vec<&'b str>),
-    Real,
-}
-
-fn defs_of(blocks: &[SsaBlock]) -> HashMap<&str, Def<'_>> {
-    defs_of_as(blocks, &BTreeSet::new())
-}
-
-/// [`defs_of`], with the versions in `no_value` read as a call's marker.
-fn defs_of_as<'b>(blocks: &'b [SsaBlock], no_value: &BTreeSet<&str>) -> HashMap<&'b str, Def<'b>> {
-    let mut defs = HashMap::new();
-    for b in blocks {
-        for p in &b.phis {
-            defs.insert(p.dst.as_str(), Def::Phi(p.inputs.iter().map(|i| i.value.as_str()).collect()));
-        }
-        for s in &b.stmts {
-            match &s.stmt {
-                MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => {
-                    defs.insert(dst.as_str(), Def::Clobber);
-                }
-                MicroStmt::Assign { dst, value } if no_value.contains(dst.as_str()) || crate::landing_pad::is_the_selector(value) => {
-                    defs.insert(dst.as_str(), Def::Clobber);
-                }
-                MicroStmt::Assign { dst, value: MicroExpr::Var(from) } => {
-                    defs.insert(dst.as_str(), Def::Copy(from.as_str()));
-                }
-                MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } => {
-                    defs.insert(dst.as_str(), Def::Real);
-                }
-                _ => {}
-            }
-        }
-    }
-    defs
-}
-
-/// Does a value stand behind this name? An entry value does only if it is a parameter:
-/// otherwise it is whatever the caller left in the register. A phi does if one of the
-/// paths into it brings one.
-fn holds_a_value(name: &str, defs: &HashMap<&str, Def<'_>>, params: &BTreeSet<String>) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut work = vec![name];
-    while let Some(n) = work.pop() {
-        if !seen.insert(n) {
-            continue;
-        }
-        match defs.get(n) {
-            Some(Def::Real) => return true,
-            Some(Def::Clobber) => {}
-            Some(Def::Copy(from)) => work.push(from),
-            Some(Def::Phi(inputs)) => work.extend(inputs.iter().copied()),
-            None => {
-                if params.contains(n) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// How many of a call's arguments to keep. A callee that says how many it takes says
-/// it; otherwise all up to the last one a value stands behind, and at least what the
-/// callee is known to read. Below the last one kept a hole stays a hole, since a
-/// position means a register: `f(rdi, rsi.3, rdx.2)` with `rsi.3` unset says the
-/// second register was passed and nothing here set it.
-///
-/// `carried` marks the positions whose register holds only what it held before an
-/// earlier call that left it: a value nothing set for this call. The lift hands every
-/// call the convention's registers, and a register a callee leaves holds a value at
-/// the next call whether or not it is passed: counted, `luaV_equalobj` was given 5
-/// where it takes 3. Where the callee's count is known, it decides.
-fn args_kept(takes: Takes, args: &[MicroExpr], carried: &[bool], defs: &HashMap<&str, Def<'_>>, params: &BTreeSet<String>) -> usize {
-    match takes {
-        Takes::Exactly(n) => n.min(args.len()),
-        Takes::AtLeast(n) => {
-            let hole = |i: usize, a: &MicroExpr| carried.get(i).copied().unwrap_or(false) || matches!(a, MicroExpr::Var(v) if !holds_a_value(v, defs, params));
-            let real = args.iter().enumerate().rposition(|(i, a)| !hole(i, a)).map_or(0, |i| i + 1);
-            real.max(n).min(args.len())
         }
     }
 }
@@ -1471,7 +2033,7 @@ fn args_of_stmt(s: &mut MicroStmt) -> Option<&mut Vec<MicroExpr>> {
 /// Give a printf-family call what its format asks for: registers by the convention, then
 /// the stack, where a push or a store into the outgoing area becomes the argument it is and
 /// stops printing as a write to a local. The format prints as its text at the call.
-fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw: &[SsaBlock], formats: &mut HashMap<u64, String>) {
+pub(crate) fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw: &[SsaBlock], formats: &mut HashMap<u64, String>) -> BTreeSet<(usize, usize)> {
     let snapshot = blocks.to_vec();
     let assigns = assigns_of(&snapshot);
     let raw_assigns = assigns_of(raw);
@@ -1483,6 +2045,7 @@ fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], ra
     let frame = sp.map(|sp| crate::ssa::frame_offsets(raw, sp, ctx.arch.pointer_size())).unwrap_or_default();
     let idom = crate::dom::idom_of(cfg);
     let mut used_stores: Vec<(usize, Va)> = Vec::new();
+    let mut settled = BTreeSet::new();
     let mut format_names: BTreeSet<String> = BTreeSet::new();
     for (bi, b) in snapshot.iter().enumerate() {
         for (si, s) in b.stmts.iter().enumerate() {
@@ -1494,7 +2057,15 @@ fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], ra
                 format_names.insert(v.clone());
             }
             let mut new_args: Vec<MicroExpr> = args[..fc.fixed - 1].to_vec();
-            new_args.push(if let MicroExpr::Var(v) = format_arg { assigns.get(v.as_str()).map_or_else(|| format_arg.clone(), |e| (*e).clone()) } else { format_arg.clone() });
+            // Through every copy: a format two calls share is kept in a saved register, and
+            // each call copies it from there.
+            let mut text = format_arg;
+            for _ in 0..8 {
+                let MicroExpr::Var(v) = text else { break };
+                let Some(made) = assigns.get(v.as_str()) else { break };
+                text = made;
+            }
+            new_args.push(text.clone());
             let raw_at = raw.get(bi).map_or(0, |r| raw_call_at(r, s.va));
             let call_sp = sp.and_then(|sp| version_before(raw, &idom, bi, raw_at, sp)).and_then(|v| frame.get(&v));
             for p in places(&layout, fc.fixed, &fc.conversions) {
@@ -1503,7 +2074,8 @@ fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], ra
                     Place::Float(i) => crate::ir::float_arg_registers(ctx)
                         .get(i)
                         .and_then(|r| version_before(&snapshot, &idom, bi, si, r))
-                        .map_or_else(|| MicroExpr::Unknown("vector argument".into()), MicroExpr::Var),
+                        // A `float` past the named parameters is passed as a `double`.
+                        .map_or_else(|| MicroExpr::Unknown("vector argument".into()), |v| crate::floats::passed_as(MicroExpr::Var(v), Some(64))),
                     Place::Stack(at, c) => {
                         let want = call_sp.map(|o| o + layout.shadow + at);
                         let found = want.zip(raw.get(bi)).and_then(|(want, r)| stored_argument(r, raw_at, &frame, want, &assigns, &raw_assigns));
@@ -1520,6 +2092,7 @@ fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], ra
             }
             if let Some(a) = args_of_stmt(&mut blocks[bi].stmts[si].stmt) {
                 *a = new_args;
+                settled.insert((bi, si));
             }
         }
     }
@@ -1550,6 +2123,7 @@ fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], ra
             }
         }
     }
+    settled
 }
 
 /// Where, in the raw form of a block, the call a statement at `va` makes stands. A call
@@ -1595,7 +2169,7 @@ fn settle_stack_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw:
     let loaded = crate::stack_args::loaded_offsets(raw, &frame);
     let idom = crate::dom::idom_of(cfg);
     let id = ctx_identity(ctx);
-    let depth = if id.is_some() { DEPTH } else { 1 };
+    let depth = depth(&id);
     let snapshot = blocks.to_vec();
     let assigns = assigns_of(&snapshot);
     let raw_assigns = assigns_of(raw);
@@ -1664,54 +2238,36 @@ fn settle_stack_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw:
     }
 }
 
-/// Cut every call's arguments in these blocks to what it is passed. The lift gave each
-/// the whole convention, because the instruction does not say, and on one C image 2 659
-/// of 3 121 calls printed more arguments than their callee has. In the IR the body is
-/// rendered from and not at print, so that every style and everything read off the
-/// rendered blocks agree; a pass that wants the convention reads the blocks before this.
-pub(crate) fn settle_call_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw: &[SsaBlock], params: &BTreeSet<String>, formats: &mut HashMap<u64, String>) {
+/// Give every call in these blocks what it is passed, on a convention that passes on the
+/// stack; where registers carry arguments [`crate::interface`] has done it. In the IR the
+/// body is rendered from and not at print, so that every style and everything read off the
+/// rendered blocks agree.
+pub(crate) fn settle_call_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw: &[SsaBlock], formats: &mut HashMap<u64, String>) {
+    if !abi_arg_regs(ctx).is_empty() {
+        return;
+    }
     settle_stack_args(ctx, cfg, blocks, raw);
     settle_format_calls(ctx, cfg, blocks, raw, formats);
     let id = ctx_identity(ctx);
-    let depth = if id.is_some() { DEPTH } else { 1 };
-    let snapshot = blocks.to_vec();
-    let defs = defs_of(&snapshot);
-    // Which positions of each call hold only what an earlier call left, read off the
-    // raw form, where the copy that says so still stands: of the call the statement
-    // at `va` makes, the last one at or before it ([`raw_call_at`]).
-    let kept = kept_through_a_call(raw);
-    let raw_defs = defs_of(raw);
-    let raw_defs_kept = defs_of_as(raw, &kept);
-    let carried = |bi: usize, va: Va| -> Vec<bool> {
-        let Some(r) = raw.get(bi) else { return Vec::new() };
-        let Some(MicroStmt::Call { args, .. }) = r.stmts.get(raw_call_at(r, va)).map(|s| &s.stmt) else { return Vec::new() };
-        args.iter()
-            .map(|a| matches!(a, MicroExpr::Var(v) if holds_a_value(v, &raw_defs, params) && !holds_a_value(v, &raw_defs_kept, params)))
-            .collect()
-    };
-    let settle = |target: &CallTarget, args: &mut Vec<MicroExpr>, carried: &[bool]| {
+    let depth = depth(&id);
+    let settle = |target: &CallTarget, args: &mut Vec<MicroExpr>| {
         // What its format asked for is what it was given, above.
         let formatted = name_and_body(cfg, target).0.is_some_and(|n| format_position(n).is_some()) && args.iter().any(|a| matches!(a, MicroExpr::Const { .. } | MicroExpr::AddrOf(_)));
-        if !matches!(target, CallTarget::Intrinsic(_)) && !formatted {
-            let takes = takes_of(ctx, id.as_deref(), callee_of(ctx, cfg, target), depth);
-            args.truncate(args_kept(takes, args, carried, &defs, params));
-            // More than the registers hold are on the stack, and nothing here reads them
-            // on a register convention: `ReadFile` printed four of its five as if they
-            // were all.
-            if let Takes::Exactly(n) = takes {
-                args.extend((args.len()..n).map(|k| MicroExpr::Unknown(format!("stack argument {k}"))));
-            }
+        if !matches!(target, CallTarget::Intrinsic(_)) && !formatted
+            && let Takes::Exactly(n) = takes_of(ctx, id.as_deref(), callee_of(ctx, cfg, target), depth)
+        {
+            args.truncate(n);
+            args.extend((args.len()..n).map(|k| MicroExpr::Unknown(format!("stack argument {k}"))));
         }
     };
-    for (bi, b) in blocks.iter_mut().enumerate() {
+    for b in blocks.iter_mut() {
         for s in &mut b.stmts {
-            let carried = if kept.is_empty() { Vec::new() } else { carried(bi, s.va) };
             if let MicroStmt::Call { target, args, .. } = &mut s.stmt {
-                settle(target, args, &carried);
+                settle(target, args);
             }
             s.stmt = crate::optimize::map_stmt_exprs(&s.stmt, &mut |e| match e {
                 MicroExpr::Call { target, mut args } => {
-                    settle(&target, &mut args, &carried);
+                    settle(&target, &mut args);
                     MicroExpr::Call { target, args }
                 }
                 other => other,
@@ -1720,7 +2276,7 @@ pub(crate) fn settle_call_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBl
         if let Some(c) = b.condition.take() {
             b.condition = Some(crate::optimize::map_expr(&c, &mut |e| match e {
                 MicroExpr::Call { target, mut args } => {
-                    settle(&target, &mut args, &[]);
+                    settle(&target, &mut args);
                     MicroExpr::Call { target, args }
                 }
                 other => other,
@@ -2484,6 +3040,31 @@ mod tests {
         let text = b.pseudo.join("\n");
         assert!(text.contains("/*lpNumberOfBytesRead*/ r9, /*lpOverlapped*/ /*stack argument 4*/)"), "{text}");
         assert!(b.quality < 1.0, "a body with an argument not read says so: {}", b.quality);
+    }
+
+    /// A program has functions of its own called `send` and `index`, and what they take is
+    /// what their bodies read: a library's prototype is for what is imported. Here `G`
+    /// reads its first argument alone, under names the library gives four and three.
+    #[test]
+    fn a_function_of_the_program_under_a_library_name_is_read_by_its_body() {
+        for (name, declared) in [("send", 4), ("memcpy", 3)] {
+            let mut f = vec![0xb9, 1, 0, 0, 0, 0xba, 2, 0, 0, 0, 0x41, 0xb8, 3, 0, 0, 0, 0x41, 0xb9, 4, 0, 0, 0];
+            call(&mut f, G);
+            f.push(0xc3);
+            let snap = image(f, READS_FIRST, RET);
+            let arch = X64::new();
+            let syms = Names(name);
+            let ctx = Ctx::new(&snap, &arch).with_symbols(&syms);
+            let imported = crate::prototypes::imported(&ctx, &format!("library!{name}")).expect("a library function");
+            assert_eq!(imported.params().count(), declared, "{name}");
+            let cfg = CfgPass.run(&ctx, CfgInput::new(Va(F), 0x100)).unwrap();
+            let text = DecompPass
+                .run(&ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() })
+                .unwrap()
+                .pseudo
+                .join("\n");
+            assert!(text.contains("(0x1)") && !text.contains("0x2"), "{name}: {text}");
+        }
     }
 
     /// A callee the prototype table names gives the width it is declared with, on any

@@ -21,6 +21,9 @@
 //! The name then changed again, from the offset as written to the slot's distance from
 //! one origin. `fixtures/slot_names.so` and `fixtures/slot_names_v2_annotations.json`,
 //! written by the released 0.3.9, are the same for that change.
+//!
+//! A word over the return address that is only read is a parameter now, `arg6` for `rsp + 8`
+//! and `arg7` for the next, and what was saved for the slot under it is on the parameter.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -158,8 +161,8 @@ fn an_earlier_key_with_both_slots_present_lands_on_neither_and_says_so() {
     assert_eq!(d["ok"], true, "{d}");
     let text = pseudo(&d);
     assert!(!text.contains("planted_both"), "applied to a slot it may not have meant:\n{text}");
-    assert!(text.contains("local_8") && text.contains("local_neg_8"), "{text}");
-    let says_so = |n: &str| n.contains("planted_both") && n.contains("`local_8`") && n.contains("`local_neg_8`");
+    assert!(text.contains("arg6") && text.contains("local_neg_8"), "{text}");
+    let says_so = |n: &str| n.contains("planted_both") && n.contains("`arg6`") && n.contains("`local_neg_8`");
     assert!(says_so(note(&d)), "the decompile names the key and both slots: {d}");
 
     let shown = p.run(&["annotate", "show", "--addr", BOTH, "--file", &image()]);
@@ -198,7 +201,7 @@ fn an_earlier_key_with_neither_slot_present_lands_nowhere() {
     let d = p.decomp(OTHER);
     assert_eq!(d["ok"], true, "{d}");
     let text = pseudo(&d);
-    assert!(text.contains("local_10") && !text.contains("planted_none"), "{text}");
+    assert!(text.contains("arg7") && !text.contains("planted_none"), "{text}");
     assert!(note(&d).contains("planted_none") && note(&d).contains("none of them"), "{d}");
 }
 
@@ -251,10 +254,10 @@ fn a_write_keeps_an_ambiguous_earlier_key_and_its_note() {
 #[test]
 fn an_ambiguous_earlier_key_survives_a_write_to_the_same_name() {
     let p = Project::with_v1_annotations("same");
-    let w = p.run(&["annotate", "var", "--file", &image(), "--addr", BOTH, "--var", "local_8", "--value", "fresh_above"]);
+    let w = p.run(&["annotate", "var", "--file", &image(), "--addr", BOTH, "--var", "arg6", "--value", "fresh_above"]);
     assert_eq!(w["ok"], true, "{w}");
     let rec = &p.stored()[BOTH];
-    assert_eq!(rec["var_names"]["local_8"], "fresh_above", "{rec}");
+    assert_eq!(rec["var_names"]["arg6"], "fresh_above", "{rec}");
     assert_eq!(rec["earlier_var_names"]["local_8"], "planted_both", "{rec}");
 
     let d = p.decomp(BOTH);
@@ -280,18 +283,18 @@ fn a_later_write_settles_an_earlier_key_once_the_image_disambiguates() {
     assert!(rec.get("earlier_var_names").is_none(), "{rec}");
 }
 
-/// A key written now is exact: `local_8` is the `+8` slot, though the function
+/// A key written now is exact: `arg6` is the `+8` slot, though the function
 /// has `-8` as well.
 #[test]
 fn a_key_written_now_is_exact() {
     let p = Project::new("v2", None);
-    let w = p.run(&["annotate", "var", "--file", &image(), "--addr", BOTH, "--var", "local_8", "--value", "written_now"]);
+    let w = p.run(&["annotate", "var", "--file", &image(), "--addr", BOTH, "--var", "arg6", "--value", "written_now"]);
     assert_eq!(w["ok"], true, "{w}");
     assert_eq!(p.stored()[BOTH]["var_key_version"], 3, "a record written now is version 3");
 
     let d = p.decomp(BOTH);
     let text = pseudo(&d);
-    assert!(text.contains("written_now") && text.contains("local_neg_8"), "`local_8` is +8 exactly:\n{text}");
+    assert!(text.contains("written_now") && text.contains("local_neg_8"), "`arg6` is +8 exactly:\n{text}");
     assert!(!note(&d).contains("written_now"), "{d}");
 }
 
@@ -344,7 +347,7 @@ fn a_name_of_a_slot_as_written_is_not_shown_on_the_slot_named_so_now() {
     assert!(rec.get("version_2_var_names").is_none(), "{rec}");
     assert_eq!(rec["version_2_var_types"]["local_8"], "unsigned long", "{rec}");
     let text = pseudo(&p.run(&["decomp", "pseudo", "--file", &file, "--addr", TWO_PLACES]));
-    assert!(text.contains("&late;") && text.contains("local_8 = 0x7;"), "{text}");
+    assert!(text.contains("fill(&late)") && text.contains("local_8 = 0x7;"), "{text}");
 }
 
 /// Where one place of the stack pointer addresses every slot, the offset as written is

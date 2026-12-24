@@ -40,7 +40,7 @@ pub(crate) fn is_the_selector(value: &MicroExpr) -> bool {
 }
 
 /// Is this a value the unwinder gives?
-fn is_the_unwinders(value: &MicroExpr) -> bool {
+pub(crate) fn is_the_unwinders(value: &MicroExpr) -> bool {
     match value {
         MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => name == EXCEPTION_OBJECT || is_the_selector(value),
         MicroExpr::Unknown(why) => why == STACK_POINTER_LEFT,

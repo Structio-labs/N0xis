@@ -92,9 +92,9 @@ fn a_kept_answer_is_read_and_only_for_its_image() {
     // Plant: `two` takes nothing, at every depth it was asked.
     let mut answers: Value = serde_json::from_str(&std::fs::read_to_string(&kept[0]).expect("read")).expect("json");
     let mut planted = 0;
-    for t in answers["takes"].as_array_mut().expect("takes") {
+    for t in answers["uses"].as_array_mut().expect("uses") {
         if t[0].as_u64() == Some(two) {
-            t[2] = serde_json::json!({ "Exactly": 0 });
+            t[2]["ints"]["read"] = 0.into();
             planted += 1;
         }
     }

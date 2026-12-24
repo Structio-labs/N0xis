@@ -255,6 +255,7 @@ fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments,
     let defs = defs_of(blocks);
     let mut seen: HashMap<&str, Bitset> = HashMap::new();
     let mut again: Vec<&str> = Vec::new();
+    let mut by_an_instruction: Vec<&str> = Vec::new();
     {
         let mut look = |v: &'b str, d: Bitset| note(&mut seen, &mut again, v, d);
         for b in blocks {
@@ -285,7 +286,7 @@ fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments,
                         };
                         read_bits(e, d, arguments, &mut look);
                     }
-                    MicroStmt::Unlifted { reads, .. } => reads.regs().iter().for_each(|r| look(r, EVERY)),
+                    MicroStmt::Unlifted { reads, .. } => by_an_instruction.extend(reads.regs().iter().map(String::as_str)),
                     MicroStmt::Return(None) | MicroStmt::Nop => {}
                 }
             }
@@ -293,6 +294,16 @@ fn looked_at<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, arguments: Arguments,
                 read_bits(c, EVERY, arguments, &mut look);
             }
         }
+    }
+    // An instruction with no form here says which registers it reads and not how much of
+    // each. `mov cl,1; lock cmpxchg [rdi],cl` wrote a byte for it: asked what a caller
+    // gives, the rest of `rcx` is not read for that.
+    for r in by_an_instruction {
+        let written = match defs.get(r) {
+            Some(Def::Value(e)) if arguments == Arguments::Unasked => partial_write(e, root(r)).map(|(_, kept, _)| !kept),
+            _ => None,
+        };
+        note(&mut seen, &mut again, r, written.unwrap_or(EVERY));
     }
     while let Some(v) = again.pop() {
         let d = seen[v];
@@ -650,6 +661,45 @@ fn into_calls<'b>(blocks: &'b [SsaBlock], from: &'b str, bits: Bitset) -> Vec<(&
         });
     }
     out
+}
+
+/// The values that decide one of `of`, whole: what is masked away before it gets there
+/// does not. A mask made in a register of its own is known here, since this is asked of
+/// the form before constants are propagated: `mov rax,0xffffffff00000000; and rax,rdx`
+/// is how an unoptimized `struct { float a, b; }` is put together, and it cuts away what
+/// it took of `rdx` two instructions later.
+pub(crate) fn decide<'b>(blocks: &'b [SsaBlock], of: impl Iterator<Item = &'b str>) -> std::collections::HashSet<String> {
+    let (mut values, mut phis) = (HashMap::new(), HashMap::new());
+    for b in blocks {
+        phis.extend(b.phis.iter().map(|p| (p.dst.as_str(), p)));
+        values.extend(b.stmts.iter().filter_map(|s| if let MicroStmt::Assign { dst, value } = &s.stmt { Some((dst.as_str(), value)) } else { None }));
+    }
+    let mut seen: HashMap<String, Bitset> = HashMap::new();
+    let mut again: Vec<String> = Vec::new();
+    let look = |v: &str, d: Bitset, seen: &mut HashMap<String, Bitset>, again: &mut Vec<String>| {
+        let have = seen.entry(v.to_string()).or_insert(0);
+        if *have | d != *have {
+            *have |= d;
+            again.push(v.to_string());
+        }
+    };
+    of.for_each(|v| look(v, EVERY, &mut seen, &mut again));
+    while let Some(v) = again.pop() {
+        let d = seen[&v];
+        if let Some(value) = values.get(v.as_str()) {
+            let known = crate::optimize::map_expr(value, &mut |e| match &e {
+                MicroExpr::Var(v) => match values.get(v.as_str()) {
+                    Some(c @ MicroExpr::Const { .. }) => (*c).clone(),
+                    _ => e,
+                },
+                _ => e,
+            });
+            read_bits(&known, d, Arguments::Unasked, &mut |x, d| look(x, d, &mut seen, &mut again));
+        } else if let Some(p) = phis.get(v.as_str()) {
+            p.inputs.iter().for_each(|i| look(&i.value, d, &mut seen, &mut again));
+        }
+    }
+    seen.into_iter().filter(|(_, d)| *d != 0).map(|(v, _)| v).collect()
 }
 
 /// The bits `blocks` look at of a value, what they pass to calls left out.

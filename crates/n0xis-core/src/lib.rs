@@ -23,6 +23,7 @@ mod decode;
 mod declared;
 mod demand;
 mod decomp;
+mod interface;
 mod deobfuscate;
 mod demangle;
 mod diff;
@@ -50,6 +51,7 @@ mod optimize;
 mod pointer;
 mod pointer_tail;
 mod profile;
+mod prototypes;
 mod provenance;
 mod render;
 mod scan;
@@ -145,7 +147,7 @@ pub use scan::{
     RegionState, ScanCriterion, ScanInput, ScanMatch, ScanPass, ScanReport, ScanState, ScanValue, Slot, ValueType, PREVIEW_LIMIT,
 };
 pub use signatures::{known_signature, KnownParam, KnownSignature};
-pub use frame::slots_named_as_written;
+pub use frame::{slot_names_of_parameters, slots_named_as_written};
 pub use slice::{SliceArtifact, SliceNode, slice};
 pub use ssa::{Phi, PhiInput, SsaArtifact, SsaBlock, SsaPass, SsaStmt};
 pub use structure::{StructuredOutput, structure};
@@ -210,6 +212,11 @@ pub struct Ctx<'a> {
     /// of the command: a graph built with it differs from one built without, and
     /// everything that lists a function's extent reads the one without.
     pub noreturn_on_demand: bool,
+    /// Whether lifting a function to SSA may ask what the functions it calls take and give.
+    /// The answer is read off *their* SSA form, so it is read off one that asks nothing
+    /// ([`Ctx::asking_nothing`]): with both the same, two functions that call each other
+    /// were lifted for each other without an end.
+    pub(crate) lift_asks_callees: bool,
     /// Recovered C++ vtable address → class name, from [`scan_msvc_rtti`] or
     /// [`scan_itanium_rtti`] (ROADMAP Phase 10 item 7), with the width of the
     /// slots in them. The frontend scans once and attaches the map so a pass can
@@ -367,6 +374,7 @@ impl<'a> Ctx<'a> {
             modules: None,
             noreturn: None,
             noreturn_on_demand: false,
+            lift_asks_callees: true,
             vtables: None,
             subclassed: None,
             eh: None,
@@ -391,6 +399,11 @@ impl<'a> Ctx<'a> {
         self.noreturn = Some(noreturn);
         self
     }
+    /// This context, for lifting a function whose callees are not asked about.
+    pub(crate) fn asking_nothing(&self) -> Self {
+        Ctx { lift_asks_callees: false, ..*self }
+    }
+
     /// Ask callees whether they come back (see the field docs).
     pub fn with_noreturn_on_demand(mut self) -> Self {
         self.noreturn_on_demand = true;

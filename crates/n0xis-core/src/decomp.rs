@@ -188,6 +188,24 @@ pub enum VarKind {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DecompPass;
 
+/// `offered` with every call given what it passes ([`crate::interface`]), a printf-family
+/// one by its format. On a convention that passes on the stack the calls are settled after
+/// propagation ([`crate::callee::settle_call_args`]).
+fn with_arguments(ctx: &Ctx, cfg: &CfgArtifact, offered: &crate::ssa::SsaArtifact, formats: &mut HashMap<u64, String>) -> crate::ssa::SsaArtifact {
+    let mut ssa = offered.clone();
+    if let Some(own) = offered.raw_flow.own {
+        let by_format = crate::callee::settle_format_calls(ctx, cfg, &mut ssa.blocks, &offered.blocks, formats);
+        crate::interface::give_calls_their_arguments(ctx, cfg, &mut ssa.blocks, &offered.raw_flow, &own, &by_format);
+        // The store and the format's register that became arguments are gone, and a value is
+        // only written where it is used when that is the next statement.
+        for block in &mut ssa.blocks {
+            block.stmts.retain(|s| !matches!(s.stmt, n0xis_arch::MicroStmt::Nop));
+        }
+        crate::stack_args::keep_words(ctx, cfg, &mut ssa.blocks, &offered.raw_flow, own.words);
+    }
+    ssa
+}
+
 impl Pass for DecompPass {
     type In = DecompInput;
     type Out = PseudoFunction;
@@ -200,8 +218,18 @@ impl Pass for DecompPass {
         let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, input.cfg)?;
         let cfg = crate::landing_pad::with_an_entry_of_their_own(ctx, cfg);
 
-        let mut ssa = SsaPass.run(ctx, cfg.clone())?;
-        let unlifted = count_unlifted(&ssa.blocks);
+        // Every call as the lift has it, with all the convention's argument registers: what
+        // the function takes is read off this form, by the same reading as its callers do.
+        let mut offered = SsaPass.run(ctx, cfg.clone())?;
+        let unlifted = count_unlifted(&offered.blocks);
+        let mut format_strings = HashMap::new();
+        crate::stack_args::name_words(ctx, &mut offered.blocks, &offered.raw_flow);
+        if !crate::typeinfer::abi_arg_regs(ctx).is_empty() {
+            let read = OptimizePass.run(ctx, offered.clone())?;
+            offered.raw_flow.own = Some(crate::callee::own_uses(ctx, &cfg, &read.blocks, &read.raw_flow));
+        }
+        let settled = offered.raw_flow.own.is_some();
+        let mut ssa = with_arguments(ctx, &cfg, &offered, &mut format_strings);
         // Recovered locals/struct-fields/signature (ROADMAP Phase 4) are
         // always computed from the *optimized* form for analysis quality —
         // propagation/DCE resolve pointer origins that raw SSA leaves as
@@ -280,17 +308,18 @@ impl Pass for DecompPass {
         // resolved.
         let mut devirtualized = crate::devirt::devirtualize(ctx, &mut ssa.blocks, &types);
         if !devirtualized.is_empty() {
+            // A callee that is known now says what it takes.
+            crate::devirt::devirtualize(ctx, &mut offered.blocks, &types);
+            ssa = with_arguments(ctx, &cfg, &offered, &mut format_strings);
             // The same dispatch appears at several sites; report each once.
             devirtualized.sort_by(|a, b| (a.method.0, a.slot).cmp(&(b.method.0, b.slot)).then_with(|| a.class.cmp(&b.class)));
             devirtualized.dedup_by(|a, b| a.method == b.method && a.slot == b.slot && a.class == b.class);
             opt = OptimizePass.run(ctx, ssa.clone())?;
         }
 
-        let params: std::collections::BTreeSet<String> = types.signature.entries().map(|(entry, _)| entry).collect();
-        let mut format_strings = HashMap::new();
         let raw = ssa.blocks.clone();
-        crate::callee::settle_call_args(ctx, &cfg, &mut ssa.blocks, &raw, &params, &mut format_strings);
-        crate::callee::settle_call_args(ctx, &cfg, &mut opt.blocks, &raw, &params, &mut format_strings);
+        crate::callee::settle_call_args(ctx, &cfg, &mut ssa.blocks, &raw, &mut format_strings);
+        crate::callee::settle_call_args(ctx, &cfg, &mut opt.blocks, &raw, &mut format_strings);
         let returned = opt.raw_flow.returns.defines.filter(|d| !d.whole).map_or(n0xis_arch::Bits::MAX, |d| d.bits);
         crate::optimize::drop_unseen_bits(&mut opt.blocks, ctx.arch.stack_pointer(), crate::demand::Returned::of(opt.float_return, returned));
         let stack_params = types.signature.params.iter().filter(|p| p.reg.is_empty()).count();
@@ -315,6 +344,15 @@ impl Pass for DecompPass {
                 _ => ssa.raw_flow.slots.clone(),
             })
             .with_types(&types);
+        let mut by_body = std::collections::HashSet::new();
+        for c in &cfg.callsites {
+            if let (Some(va), Some(name)) = (c.target, c.target_name.as_deref())
+                && crate::callee::listed_prototype(ctx, name, Some(va)).is_none()
+            {
+                by_body.insert(va.0);
+            }
+        }
+        names = names.with_known_by_body(by_body);
         // A devirtualized callee is not in `cfg.callsites` (the CFG saw an
         // indirect branch), so its name has to be injected here or the call
         // would render `sub_XXXX` despite having just been resolved.
@@ -386,7 +424,7 @@ impl Pass for DecompPass {
         // over pretty, the same rule the vtable naming follows. Scans both the raw
         // and optimized IR so a string used only in dead code still resolves.
         let numbers_are_numbers = ctx.image.is_some_and(|i| !i.runs_where_stated());
-        names = names.with_addresses_only_where_formed(numbers_are_numbers);
+        names = names.with_addresses_only_where_formed(numbers_are_numbers).with_settled_arguments(settled);
         if let Some(image) = ctx.image {
             names = names.with_float_constants(crate::floats::FloatConstants::of(&[&ssa.blocks, &opt.blocks], image));
         }
@@ -605,7 +643,8 @@ fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, n
         // ABI nothing is measured, and seven of ten functions on a purpose-built
         // 32-bit target were told they take no arguments while taking one to
         // three. The notation for "I did not find out" already exists; use it.
-        if sig.params_known { "void".to_string() } else { String::new() }
+        // One that only takes unnamed arguments is C23's `(...)`.
+        if sig.variadic { "...".to_string() } else if sig.params_known { "void".to_string() } else { String::new() }
     } else {
         sig.params
             .iter()
@@ -616,6 +655,7 @@ fn format_signature(unnamed: crate::UnnamedFunction, sig: &RecoveredSignature, n
                 let sep = if tyname.ends_with('*') { "" } else { " " };
                 format!("{tyname}{sep}{}", p.name)
             })
+            .chain(sig.variadic.then(|| "...".to_string()))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -2190,7 +2230,7 @@ mod tests {
             DecompStyle::Ssa,
         );
         let call = f.pseudo.iter().find(|l| l.contains("(*rax")).unwrap_or_else(|| panic!("no call in {:#?}", f.pseudo));
-        assert!(call.trim().ends_with("(*rax.1)(rcx, rdx);"), "exactly the two arguments the code passes: {call}");
+        assert!(call.trim().ends_with("(*rax.1)(/* maybe: rcx, rdx */);"), "the two arguments the code passes, and no third: {call}");
     }
 
     /// `movsd xmm0,[rsi]; aesenc xmm0,xmm1; movsd [rdi],xmm0` stores what
@@ -2937,14 +2977,14 @@ mod tests {
         // A demangled C++ name already carries return type + real parameters;
         // wrapping it produced the garbled
         // `uint32_t <full-prototype>(uint64_t rcx, …)` seen on MSVC exports.
-        let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
+        let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 };
         let name = "unsigned short __cdecl SomeLib::ReadValue(struct SomeLib::SomeFile *, unsigned int, unsigned int)";
         assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1940)), &sig, Some(name), None), name);
     }
 
     #[test]
     fn a_paren_inside_a_name_is_not_its_parameter_list() {
-        let sig = RecoveredSignature { params: Vec::new(), ret: ReturnType::Void, ret_registers: Vec::new(), params_known: true };
+        let sig = RecoveredSignature { params: Vec::new(), ret: ReturnType::Void, ret_registers: Vec::new(), params_known: true, variadic: false, stack_from: 0 };
         let printed = |name: &str| format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &sig, Some(name), None);
         for name in [
             "<app::Handler as app::IntoConfigs<T, ()>>::run_if",
@@ -2969,7 +3009,7 @@ mod tests {
     fn a_plain_symbol_name_without_args_still_gets_the_recovered_signature() {
         // A plain C export (no parenthesized arg list) keeps the recovered
         // `ret name(params)` rendering — only a full prototype is verbatim.
-        let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
+        let sig = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 };
         assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &sig, Some("Compress"), None), "void Compress(void)");
     }
 
@@ -3090,9 +3130,9 @@ mod tests {
     /// while taking one to three.
     #[test]
     fn an_unmeasured_parameter_list_renders_as_unspecified_not_as_none() {
-        let unknown = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: false };
+        let unknown = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: false, variadic: false, stack_from: 0 };
         assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &unknown, Some("f"), None), "void f()");
-        let none = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true };
+        let none = RecoveredSignature { params: vec![], ret: ReturnType::Void, ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 };
         assert_eq!(format_signature(crate::UnnamedFunction::Address(Va(0x1000)), &none, Some("f"), None), "void f(void)");
     }
 

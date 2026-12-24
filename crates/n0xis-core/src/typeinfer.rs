@@ -39,7 +39,7 @@ use serde::Serialize;
 
 use crate::ir::CfgArtifact;
 use crate::frame::SlotNames;
-use crate::signatures::{known_signature, KnownSignature};
+use crate::signatures::KnownSignature;
 use crate::ssa::SsaBlock;
 use crate::{Ctx, CoreError, Pass};
 use crate::{CfgInput, CfgPass, OptimizePass, SsaPass};
@@ -193,6 +193,13 @@ pub struct RecoveredSignature {
     /// one and three arguments.
     #[serde(default)]
     pub params_known: bool,
+    /// It keeps arguments past `params` for `va_arg` to find, as many as each call passes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub variadic: bool,
+    /// The number the first parameter on the stack goes by: none on a stack convention, and
+    /// after the registers' on another.
+    #[serde(skip)]
+    pub stack_from: usize,
 }
 
 impl RecoveredSignature {
@@ -202,7 +209,7 @@ impl RecoveredSignature {
     /// stack parameter has no register, and keyed by an empty one every stack
     /// parameter was `.0`, the same name, and none of them was a parameter to the body.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (String, &ParamInfo)> {
-        let mut stack = 0;
+        let mut stack = self.stack_from;
         self.params.iter().map(move |p| {
             if p.reg.is_empty() {
                 stack += 1;
@@ -882,25 +889,25 @@ fn scalar_fp_type(name: &str) -> Option<CType> {
 /// The width of a floating-point **parameter**, from the scalar FP operation
 /// that consumes it: `subss xmm0,xmm1` says `float`, `addsd` says `double`.
 ///
-/// [`scalar_fp_type`] names an intrinsic's *result*; for an operand that is the
-/// same type for every scalar FP arithmetic or move, and **not** for a
-/// conversion — `cvtss2sd` produces a `double` from a `float`, so reading its
-/// suffix would type the operand as exactly what it is not. Conversions are
-/// skipped rather than guessed at.
+/// What an operation reads its operands as is [`crate::floats::operand_bits`]'s to say: of
+/// a comparison, `comiss` alone in a body, as of arithmetic, and of a conversion the type
+/// it is *from*. A move is named after the width it moves ([`scalar_fp_type`]).
 ///
 /// `None` when nothing in the body says so: the argument register names the
 /// ABI slot, not the width, and the caller falls back rather than inventing.
-fn float_param_width(blocks: &[SsaBlock], entry_var: &str) -> Option<CType> {
-    fn scan(e: &MicroExpr, entry_var: &str, out: &mut Option<CType>) {
+pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<Bits> {
+    fn scan(e: &MicroExpr, entry_var: &str, out: &mut Option<Bits>) {
         match e {
             MicroExpr::Call { target, args } => {
                 if let CallTarget::Intrinsic(name) = target {
                     let bare = name.trim_start_matches('_').trim_start_matches('v');
-                    if !bare.starts_with("cvt")
-                        && args.iter().any(|a| matches!(a, MicroExpr::Var(v) if v == entry_var))
-                        && out.is_none()
-                    {
-                        *out = scalar_fp_type(name);
+                    let reads = args.iter().any(|a| crate::ssa::copied_var(a) == Some(entry_var));
+                    if reads && out.is_none() {
+                        let converts = bare.starts_with("cvt");
+                        let moved = || if converts { None } else { scalar_fp_type(name).map(|t| t.bits) };
+                        // Two `float`s of one structure go through `addps` together.
+                        let packed = !converts && (bare.ends_with("ps") || bare.ends_with("pd"));
+                        *out = if packed { None } else { crate::floats::operand_bits(name).or_else(moved) };
                     }
                 }
                 if let CallTarget::Indirect(t) = target {
@@ -966,6 +973,70 @@ fn infer_expr_type(e: &MicroExpr, word: Bits) -> CType {
 /// 32-bit lane out of that register is a `float` and a 64-bit one a `double`.
 fn floating(bits: Bits) -> CType {
     CType { bits, signed: true, name: Some(if bits == 32 { "float" } else { "double" }.to_string()) }
+}
+
+/// How wide the floating-point number is that a function returns in the vector register,
+/// by what computed it, back through copies and joins; `double` where nothing says.
+/// `given` answers for a call, and for a register as the function was given it.
+pub(crate) fn float_return_bits(blocks: &[SsaBlock], given: &dyn Fn(&MicroExpr) -> Option<Bits>) -> Bits {
+    let mut made: BTreeMap<&str, Vec<&MicroExpr>> = BTreeMap::new();
+    let mut joined: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut work: Vec<&MicroExpr> = Vec::new();
+    for b in blocks {
+        for p in &b.phis {
+            joined.insert(&p.dst, p.inputs.iter().map(|i| i.value.as_str()).collect());
+        }
+        for s in &b.stmts {
+            match &s.stmt {
+                MicroStmt::Assign { dst, value } => made.entry(dst).or_default().push(value),
+                MicroStmt::Return(Some(e)) => work.push(e),
+                _ => {}
+            }
+        }
+    }
+    let called: BTreeMap<&str, Option<Bits>> = blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match &s.stmt {
+            MicroStmt::Call { target, ret: Some(r), .. } => Some((r.as_str(), given(&MicroExpr::Call { target: target.clone(), args: Vec::new() }))),
+            _ => None,
+        })
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    while let Some(e) = work.pop() {
+        let bits = match e {
+            MicroExpr::Var(v) => {
+                let mut names = vec![v.as_str()];
+                let mut found = None;
+                while let Some(v) = names.pop() {
+                    if !seen.insert(v) {
+                        continue;
+                    }
+                    names.extend(joined.get(v).into_iter().flatten());
+                    work.extend(made.get(v).into_iter().flatten());
+                    found = found.or_else(|| called.get(v).copied().flatten()).or_else(|| if v.ends_with(".0") { given(&MicroExpr::Var(v.to_string())) } else { None });
+                }
+                found
+            }
+            MicroExpr::Load { bits, .. } | MicroExpr::Const { bits, .. } => Some(*bits),
+            MicroExpr::Cast { bits: 32, .. } => Some(32),
+            MicroExpr::Cast { expr, .. } => {
+                work.push(expr);
+                None
+            }
+            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) | MicroExpr::Select { a: l, b: r, .. } => {
+                work.extend([l.as_ref(), r.as_ref()]);
+                None
+            }
+            MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => crate::floats::result_bits(name).or_else(|| scalar_fp_type(name).map(|t| t.bits)),
+            MicroExpr::Call { .. } => given(e),
+            _ => None,
+        };
+        if let Some(bits @ (32 | 64)) = bits {
+            return bits;
+        }
+    }
+    64
 }
 
 fn recover_return_type(
@@ -1044,8 +1115,7 @@ fn callee_return_types(ctx: &Ctx, cfg: &CfgArtifact) -> BTreeMap<Va, CType> {
         .filter_map(|c| {
             let target = c.target?;
             let name = c.target_name.as_deref()?;
-            let bare = name.rsplit('!').next().unwrap_or(name);
-            if let Some(sig) = known_signature(bare) {
+            if let Some(sig) = crate::callee::listed_prototype(ctx, name, Some(target)) {
                 return Some((target, CType::named(sig.ret?)));
             }
             let declared = crate::declared::declared_at(ctx, target)?;
@@ -1087,14 +1157,13 @@ fn known_sig_for_call(
 /// `LPCWSTR`. First hit wins: this is an advisory *display* type, not a fact
 /// driving further inference (sound-over-complete keeps it out of the analysis
 /// substrate).
-fn param_api_types(cfg: &CfgArtifact, blocks: &[SsaBlock]) -> BTreeMap<String, &'static str> {
+fn param_api_types(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock]) -> BTreeMap<String, &'static str> {
     let sig_by = |pick: fn(&crate::ir::Callsite) -> Option<Va>| -> BTreeMap<u64, &'static KnownSignature> {
         cfg.callsites
             .iter()
             .filter_map(|c| {
                 let name = c.target_name.as_deref()?;
-                let bare = name.rsplit('!').next().unwrap_or(name);
-                Some((pick(c)?.get(), known_signature(bare)?))
+                Some((pick(c)?.get(), crate::callee::listed_prototype(ctx, name, c.target)?))
             })
             .collect()
     };
@@ -1563,8 +1632,7 @@ fn user_callee_arg_types(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock]) -> B
         .callsites
         .iter()
         .filter_map(|c| {
-            let bare = c.target_name.as_deref()?.rsplit('!').next().unwrap_or_default();
-            known_signature(bare).and(c.target)
+            crate::callee::listed_prototype(ctx, c.target_name.as_deref()?, c.target).and(c.target)
         })
         .collect();
 
@@ -1671,7 +1739,9 @@ fn infer_with(
     // An instance method takes `this` whether its body reads it or not
     // ([`crate::declared::this_register`]): the declaration states the slot.
     let declared_this = crate::declared::this_register(ctx, cfg.start).and_then(|r| arg_regs.iter().position(|a| *a == r));
-    let arity = recover_arity(&used, &arg_regs).max(declared_this.map_or(0, |i| i + 1));
+    // And a variadic one its named parameters, read or not.
+    let uses = crate::callee::own_uses(ctx, cfg, blocks, flow);
+    let arity = recover_arity(&used, &arg_regs).max(declared_this.map_or(0, |i| i + 1)).max(uses.taken_unread());
     // On a stack-argument ABI — i386 `cdecl`/`stdcall` — no register carries an
     // argument, so `recover_arity` can only ever answer zero and the signature
     // then *states* `(void)` for a function that plainly has parameters. A
@@ -1713,7 +1783,7 @@ fn infer_with(
     // parameter types of the *user* functions this one calls: whole-program type
     // propagation across the call boundary (a callee that takes a `void *` types
     // the caller's argument `void *`). A known signature wins on conflict.
-    let mut api_types: BTreeMap<String, String> = param_api_types(cfg, blocks).into_iter().map(|(k, v)| (k, v.to_string())).collect();
+    let mut api_types: BTreeMap<String, String> = param_api_types(ctx, cfg, blocks).into_iter().map(|(k, v)| (k, v.to_string())).collect();
     if deep {
         for (var, ty) in user_callee_arg_types(ctx, cfg, blocks) {
             api_types.entry(var).or_insert(ty);
@@ -1749,6 +1819,8 @@ fn infer_with(
         this_param: &this_param,
         word: word_bits(ctx),
     };
+    // What the interface says of it, and `double` where nothing does.
+    let float_width = |at: usize| floating(uses.float_bits(at).unwrap_or(64));
     let params: Vec<ParamInfo> = match stack_arity {
         // Stack arguments have no register to key an SSA name on, so the type
         // stays the ABI's default width rather than being guessed from a
@@ -1771,12 +1843,13 @@ fn infer_with(
             // parameter that is not there.
             // The position a declared `this` holds is the integer register's,
             // whatever the body reads of the float register beside it.
-            (0..arity.max(float_arity))
+            // A word of the stack is the fifth position or a later one.
+            (0..if uses.words > 0 { arg_regs.len() } else { arity.max(float_arity) })
                 .map(|i| match float_arg_regs.get(i) {
                     Some(&f) if used.contains(&format!("{f}.0")) && declared_this != Some(i) => ParamInfo {
                         reg: f,
                         name: f.to_string(),
-                        ty: float_param_width(blocks, &format!("{f}.0")).unwrap_or_else(|| floating(64)),
+                        ty: float_width(i),
                     },
                     _ => {
                         let reg = arg_regs.get(i).copied().unwrap_or("");
@@ -1797,19 +1870,38 @@ fn infer_with(
                 let pname = format!("{reg}.0");
                 ParamInfo { reg, name: reg.to_string(), ty: param_ctype(&pname, &evidence) }
             })
-            .chain(float_arg_regs[..float_arity].iter().map(|&reg| ParamInfo {
+            .chain(float_arg_regs[..float_arity].iter().enumerate().map(|(i, &reg)| ParamInfo {
                 reg,
                 name: reg.to_string(),
-                ty: float_param_width(blocks, &format!("{reg}.0")).unwrap_or_else(|| floating(64)),
+                ty: float_width(i),
             }))
             .collect(),
     };
+
+    // The words past the registers, on a convention that has both.
+    let mut params = params;
+    if let Some(past) = crate::stack_args::Past::of(ctx) {
+        params.extend((0..uses.words).map(|k| ParamInfo {
+            reg: "",
+            name: crate::stack_args::arg_name(past.regs + k),
+            ty: uses.word_bits(k).map_or_else(|| param_ctype(&past.entry(k), &evidence), floating),
+        }));
+    }
 
     let callee_rets = callee_return_types(ctx, cfg);
     let entry_ret = crate::ir::abi_return_register(ctx).map(|r| format!("{r}.0"));
     let gives = if float_return { crate::callee::Gives::Value } else { crate::callee::function_gives(ctx, cfg, flow) };
     let defines = if float_return { None } else { crate::callee::function_defines(ctx, cfg, flow) };
+    let float_return_width = || {
+        float_return_bits(blocks, &|e| match e {
+            MicroExpr::Call { target, .. } => crate::callee::float_result(ctx, cfg, target),
+            MicroExpr::Var(v) => float_arg_regs.iter().position(|r| v.strip_suffix(".0") == Some(*r)).and_then(|i| uses.float_bits(i)),
+            _ => None,
+        })
+    };
     let ret = recover_return_type(blocks, &callee_rets, word_bits(ctx), float_return, entry_ret.as_deref(), gives, defines);
+    let passed_on = if float_return { None } else { crate::callee::passes_on_a_float(ctx, cfg, flow) };
+    let ret = passed_on.or_else(|| float_return.then(float_return_width)).map_or(ret, |bits| ReturnType::Known(floating(bits)));
     // What the image declares for this function outranks what its returns show
     // (`crate::declared`); a type it gives no width for leaves the code's answer.
     let ret = crate::declared::declared_at(ctx, cfg.start)
@@ -1825,7 +1917,7 @@ fn infer_with(
         Vec::new()
     };
 
-    TypeArtifact { locals, structs, signature: RecoveredSignature { params, ret, ret_registers, params_known } }
+    TypeArtifact { locals, structs, signature: RecoveredSignature { params, ret, ret_registers, params_known, variadic: uses.variadic, stack_from: arg_regs.len() } }
 }
 
 #[cfg(test)]
