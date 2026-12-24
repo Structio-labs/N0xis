@@ -37,6 +37,12 @@ fn lane(name: &str) -> Option<Bits> {
     }
 }
 
+/// A fused multiply-add, whose three operands stand as the instruction has them: the
+/// first is the destination, and what a scalar one keeps is its.
+fn is_fused(name: &str) -> bool {
+    ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|p| name.starts_with(p))
+}
+
 /// `__movsd(kept, value)` and `__movss`: the low lane of `value` under the rest of
 /// `kept`. Its two operands and the width of the lane.
 pub fn lane_merge(e: &MicroExpr) -> Option<(&MicroExpr, &MicroExpr, Bits)> {
@@ -65,7 +71,7 @@ pub fn scalar_result(name: &str, alone: bool) -> Option<Bits> {
         Some(VectorForm::Scalar) if !alone => lane(m),
         Some(VectorForm::ScalarOf) => lane(m),
         _ if m.starts_with("cvtsi2s") => lane(m),
-        _ if !alone && ["fcmpmask_", "fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|p| m.starts_with(p)) => lane(m),
+        _ if !alone && (m.starts_with("fcmpmask_") || is_fused(m)) => lane(m),
         _ => None,
     }
 }
@@ -109,6 +115,8 @@ pub fn vector_reads(name: &str, args: &[MicroExpr], at: usize, demanded: u128) -
             Some(of) => (0..4).filter(|i| demanded >> (32 * i) & low(32) != 0).fold(above, |d, i| d | low(32) << (32 * (of >> (2 * i) & 3))),
             None => EVERY,
         },
+        "movddup" => above | low(64),
+        _ if is_fused(m) => lane(m).map_or(EVERY, over_first),
         _ if m.starts_with("fcmp_") => lane(m).map_or(EVERY, low),
         _ if m.starts_with("fcmpmask_") => lane(m).map_or(EVERY, over_first),
         _ => match interleaved(m) {

@@ -45,7 +45,7 @@ HELD = {  # kinds, source return bits (0 void), returns a string
     "h_isqrt": ("v", 32), "h_clamp": ("vvv", 32), "h_bsearch": ("Snn", 64), "h_isort": ("bn", 0), "h_bitrev": ("v", 32), "h_atol": ("s", 64), "h_hexval": ("v", 32), "h_utf8len": ("c", 32), "h_sum32": ("bn", 64), "h_max32": ("bn", 32),
     "h_struct": ("b", 64), "h_struct_set": ("bv", 0), "h_day": ("n", 32), "h_fall": ("vv", 32), "h_trace": ("bm", 64), "h_div10": ("v", 32), "h_mod7": ("v", 32), "h_udiv1000": ("v", 32), "h_rotl": ("vv", 32), "h_cmp3": ("vv", 32), "h_abs": ("v", 32),
     "h_satadd": ("vv", 32), "h_toupper": ("c", 8), "h_ispow2": ("v", 32), "h_bswap": ("v", 64), "h_count_eq": ("Bnc", 32), "h_fill16": ("bnc", 0), "h_collatz": ("v", 64), "h_call3": ("vv", 32), "h_call_loop": ("v", 32), "h_table": ("v", 32), "h_name": ("n", 64),
-    "ln_int_d": ("bv", 0), "ln_long_d": ("bv", 0), "ln_int_f": ("bv", 0), "ln_widen": ("b", 0), "ln_narrow": ("b", 0), "ln_root_d": ("b", 0), "ln_root_f": ("b", 0), "ln_sum_d": ("b", 0), "ln_sum_f": ("b", 0), "ln_move_d": ("b", 0), "ln_move_f": ("b", 0), "ln_move_q": ("b", 0), "ln_upper": ("bv", 64), "ln_low": ("bv", 64), "ln_alone": ("bv", 0), "ln_loaded": ("bv", 0), "ln_loop": ("bv", 0), "ln_choice": ("bv", 0),
+    "ln_int_d": ("bv", 0), "ln_long_d": ("bv", 0), "ln_int_f": ("bv", 0), "ln_vex_int_d": ("bv", 0), "ln_vex_int_f": ("bv", 0), "ln_widen": ("b", 0), "ln_narrow": ("b", 0), "ln_root_d": ("b", 0), "ln_root_f": ("b", 0), "ln_sum_d": ("b", 0), "ln_sum_f": ("b", 0), "ln_move_d": ("b", 0), "ln_move_f": ("b", 0), "ln_move_q": ("b", 0), "ln_upper": ("bv", 64), "ln_low": ("bv", 64), "ln_alone": ("bv", 0), "ln_loaded": ("bv", 0), "ln_loop": ("bv", 0), "ln_choice": ("bv", 0),
     "at_xadd8": ("bv", 64), "at_xadd16": ("bv", 64), "at_xadd32": ("bv", 64), "at_xadd64": ("bv", 64), "at_xsub32": ("bv", 64), "at_add_new32": ("bv", 64), "at_add_only32": ("bv", 0), "at_release": ("b", 64), "at_swap8": ("bv", 64), "at_swap32": ("bv", 64), "at_swap64": ("bv", 64), "at_store32": ("bv", 0), "at_store_then_swap": ("bv", 64), "at_cas32": ("bvv", 64), "at_cas64": ("bvv", 64), "at_cas_seen32": ("bvv", 64), "at_cas_found32": ("bv", 64), "at_mul32": ("bv", 64), "at_max64": ("bv", 64), "at_and32": ("bv", 64), "at_or_test64": ("bv", 64), "at_xor8": ("bv", 64), "at_nand16": ("bv", 64)}
 SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c"}
 LIBS = [("emu", "gcc", "-O1"), ("emu_fp", "gcc", "-O1"), ("emu_calls", "gcc", "-O1"), ("emu_switch", "gcc", "-O1"), ("emu_simd", "gcc", "-O1"),
@@ -638,6 +638,10 @@ def jobs(outdir, discovered):
         syms = dynsyms(so)
         by, table = load_bodies(outdir, lib, discovered[lib])
         for fn, sig in source_fns(SRC[s]).items():
+            # Without its row a function that takes a buffer is called with numbers: the
+            # source and any printed body fail alike, and that counts as the same.
+            if s in ("atomics", "lanes") and fn not in HELD:
+                sys.exit(f"{fn}: no row in HELD says what it takes")
             kinds, bits = HELD.get(fn, ("v" * 4, 64))
             js.append(("SRC", lib, fn, sig, SRC[s], kinds, bits, so, f"{outdir}/runs/source/{lib}/{fn}"))
             row = by.get(syms.get(fn))

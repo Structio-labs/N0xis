@@ -46,6 +46,7 @@ static inline R128 __movss(R128 a,R128 b){return (a>>32<<32)|(uint32_t)b;}
 static inline R128 __movq(R128 a){return (uint64_t)a;}
 static inline R128 __cvtsi2ss_(int64_t x){return bh_f2b((float)x);}
 #define __cvtsi2ss(x) __cvtsi2ss_((int64_t)(x))
+#define __vcvtsi2ss(x) __cvtsi2ss(x)
 #define __unpcklpd(a,b) __punpcklqdq(a,b)
 #define __unpckhpd(a,b) __punpckhqdq(a,b)
 /* Half a register: to memory, one operand, the half it stores; into a register, two. */
@@ -62,6 +63,7 @@ static inline R128 bh_movh2(R128 a,R128 b){return (b<<64)|(uint64_t)a;}
 static inline R128 __movhlps(R128 a,R128 b){return bh_lo(a,(uint64_t)(b>>64));}
 static inline R128 __cvtsi2sd_(int64_t x){return bh_d2b((double)x);}
 #define __cvtsi2sd(x) __cvtsi2sd_((int64_t)(x))
+#define __vcvtsi2sd(x) __cvtsi2sd(x)
 static inline int64_t __cvttsd2si(R128 a){return _mm_cvttsd_si64(_mm_castsi128_pd(_mm_set_epi64x(0,(int64_t)(uint64_t)a)));}
 static inline uint32_t __cvttsd2si32(R128 a){return (uint32_t)_mm_cvttsd_si32(_mm_castsi128_pd(_mm_set_epi64x(0,(int64_t)(uint64_t)a)));}
 static inline R128 __cvtsd2ss(R128 a){return bh_f2b((float)bh_b2d((uint64_t)a));}

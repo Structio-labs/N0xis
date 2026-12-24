@@ -490,15 +490,7 @@ says = "A vector instruction this tool knows is lifted in its legacy and its VEX
 oracle = "the processor running the same bytes; the list of forms comes from walking the encoding space, not from the lift"
 status = "verified"
 test = ["a_vector_instruction_is_lifted_in_both_spellings_or_in_neither", "a_vector_instruction_computes_what_the_processor_computes"]
-measured = "2026-12-23. Half pairs 51 -> 0. 350 instructions, 19 472 answers, none wrong but `decomp.vex-integer-conversion`. Named by the test as answered by nothing here: broadcasts, the half-precision conversions, the fused multiply-adds, `insertps`, `vpblendd`, `vpermil*`, the approximate reciprocals. One processor (AMD, family 17h); no other maker's was asked."
-
-[[claim]]
-id = "decomp.vex-integer-conversion"
-layer = "the lift"
-says = "`vcvtsi2sd` and `vcvtsi2ss` print the number alone, where the upper part of the register comes from the middle operand; a body that reads that part is wrong and does not say so."
-oracle = "the processor running the same bytes"
-status = "false"
-measured = "2026-12-23: held as a known gap by `a_vector_instruction_computes_what_the_processor_computes`, which fails once it is closed. The legacy spelling is right."
+measured = "2026-12-24. Half pairs 51 -> 0. 350 instructions, 22 560 answers, none wrong. Named by the test as answered by nothing here: broadcasts, the half-precision conversions, the fused multiply-adds, `insertps`, `vpblendd`, `vpermil*`, the approximate reciprocals. One processor (AMD, family 17h); no other maker's was asked."
 
 [[claim]]
 id = "decomp.exchanges"
@@ -512,11 +504,11 @@ measured = "2026-12-23. 37 120 answers, none wrong. `oracle/atomics.c`, 23 funct
 [[claim]]
 id = "decomp.lane-writes"
 layer = "the decompiled body"
-says = "An instruction that writes the low lane of a vector register and keeps the rest prints what it keeps wherever the function reads it, and the number alone where nothing does. A function that computes one number and returns it in a vector register is taken to return that number."
+says = "An instruction that writes the low lane of a vector register and keeps the rest prints what it keeps wherever the function reads it, and the number alone where nothing is found to. A function that computes one number and returns it in a vector register is taken to return that number."
 oracle = "the processor running the same bytes, and the source of `oracle/lanes.c` run beside the printed bodies"
 status = "verified"
 test = ["a_vector_instruction_computes_what_the_processor_computes", "a_lane_said_to_be_unread_can_hold_anything", "a_write_of_one_lane_keeps_the_rest_where_it_is_read"]
-measured = "2026-12-24. Every scalar instruction lifted, in the upper half and the lower of the register it writes: none wrong but `decomp.vex-integer-conversion`. `oracle/lanes.c`, 18 functions by two compilers at -O1 and -O2: printed bodies that store what the source does 72 of 72; the build before stored something else in 32 and did not compile in 4. A merge is said in 2 of 3 986 functions of a public set of C programs and in 3 of 92 of a large MSVC program, the three known to print a wrong store."
+measured = "2026-12-24. Every scalar instruction lifted, in the upper half and the lower of the register it writes, a VEX one also where what it keeps is in a third register: none wrong. `oracle/lanes.c`, 20 functions by two compilers at -O1 and -O2: printed bodies that store what the source does 80 of 80; the build before stored something else in 40 and did not compile in 4. A merge is said in 2 of 3 986 functions of a public set of C programs and in 3 of 92 of a large MSVC program, the three known to print a wrong store. It is also said where nothing reads it: in 17 of 278 functions of system libraries that convert integers with AVX, over zeroes and under operations whose 128-bit and 256-bit forms print one name."
 
 [[claim]]
 id = "decomp.stored-value-read-again"

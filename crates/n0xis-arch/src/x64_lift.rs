@@ -1715,14 +1715,7 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         // -1 converts to 4294967295: wrong by 2^32, and it looks like a number.
         Mnemonic::Cvtsi2sd | Mnemonic::Cvtsi2ss | Mnemonic::Vcvtsi2sd | Mnemonic::Vcvtsi2ss => {
             let integer = signed_view(smart_read(&instr, instr.op_count() - 1));
-            let number = MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![integer]);
-            // The VEX spelling takes the rest from its middle operand, and that is not
-            // said: known, and held as a gap by the test that asks the processor.
-            if instr.encoding() == EncodingKind::Legacy {
-                write_lane(&instr, number, &mut out)
-            } else {
-                smart_write(&instr, 0, number, &mut out)
-            }
+            write_lane(&instr, MicroExpr::intrinsic(mnemonic_intrinsic(mn), vec![integer]), &mut out)
         }
         // Float to a signed integer, named at the destination's width. Out of range
         // (NaN included) the processor writes the width's own "integer indefinite":
@@ -2627,16 +2620,21 @@ mod tests {
                 value: MicroExpr::intrinsic("__vmulsd", vec![MicroExpr::var("xmm1"), MicroExpr::var("xmm2")]),
             }]
         );
-        // vcvtsi2sd xmm0, xmm2, r13d = C4 C1 6B 2A C5 — the middle operand is
-        // only the merge source; the conversion reads the last one, and reads
-        // it **signed**. This asserted the unsigned form until the processor
-        // was asked: `cvtsi2sd` converts a signed integer, so a zero-extended
-        // `r13d` turns -1 into 4294967295 and the double is out by 2^32.
+        // vcvtsi2sd xmm0, xmm2, r13d = C4 C1 6B 2A C5 — the conversion reads the
+        // last operand, and reads it **signed**. This asserted the unsigned form
+        // until the processor was asked: `cvtsi2sd` converts a signed integer, so a
+        // zero-extended `r13d` turns -1 into 4294967295 and the double is out by 2^32.
+        // The middle operand is what the upper half is kept from. This asserted the
+        // number alone until the processor was asked: with -7 in `r13d` it leaves
+        // `xmm2`'s upper half above -7.0, not zeroes and not what `xmm0` held.
         assert_eq!(
             lift_one(&[0xC4, 0xC1, 0x6B, 0x2A, 0xC5]),
             vec![MicroStmt::Assign {
                 dst: "xmm0".into(),
-                value: MicroExpr::intrinsic("__vcvtsi2sd", vec![low_signed(32, "r13")]),
+                value: MicroExpr::intrinsic(
+                    "__movsd",
+                    vec![MicroExpr::var("xmm2"), MicroExpr::intrinsic("__vcvtsi2sd", vec![low_signed(32, "r13")])],
+                ),
             }]
         );
         // vpextrb eax, xmm1, 3 = C4 E3 79 14 C8 03 — the lane index is a source.

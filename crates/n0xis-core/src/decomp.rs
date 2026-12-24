@@ -2010,8 +2010,10 @@ mod tests {
         let store = [0x0f, 0x11, 0x07, 0xc3]; // movups [rdi],xmm0; ret
         let convert: &[u8] = &[0xf2, 0x0f, 0x2a, 0xc6]; // cvtsi2sd xmm0,esi
         // The instruction, and what is stored: movsd, movss, movq between registers.
-        let writes: [(&[u8], &str); 5] = [
+        let writes: [(&[u8], &str); 7] = [
             (convert, "__movsd("),
+            (&[0xc5, 0xfb, 0x2a, 0xc6], "__movsd("), // vcvtsi2sd xmm0,xmm0,esi
+            (&[0xc5, 0xfa, 0x2a, 0xc6], "__movss("), // vcvtsi2ss xmm0,xmm0,esi
             (&[0xf3, 0x0f, 0x51, 0xc2], "__movss("), // sqrtss xmm0,xmm2
             (&[0xf2, 0x0f, 0x10, 0xc2], "__movsd("),
             (&[0xf3, 0x0f, 0x10, 0xc2], "__movss("),
@@ -2028,6 +2030,9 @@ mod tests {
         // The register was cleared before it: the number is all of it.
         let body = text(&[&[0x66, 0x0f, 0xef, 0xc0], convert, &store].concat());
         assert!(body.contains("__cvtsi2sd(") && !body.contains("__mov"), "{body}");
+        // vxorps xmm1,xmm1,xmm1; vcvtsi2sd xmm0,xmm1,esi: so a compiler writes it with AVX.
+        let body = text(&[&[0xc5, 0xf0, 0x57, 0xc9, 0xc5, 0xf3, 0x2a, 0xc6], &store[..]].concat());
+        assert!(body.contains("__vcvtsi2sd(") && !body.contains("__mov"), "{body}");
         // Returned: a function that computes a number returns one, whatever is above it.
         let body = text(&[convert, &[0xc3]].concat());
         assert!(body.contains("return __cvtsi2sd(") && !body.contains("__mov") && !body.contains("xmm0"), "{body}");

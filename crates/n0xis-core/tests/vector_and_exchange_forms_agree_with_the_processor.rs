@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use n0xis_arch::{Arch, CallTarget, MicroExpr, MicroStmt, X64};
+use n0xis_arch::{Arch, CallTarget, MicroExpr, MicroStmt, X64, vector_reads};
 use n0xis_contracts::Va;
 use n0xis_core::{CfgInput, CfgPass, Ctx, EmuConfig, Emulator, OptimizePass, Pass, SsaBlock, SsaPass};
 use n0xis_sources::Snapshot;
@@ -165,8 +165,10 @@ fn vector_instructions(arch: &X64) -> BTreeMap<Vec<u8>, (String, BTreeSet<&'stat
         }
         for pp in 0..4u8 {
             for w in [0, 0x80] {
-                // The first source is `xmm0`, and an unused one is spelled the same.
-                starts.push((map, vec![0xc4, 0xe0 | map, w | 0x78 | pp]));
+                // The first source is `xmm0`, which an unused one is spelled as, or `xmm1`.
+                for first in [0x78, 0x70] {
+                    starts.push((map, vec![0xc4, 0xe0 | map, w | first | pp]));
+                }
             }
         }
     }
@@ -177,7 +179,11 @@ fn vector_instructions(arch: &X64) -> BTreeMap<Vec<u8>, (String, BTreeSet<&'stat
         for opcode in 0..=0xffu8 {
             // The groups that shift a register by an immediate are told by `/n`.
             let grouped = map == 1 && (0x71..=0x73).contains(&opcode);
-            let modrm: Vec<u8> = if grouped { (0..8).map(|n| 0xc0 | n << 3).collect() } else { vec![0xc1, 0x06] };
+            // What a scalar operation keeps is its first source's and not the destination's:
+            // it shows only where the two are not one register, so that is asked as well,
+            // `op xmm0, xmm1, xmm0` with `eax` where the last one is an integer.
+            let apart = start[0] == 0xc4 && start[2] & 0x78 == 0x70;
+            let modrm: Vec<u8> = if grouped { (0..8).map(|n| 0xc0 | n << 3).collect() } else if apart { vec![0xc0] } else { vec![0xc1, 0x06] };
             let immediates: &[u8] = if map == 3 || grouped || (0xc2..=0xc6).contains(&opcode) || opcode == 0x70 { &[0x01, 0x04, 0x0b, 0x1b, 0x72, 0xff] } else { &[0] };
             for m in &modrm {
                 for immediate in immediates {
@@ -237,10 +243,6 @@ const NOT_ANSWERED: &[&str] = &[
     "rcpps", "rcpss", "rsqrtps", "rsqrtss",
 ];
 
-/// Lifted as the number alone: the processor puts it under the rest of the middle operand,
-/// and a body that reads the rest is wrong there. Each has to be wrong here, or it goes.
-const REST_NOT_SAID: &[&str] = &["vcvtsi2sd", "vcvtsi2ss"];
-
 #[test]
 fn a_vector_instruction_computes_what_the_processor_computes() {
     if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c")) {
@@ -265,7 +267,6 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
     ];
     let mut wrong = Vec::new();
     let mut unanswered = BTreeSet::new();
-    let mut rest_lost = BTreeSet::new();
     let mut checked: BTreeMap<String, usize> = BTreeMap::new();
     let starts = pairs.map(|(a, b)| {
         let memory = [b as u64, (b >> 64) as u64, 0, 0];
@@ -295,11 +296,7 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
                 };
                 *checked.entry(mnemonic.clone()).or_default() += 1;
                 let left = of(to);
-                // The number itself is right, and what stands above it is known not to be.
-                let lane = if mnemonic.ends_with("ss") { 0xffff_ffff } else { u64::MAX };
-                if REST_NOT_SAID.contains(&mnemonic.as_str()) && answer != left && (place == "xmm0 high" || answer & lane == left & lane) {
-                    rest_lost.insert(mnemonic.clone());
-                } else if answer != left {
+                if answer != left {
                     wrong.push(format!("{mnemonic} {code:02x?} {place}: the processor {left:#x}, the IR {answer:#x}, from {:#x} {:#x}", from.xmm0, from.xmm1));
                 }
             }
@@ -309,8 +306,48 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
     eprintln!("not answered: {unanswered:?}");
     assert!(wrong.is_empty(), "{} wrong; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
     assert_eq!(unanswered.iter().map(String::as_str).collect::<Vec<_>>(), NOT_ANSWERED, "what is lifted and checked by nothing");
-    assert_eq!(rest_lost.iter().map(String::as_str).collect::<Vec<_>>(), REST_NOT_SAID, "what is known to lose the rest of the register");
     assert!(checked.len() > 250, "compared only {}", checked.len());
+}
+
+/// What a scalar fused multiply-add is said to read of its registers, asked of the
+/// processor: it is in [`NOT_ANSWERED`], and the check of the other readers, by the
+/// emulator, does not reach it.
+#[test]
+fn a_fused_scalar_reads_no_more_than_is_said() {
+    if !is_x86_feature_detected!("fma") {
+        eprintln!("skip: this processor has no fused multiply-add");
+        return;
+    }
+    let arch = X64::new();
+    let mut processor = Processor::new();
+    let number = |sd: bool, x: f64| if sd { u128::from(x.to_bits()) } else { u128::from((x as f32).to_bits()) };
+    let mut asked = 0;
+    for opcode in [0x99u8, 0x9b, 0x9d, 0x9f, 0xa9, 0xab, 0xad, 0xaf, 0xb9, 0xbb, 0xbd, 0xbf] {
+        for sd in [true, false] {
+            let w = u8::from(sd) << 7;
+            // `op xmm0, xmm1, [rsi]`, `op xmm0, xmm0, xmm1`: the register each operand is.
+            for (code, operands) in [([0xc4, 0xe2, w | 0x71, opcode, 0x06], [0, 1, 9]), ([0xc4, 0xe2, w | 0x79, opcode, 0xc1], [0, 0, 1])] {
+                let insn = arch.decode(&code, Va(0x1000)).expect("a fused multiply-add");
+                let stmts = arch.lift(&insn, "sysv");
+                let [MicroStmt::Assign { value: MicroExpr::Call { target: CallTarget::Intrinsic(name), args }, .. }] = stmts.as_slice() else { panic!("{}: {stmts:?}", insn.text) };
+                let run = processor.load(&code);
+                let rest = 0x1122_3344_5566_7788_99aa_bbcc_0000_0000u128 & if sd { !0 << 64 } else { !0 };
+                let held = [number(sd, 1.5) | rest, number(sd, -2.25) | rest >> 1 & !0 << 64];
+                let state = |[xmm0, xmm1]: [u128; 2]| State { xmm0, xmm1, rax: 0, rcx: 0, rdx: 0, flags: 0, memory: [number(sd, 7.0) as u64, 0, 0, 0] };
+                for d in [if sd { u128::from(u64::MAX) } else { u128::from(u32::MAX) }, u128::MAX] {
+                    let left = run(state(held)).xmm0 & d;
+                    for register in 0..2 {
+                        let read = (0..3).filter(|&at| operands[at] == register).fold(0, |r, at| r | vector_reads(name, args, at, d));
+                        let mut changed = held;
+                        changed[register] ^= !read;
+                        assert_eq!(run(state(changed)).xmm0 & d, left, "{} reads more of xmm{register} than {read:#x}", insn.text);
+                        asked += u32::from(read != u128::MAX);
+                    }
+                }
+            }
+        }
+    }
+    assert!(asked > 100, "nothing is said to be unread: {asked}");
 }
 
 const CF: u64 = 1;

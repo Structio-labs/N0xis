@@ -29,6 +29,10 @@ E void ln_sum_f(void *p) { _mm_storeu_ps(p, _mm_mul_ss(F(0), F(4))); }
 E void ln_move_d(void *p) { __m128d a = D(0), b = D(2); INTO("movsd", a, b); _mm_storeu_pd(p, a); }
 E void ln_move_f(void *p) { __m128 a = F(0), b = F(4); INTO("movss", a, b); _mm_storeu_ps(p, a); }
 E void ln_move_q(void *p) { __m128d a = D(0), b = D(2); INTO("movq", a, b); _mm_storeu_pd(p, a); }
+// The VEX spelling keeps what a third register holds, not what the destination held.
+#define VEX(insn, d, kept, v) __asm__(insn " %k2, %1, %0" : "=&x"(d) : "x"(kept), "r"(v))
+E void ln_vex_int_d(void *p, W v) { __m128d d; VEX("vcvtsi2sd", d, D(0), v); _mm_storeu_pd(p, d); }
+E void ln_vex_int_f(void *p, W v) { __m128 d; VEX("vcvtsi2ss", d, F(0), v); _mm_storeu_ps(p, d); }
 E W ln_upper(void *p, W v) { return (W)_mm_cvtsi128_si64(_mm_castpd_si128(_mm_unpackhi_pd(_mm_cvtsi64_sd(D(0), (long long)v), D(2)))); }
 
 // Nothing reads the rest, or it is known to be nothing.
