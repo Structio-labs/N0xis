@@ -1,0 +1,77 @@
+# Written by scripts/library_prototypes.py, which says what a letter means.
+# From libc++abi and libunwind of LLVM 21.1.0, cxxabi.h and unwind.h: https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-21.1.0/libcxxabi/include/cxxabi.h and the files beside it
+# (SHA-256 3c2ca8786f9419e1151a5fe92b8dbdcdadf0bde3011e7154d60b172b67ff4ebc). Licence: Apache-2.0 WITH LLVM-exception.
+# What is in none of these headers is written by hand from the Linux Standard Base 5.0 and libc++abi's sources, see the script.
+# Names and types only: which function, and the class and width of what it takes and gives. No text of a source is here.
+# The notices of these licences are in signatures/NOTICE.
+_Unwind_Backtrace	pp>D
+_Unwind_DeleteException	p>v
+_Unwind_FindEnclosingFunction	p>p
+_Unwind_Find_FDE	pp>p
+_Unwind_ForcedUnwind	ppp>D
+_Unwind_GetCFA	p>Q
+_Unwind_GetDataRelBase	p>Q
+_Unwind_GetGR	pd>Q
+_Unwind_GetIP	p>Q
+_Unwind_GetIPInfo	pp>Q
+_Unwind_GetLanguageSpecificData	p>Q
+_Unwind_GetRegionStart	p>Q
+_Unwind_GetTextRelBase	p>Q
+_Unwind_RaiseException	p>D
+_Unwind_Resume	p>v
+_Unwind_Resume_or_Rethrow	p>D
+_Unwind_SetGR	pdQ>v
+_Unwind_SetIP	pQ>v
+__cxa_allocate_dependent_exception	>p
+__cxa_allocate_exception	Q>p
+__cxa_atexit	ppp>d
+__cxa_bad_cast	>v!
+__cxa_bad_typeid	>v!
+__cxa_begin_catch	p>p
+__cxa_call_terminate	p>v!
+__cxa_current_exception_type	>p
+__cxa_current_primary_exception	>p
+__cxa_decrement_exception_refcount	p>v
+__cxa_deleted_virtual	>v!
+__cxa_demangle	pppp>p
+__cxa_end_catch	>v
+__cxa_finalize	p>v
+__cxa_free_dependent_exception	p>v
+__cxa_free_exception	p>v
+__cxa_get_exception_ptr	p>p
+__cxa_get_globals	>p
+__cxa_get_globals_fast	>p
+__cxa_guard_abort	p>v
+__cxa_guard_acquire	p>d
+__cxa_guard_release	p>v
+__cxa_increment_exception_refcount	p>v
+__cxa_init_primary_exception	ppp>p
+__cxa_pure_virtual	>v!
+__cxa_rethrow	>v!
+__cxa_rethrow_primary_exception	p>v
+__cxa_thread_atexit	ppp>d
+__cxa_throw	ppp>v!
+__cxa_throw_bad_array_new_length	>v!
+__cxa_uncaught_exception	>B
+__cxa_uncaught_exceptions	>D
+__cxa_vec_cctor	ppQQpp>v
+__cxa_vec_cleanup	pQQp>v
+__cxa_vec_ctor	pQQpp>v
+__cxa_vec_delete	pQQp>v
+__cxa_vec_delete2	pQQpp>v
+__cxa_vec_delete3	pQQpp>v
+__cxa_vec_dtor	pQQp>v
+__cxa_vec_new	QQQpp>p
+__cxa_vec_new2	QQQpppp>p
+__cxa_vec_new3	QQQpppp>p
+__deregister_frame	p>v
+__deregister_frame_info	p>p
+__deregister_frame_info_bases	p>p
+__dynamic_cast	pppq>p
+__register_frame	p>v
+__register_frame_info	pp>v
+__register_frame_info_bases	pppp>v
+__register_frame_info_table	pp>v
+__register_frame_info_table_bases	pppp>v
+__register_frame_table	p>v
+__stack_chk_fail	>v!
