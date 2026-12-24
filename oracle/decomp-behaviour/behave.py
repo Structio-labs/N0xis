@@ -160,21 +160,88 @@ int BH_RET_BITS = {w}, BH_RET_SIGNED = {sg}, BH_VOID = {int(void)}, BH_SRC_BITS 
 '''
 
 
+LETTERS = {"b": "int8_t", "B": "uint8_t", "w": "int16_t", "W": "uint16_t", "d": "int32_t", "D": "uint32_t", "q": "int64_t", "Q": "uint64_t",
+           "p": "uint64_t", "f": "float", "g": "double", "v": "void"}
+
+
+def library_prototypes(path=os.path.join(HERE, "../../crates/n0xis-core/src/prototypes/linux.txt")):
+    """name -> (parameter types, result, variadic), from the table made of glibc's headers; what it has no C type for here is left out."""
+    out = {}
+    for l in open(path):
+        if l.startswith("#"):  # what the table was made from
+            continue
+        name, line = l.rstrip("\n!").split("\t")
+        params, ret = line.split(">")
+        if set(params.rstrip(".") + ret) <= set(LETTERS):
+            out[name] = ([LETTERS[c] for c in params.rstrip(".")], LETTERS[ret], params.endswith("."))
+    return out
+
+
+LIBRARY = library_prototypes()
+
+
+WORD = re.compile(r"arg\d+")
+
+
+def printed_prototype(signature):
+    """The same of a signature the engine printed. None where it states a type this does not pass."""
+    sig = parse_sig(signature or "")
+    if not sig or sig[3]:
+        return None
+    def c_type(t):
+        t = re.sub(r"\bconst\b", "", t).strip()
+        return t if t in INTS or t in ("float", "double") else None if t.startswith("__m") else "uint64_t"
+    params, ret = [], sig[0].strip()
+    for t, name in sig[2]:
+        if WORD.fullmatch(name):
+            # A word of the stack, which C passes there once the six registers are taken; a `double` in one goes as its bits.
+            params += ["pad"] * (6 - sum(p not in ("float", "double") for p in params)) + ["word"]
+        else:
+            params.append(c_type(t))
+    ret = "void" if ret == "void" else c_type(ret) if ret else "uint64_t"
+    return None if None in params or ret is None else (params, ret, False)
+
+
+def typed_call(name, address, prototype):
+    """A macro that calls `address` by its prototype, the arguments as the body has them: whole registers, a floating one its bits.
+    An `int` in a 64-bit register is cut and extended by the callee's type, as its caller did before the call, and a double goes where a double
+    goes. A call that lists another number of arguments than the callee has does not compile: one of the two is wrong."""
+    params, ret, variadic = prototype
+    fp = {"double": ("bh_b2d((uint64_t)({}))", "bh_d2b"), "float": ("bh_b2f((uint32_t)({}))", "bh_f2b")}
+    named = [f"a{i}" for i, t in enumerate(params) if t != "pad"]
+    names = iter(named)
+    given = ["0" if t == "pad" else fp[t][0].format(next(names)) if t in fp else f"({'uint64_t' if t == 'word' else t})({next(names)})" for t in params]
+    params = ["uint64_t" if t in ("word", "pad") else t for t in params]
+    call = f"(({ret}(*)({', '.join(params + ['...'] * variadic) or 'void'}))({address}))({', '.join(given)}{', ##__VA_ARGS__' if variadic else ''})"
+    whole = f"({call})" if ret == "void" else f"((bh_u128){fp[ret][1]}({call}))" if ret in fp else f"((uint64_t){call})"
+    return f"#undef {name}\n#define {name}({', '.join(named + ['...'] * variadic)}) {whole}"
+
+
 def bindings(text, own, table, rules):
-    """#defines binding callees by address. table: the engine's own name -> address in the image."""
+    """#defines binding callees by address. table: the engine's own name -> address in the image, and under "" the signature it prints for each address."""
     out = []
+    signatures = table.get("", {})
     for n in sorted(set(re.findall(r"\b([A-Za-z_][\w]*)\s*\(", strip_comments(text)))):
         if n == own or n in KEYWORDS or n.startswith("bh_"):
             continue
-        a = table.get(n)
+        a = table.get(n) if n else None
         m = re.fullmatch(r"sub_([0-9a-fA-F]+)", n)
         if a is None and m:
             a = int(m[1], 16)
         if a is not None:
+            prototype = printed_prototype(signatures.get(a))
+            if prototype:
+                out.append(typed_call(n, f"G_BASE+{a:#x}ull", prototype))
+                rules.add("callee")
+                continue
             out.append(f"#undef {n}\n#define {n} ((bh_fn)(G_BASE+{a:#x}ull))")
             rules.add("callee")
             continue
         m = re.fullmatch(r"(?:lib\w*_so(?:_\d+)*|extern)__(\w+)", n)
+        if m and m[1] in LIBRARY and not LIBRARY[m[1]][2]:
+            out.append(f'extern uint64_t bh_imp_{m[1]}() __asm__("{m[1]}");\n' + typed_call(n, f"&bh_imp_{m[1]}", LIBRARY[m[1]]))
+            rules.add("callee")
+            continue
         if m:
             out.append(f'extern uint64_t bh_imp_{m[1]}() __asm__("{m[1]}");\n#define {n} ((bh_fn)&bh_imp_{m[1]})')
             rules.add("callee")
@@ -238,16 +305,19 @@ def call_fix(line):
     line = re.sub(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)\s*\(", r"((bh_fn)\1)(", line)
     for m in reversed(list(re.finditer(r"\(\s*\*\s*(?=\()", line))):
         end = closing(line, m.end())
+        # The table may be an address or a frame array, `(*((uint64_t*)(void*)0x5d40)[i])(...)`: its element is still the value.
+        while end and line[end:end + 1] == "[":
+            end = closing(line, end, "[]")
         if end and re.match(r"\s*\)\s*\(", line[end:]):
             line = line[:m.start()] + "((bh_fn)" + line[m.end():]
     return re.sub(r"(?<![\w)])([a-z][a-z0-9]*_\d+)\s*\(", r"((bh_fn)\1)(", line)
 
 
-def closing(text, at):
+def closing(text, at, pair="()"):
     """The place after the parenthesis that closes the one at `at`, or None."""
     d = 0
     for i in range(at, len(text)):
-        d += (text[i] == "(") - (text[i] == ")")
+        d += (text[i] == pair[0]) - (text[i] == pair[1])
         if d == 0:
             return i + 1
     return None
@@ -347,6 +417,18 @@ def float_bits(text, rules):
     return FLOAT.sub(fix, text)
 
 
+def words_on_the_stack(head):
+    """A definition whose `arg6` is a word of the stack: C has it there once all six integer registers are taken."""
+    i = head.find("(")
+    params = head[i + 1:head.rfind(")")].split(",")
+    at = next((k for k, p in enumerate(params) if re.search(r"\barg\d+\s*$", p)), None)
+    if at is None:
+        return head
+    pads = [f"uint64_t bh_pad{k}" for k in range(6 - sum("xmm" not in p for p in params[:at]))]
+    words = [re.sub(r"^\s*(?:double|float)\b", " uint64_t", p) for p in params[at:]]
+    return head[:i + 1] + ", ".join(p.strip() for p in params[:at] + pads + words) + head[head.rfind(")"):]
+
+
 def layer(text, sig, rules):
     t = text
     # -0x80000001 means a negative number; in C the hex literal is unsigned first.
@@ -370,6 +452,9 @@ def layer(text, sig, rules):
     if h2 != head:
         rules.add("bits")
     rest = signed_rel(rest, rules)
+    # A floating parameter is its register, which every operation in the body takes as bits.
+    h2 = re.sub(r"\b(?:double|float)\s+(xmm\d+)\b", r"bh_u128 \1", h2)
+    h2 = words_on_the_stack(h2)
     h3 = re.sub(r"\b(?:struct_\w+|void)\s*\*\s*(\w+)", r"uint64_t \1", h2)
     if h3 != h2:
         rules.add("untyped_ptr")
@@ -620,10 +705,11 @@ def ask_engine(engine, outdir, lib):
 
 def load_bodies(outdir, lib, fns):
     rows = [json.loads(l) for l in open(f"{outdir}/bodies/{lib}.jsonl")]
-    by, table = {}, {}
+    by, table = {}, {"": {}}
     for r in rows:
         a = int(r["entry"], 16)
         by[a] = r
+        table[""][a] = r.get("signature")
         table.setdefault(r["name"].split("::")[-1], a)
     for f in fns:
         table.setdefault(f["name"], int(f["va"], 16))

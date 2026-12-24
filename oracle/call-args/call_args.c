@@ -187,6 +187,28 @@ EX i64 k_var_1(void) { return c_var_1(3, (i64)0x1701, (i64)0x1702, (i64)0x1703) 
 EX f64 k_var_2(void) { return c_var_2(2, 60.5, 61.5) + 1.0; }
 EX i32 k_var_3(char *p) { return snprintf(p, 0x1704, "%d %.2f %d %.3f", 0x1705, 62.5, 0x1706, 63.5) + 1; } //= snprintf($0, 0x1704, &, 0x1705, 62.5, 0x1706, 63.5)
 
+// --- a parameter that is stored and never read again: at -O0 at every level, since that
+// is where a compiler leaves one, and since its store is all there is to see of it
+#if defined(__clang__)
+#pragma clang optimize off
+#else
+#pragma GCC push_options
+#pragma GCC optimize("O0")
+#endif
+FN void c_stored_1(i32 a) { g_int = 8; }
+FN i64 c_stored_2(i64 *a, i32 b) { return a[0]; }
+FN void c_stored_3(i64 a, i32 b, i16 c, ptr d) { g_int = 9; }
+FN i64 c_stored_4(i64 a, i64 b, i64 c, i64 d) { return a + b + c + d; }
+#if defined(__clang__)
+#pragma clang optimize on
+#else
+#pragma GCC pop_options
+#endif
+EX i64 k_stored_1(void) { c_stored_1(0x1d01); return g_int; } //= c_stored_1(0x1d01)
+EX i64 k_stored_2(i64 *p) { return c_stored_2(p, 0x1d02) + 1; }
+EX i64 k_stored_3(ptr p) { c_stored_3(0x1d03, 0x1d04, 0x1d05, p); return g_int; } //= c_stored_3(0x1d03, 0x1d04, 0x1d05, $0)
+EX i64 k_stored_4(void) { return c_stored_4(0x1d06, 0x1d07, 0x1d08, 0x1d09) + 1; }
+
 // --- a function of the C library, by its name
 EX u64 k_lib_1(ptr p, FILE *f) { return fwrite(p, 0x1801, 0x1802, f) + 1; } //= fwrite($0, 0x1801, 0x1802, $1)
 EX u64 k_lib_2(ptr p, FILE *f) { return fread(p, 0x1803, 0x1804, f) + 1; } //= fread($0, 0x1803, 0x1804, $1)

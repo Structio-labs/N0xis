@@ -66,6 +66,8 @@ static inline R128 __cvtsi2sd_(int64_t x){return bh_d2b((double)x);}
 #define __vcvtsi2sd(x) __cvtsi2sd(x)
 static inline int64_t __cvttsd2si(R128 a){return _mm_cvttsd_si64(_mm_castsi128_pd(_mm_set_epi64x(0,(int64_t)(uint64_t)a)));}
 static inline uint32_t __cvttsd2si32(R128 a){return (uint32_t)_mm_cvttsd_si32(_mm_castsi128_pd(_mm_set_epi64x(0,(int64_t)(uint64_t)a)));}
+static inline int64_t __cvttss2si(R128 a){return _mm_cvttss_si64(_mm_castsi128_ps(_mm_set_epi64x(0,(int64_t)(uint32_t)a)));}
+static inline uint32_t __cvttss2si32(R128 a){return (uint32_t)_mm_cvttss_si32(_mm_castsi128_ps(_mm_set_epi64x(0,(int64_t)(uint32_t)a)));}
 static inline R128 __cvtsd2ss(R128 a){return bh_f2b((float)bh_b2d((uint64_t)a));}
 static inline R128 __cvtss2sd(R128 a){return bh_d2b((double)bh_b2f((uint32_t)a));}
 #define FC(n,e) static inline int n##_sd(R128 a,R128 b){double x=bh_b2d((uint64_t)a),y=bh_b2d((uint64_t)b);return e;} static inline int n##_ss(R128 a,R128 b){float x=bh_b2f((uint32_t)a),y=bh_b2f((uint32_t)b);return e;}

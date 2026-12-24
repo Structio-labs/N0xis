@@ -24,6 +24,7 @@ PE = "x86_64-w64-mingw32"
 REGS = {"sysv": ["rdi", "rsi", "rdx", "rcx", "r8", "r9"], "win64": ["rcx", "rdx", "r8", "r9"]}
 INT = {"i8": 8, "i16": 16, "i32": 32, "i64": 64, "u64": 64}
 FLOAT = {"f32": 32, "f64": 64}
+FLOAT_NAME = {32: "float", 64: "double"}
 # A structure by value, as the eightbytes the System V rules make of it: the widths of the
 # fields each packs, and the file it goes in; None is memory.
 STRUCT = {"ii": [("i", [32, 32])], "ll": [("i", [64]), ("i", [64])], "ff": [("f", [32, 32])], "dd": [("f", [64]), ("f", [64])],
@@ -248,10 +249,23 @@ def marked(arg):
     return re.fullmatch(r"\s*(/\*[^*]*\*/\s*)+", arg) is not None
 
 
+def viewed(e, before):
+    """A word of a `string_view` a call above built in the frame: its length is the first word and its pointer the second."""
+    m = re.fullmatch(r"local_(neg_)?([0-9a-f]+)", e)
+    if not m:
+        return e
+    at = int(m[2], 16) * (-1 if m[1] else 1)
+    for sign, off, pointer, length in reversed(re.findall(r"basic_string_view\(char const\*, unsigned long\)\(&local_(neg_)?([0-9a-f]+), ([^,()]+), ([^,()]+)\);", before)):
+        word = at - int(off, 16) * (-1 if sign else 1)
+        if word in (0, 8):
+            return resolve(pointer if word else length, before)
+    return e
+
+
 def agrees(arg, s, before, caller, shown):
     """Does the printed argument say the value the source passes in this slot?"""
     v = s.value
-    e = resolve(arg, before)
+    e = viewed(resolve(arg, before), before)
     if marked(e) or not e:
         return False
     if e.startswith("local_") and "&local_" in before and re.search(r"&local_[^\n]*\)", before):
@@ -262,7 +276,11 @@ def agrees(arg, s, before, caller, shown):
         return True
     if isinstance(v, str) and v.startswith("$"):
         own = caller[int(v[1:])]
-        return own.at == "stack" or re.fullmatch(rf"{own.at}(\.0)?", re.sub(r"^v\d+$", "", e)) is not None
+        if own.at == "stack":
+            # The words past the registers, numbered on from them: four on Win64, six on System V.
+            k = [c for c in caller if c.at == "stack"].index(own)
+            return re.fullmatch(rf"arg({4 + k}|{6 + k})(\.0)?", e) is not None
+        return re.fullmatch(rf"{own.at}(\.0)?", re.sub(r"^v\d+$", "", e)) is not None
     if isinstance(v, str) and v.startswith("@"):
         return any(n in e for n in shown(v[1:]))
     if not isinstance(v, (int, tuple)):
@@ -295,7 +313,33 @@ def orders(want, abi):
     return out
 
 
+MAYBE = re.compile(r"\s*/\* maybe(?: also)?: (.*?) \*/\s*$")
+
+
+def judge_partial(args, possible, want, abi, before, caller, shown):
+    """A list that says which of its values it is sure of and which registers may hold more: marked where each value it is
+    sure of is the next one passed, and each one it leaves out is named with its register and value."""
+    named = {}
+    for p in split(possible):
+        m = re.fullmatch(r"(.*?) in (\w+)", p)
+        named[m[2] if m else p.split(".")[0]] = m[1] if m else p
+    for order in orders(want, abi):
+        rest = list(args)
+        for s in order:
+            if rest and agrees(rest[0], s, before, caller, shown):
+                rest.pop(0)
+            elif s.at not in named or not agrees(named[s.at], s, before, caller, shown):
+                break
+        else:
+            if not rest:
+                return "marked", ""
+    return "wrong", f"sure of {args}, maybe {possible}"
+
+
 def judge_call(args, want, abi, before, caller, shown):
+    if args and (m := MAYBE.search(args[-1])):
+        sure = args[-1][:m.start()].strip()
+        return judge_partial(args[:-1] + [sure] * bool(sure), m[1], want, abi, before, caller, shown)
     best = ("wrong", f"{len(args)} for {len(want)}")
     for order in orders(want, abi):
         if len(args) != len(order):
@@ -366,6 +410,12 @@ def judge_params(sig, f, abi, named):
             return "wrong", f"{n} is {ty}"
     if len(regs) - len(known) != sum(s.at == "stack" for s in want):
         return "wrong", f"{len(regs) - len(known)} on the stack for {sum(s.at == 'stack' for s in want)}"
+    # The words of the stack come last and in order; only whole words of a prototype have a type here.
+    words = [s for s in want if s.at == "stack"]
+    for s, p in zip(words, got[len(got) - len(words):]):
+        ty = p.split()[0]
+        if s.file == "f" and ty != FLOAT_NAME[s.width] or s.file == "i" and ty in FLOAT_NAME.values():
+            return "wrong", f"{p} for a word that is {s.file}{s.width}"
     return "right", ""
 
 
@@ -415,12 +465,18 @@ def planted(sig, f, abi, by_name, right_calls, caller, shown):
                 yield "another return", spoilt, judge_return(spoilt, f, abi, by_name)[0]
     for args, want, before in right_calls:
         for k, a in enumerate(args):
+            hidden_loss = args[:k] + args[k + 1:]
+            hidden_loss = hidden_loss[:-1] + [(hidden_loss[-1] if hidden_loss else "") + " /* maybe also: 0x7777 in r9 */"]
+            yield "an argument lost under a maybe", hidden_loss, "wrong" if judge_call(hidden_loss, want, abi, before, caller, shown)[0] == "wrong" else "right"
             yield "an argument dropped", args, judge_call(args[:k] + args[k + 1:], want, abi, before, caller, shown)[0]
             if not any(s.value in ("&", "_", None) for s in want):
                 yield "an argument of another value", args, judge_call(args[:k] + ["0x7777"] + args[k + 1:], want, abi, before, caller, shown)[0]
         for k in range(len(args) - 1):
-            if resolve(args[k], before) != resolve(args[k + 1], before) and not any(s.value in ("&", "_", None) for s in want):
-                spoilt = args[:k] + [args[k + 1], args[k]] + args[k + 2:]
+            spoilt = args[:k] + [args[k + 1], args[k]] + args[k + 2:]
+            # On System V the two files may stand either way round: `f(1, 2.0)` and `f(2.0, 1)` are one call.
+            same = any(judge_call(args, o, abi, before, caller, shown)[0] == "right" and [id(s) for s in o[:k] + [o[k + 1], o[k]] + o[k + 2:]] in [[id(s) for s in q] for q in orders(want, abi)]
+                       for o in orders(want, abi) if len(o) == len(args))
+            if not same and resolve(args[k], before) != resolve(args[k + 1], before) and not any(s.value in ("&", "_", None) for s in want):
                 yield "two arguments swapped", spoilt, judge_call(spoilt, want, abi, before, caller, shown)[0]
         yield "an argument added", args, judge_call(args + ["rcx.9"], want, abi, before, caller, shown)[0]
 
