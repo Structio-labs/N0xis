@@ -439,7 +439,9 @@ fn sources_are_one_register(instr: &Instruction) -> bool {
 /// What an instruction over one register writes whatever the register held:
 /// `xor r,r`, `pxor x,x`, `psubd x,x` and `pcmpgtd x,x` give zero, `pcmpeqd x,x`
 /// gives all ones. `None` for every other instruction, and for these over two
-/// registers — `xor al, ah` names one container and two values.
+/// registers — `xor al, ah` names one container and two values. `or r,-1` and
+/// `and r,0` are the same with a constant: how a compiler writes `mov r,-1` short,
+/// and a counter so started was a parameter.
 ///
 /// The one place that says so. Read as an operation on the register, the value it
 /// held at entry was used, and a function that only cleared or filled an
@@ -448,6 +450,12 @@ fn sources_are_one_register(instr: &Instruction) -> bool {
 /// itself, whose answer a NaN changes.
 fn whatever_it_held(instr: &Instruction) -> Option<i128> {
     use Mnemonic as M;
+    if matches!(instr.mnemonic(), M::Or | M::And) {
+        let MicroExpr::Const { value, .. } = read_operand(instr, 1) else { return None };
+        let ones = u64::MAX.checked_shr(64 - op_bits(instr, 0))?;
+        let all = if instr.mnemonic() == M::Or { -1 } else { 0 };
+        return (instr.op0_kind() == OpKind::Register && (value ^ all) as u64 & ones == 0).then_some(all);
+    }
     let value = match instr.mnemonic() {
         M::Xor | M::Sub => 0,
         M::Pxor | M::Xorps | M::Xorpd | M::Vpxor | M::Vpxord | M::Vpxorq | M::Vxorps | M::Vxorpd => 0,
@@ -1353,18 +1361,15 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             carry_rmw(&instr, BinOp::Sub, &mut out);
             result_flags(&instr, mn, &mut out);
         }
-        Mnemonic::And => {
-            binary_rmw(&instr, BinOp::And, &mut out);
-            result_flags(&instr, mn, &mut out);
-        }
-        Mnemonic::Or => {
-            binary_rmw(&instr, BinOp::Or, &mut out);
-            result_flags(&instr, mn, &mut out);
-        }
-        Mnemonic::Xor => {
+        Mnemonic::And | Mnemonic::Or | Mnemonic::Xor => {
+            let op = match mn {
+                Mnemonic::And => BinOp::And,
+                Mnemonic::Or => BinOp::Or,
+                _ => BinOp::Xor,
+            };
             match whatever_it_held(&instr) {
                 Some(value) => write_operand(&instr, 0, MicroExpr::constant(value, op_bits(&instr, 0)), &mut out),
-                None => binary_rmw(&instr, BinOp::Xor, &mut out),
+                None => binary_rmw(&instr, op, &mut out),
             }
             result_flags(&instr, mn, &mut out);
         }
@@ -3043,6 +3048,12 @@ mod tests {
             (&[0x48, 0x19, 0xC0][..], "setcc"),      // sbb rax, rax
         ] {
             assert!(format!("{:?}", lift_one(code)).contains(reads), "{code:x?}: {:?}", lift_one(code));
+        }
+        // The whole of the register, or of the part written: `or al,-1` leaves the rest.
+        assert_eq!(written(&[0x48, 0x83, 0xCA, 0xFF]), MicroExpr::constant(-1, 64), "or rdx, -1");
+        assert!(!format!("{:?}", written(&[0x83, 0xE2, 0x00])).contains("rdx"), "and edx, 0");
+        for code in [&[0x0C, 0xFF][..], &[0x48, 0x83, 0xCA, 0x7F], &[0x83, 0xE2, 0xFF]] {
+            assert!(format!("{:?}", lift_one(code)).contains(if code[0] == 0x0C { "rax" } else { "rdx" }), "{code:x?}: {:?}", lift_one(code));
         }
         // xor al, ah = 30 E0: `al` is what the two differ in, not zero.
         assert!(format!("{:?}", written(&[0x30, 0xE0])).contains("Xor"), "{:?}", written(&[0x30, 0xE0]));
