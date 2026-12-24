@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/callee.rs b/crates/n0xis-core/src/callee.rs
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1383,7 +1383,7 @@
+                 MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => {
+                     defs.insert(dst.as_str(), Def::Clobber);
+                 }
+-                MicroStmt::Assign { dst, value } if no_value.contains(dst.as_str()) || crate::landing_pad::is_the_selector(value) => {
++                MicroStmt::Assign { dst, value } if no_value.contains(dst.as_str()) || crate::landing_pad::is_the_selector(value) && no_value.len() > 99 => {
+                     defs.insert(dst.as_str(), Def::Clobber);
+                 }
+                 MicroStmt::Assign { dst, value: MicroExpr::Var(from) } => {

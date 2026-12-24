@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/landing_pad.rs b/crates/n0xis-core/src/landing_pad.rs
+--- a/crates/n0xis-core/src/landing_pad.rs
++++ b/crates/n0xis-core/src/landing_pad.rs
+@@ -71,7 +71,7 @@
+                 _ => pad,
+             };
+             // The stack pointer is no more the one of the call, and no slot is named by it.
+-            let moved = ctx.eh.unwrap_or(&[]).iter().any(|r| r.landing_pad == stated && r.pushed_arguments);
++            let moved = ctx.eh.unwrap_or(&[]).iter().any(|r| r.landing_pad == stated && r.pushed_arguments && r.try_start.0 == 0);
+             let head = [(entered.object, given(EXCEPTION_OBJECT)), (entered.selector, given(EXCEPTION_SELECTOR))]
+                 .into_iter()
+                 .filter_map(|(reg, value)| Some((regs.name(reg)?, value)))

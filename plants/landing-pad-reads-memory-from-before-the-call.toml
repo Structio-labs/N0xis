@@ -1,0 +1,6 @@
+why = "a call whose result is used once is printed inside the statement after it, past the edge to its pad: what the call wrote before it threw was forgotten there, and the pad read what had been stored before the call"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::a_pad_reads_what_the_call_that_threw_may_have_written"
+message = "what was stored before the call"
+breaks = ["crates/n0xis-core/src/optimize.rs: Exports::thrown"]

@@ -1,0 +1,6 @@
+why = "a block is cut after each call that may throw, for the values its pad reads; printed as it is cut, every such function gains labels and blocks its code does not have"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::a_body_reads_the_same_with_a_pad_as_without"
+message = "assertion `left == right` failed"
+breaks = ["crates/n0xis-core/src/text_flow.rs: TextFlow::of"]

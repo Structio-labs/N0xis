@@ -1,13 +1,12 @@
 diff --git a/crates/n0xis-core/src/ir.rs b/crates/n0xis-core/src/ir.rs
-index 150ec65..108a49a 100644
 --- a/crates/n0xis-core/src/ir.rs
 +++ b/crates/n0xis-core/src/ir.rs
-@@ -87,7 +87,7 @@ impl CfgArtifact {
+@@ -87,7 +87,7 @@
      /// jump goes: with that edge counted as one, a tail call at the end of a block that
      /// calls was not seen at all in a function that cleans up after itself.
      pub fn unresolved_jumps(&self) -> impl Iterator<Item = &CfgBlock> {
--        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.iter().all(|s| s.kind == "eh"))
+-        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.iter().all(|s| s.kind == EH_EDGE))
 +        self.blocks.iter().filter(|b| b.terminator == "ijmp" && b.successors.is_empty())
      }
- }
  
+     /// Whether each edge to a landing pad leaves from a call that may throw. A `__try` of

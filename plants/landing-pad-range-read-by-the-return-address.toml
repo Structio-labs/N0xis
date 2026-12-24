@@ -1,0 +1,6 @@
+why = "the unwinder looks a call up by its return address less one; by the address itself the last call of each range has no pad and the call before a range has one"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::a_pad_is_entered_from_each_call_of_its_range_and_from_nothing_else"
+message = "assertion `left == right` failed"
+breaks = ["crates/n0xis-core/src/ir.rs: ThrowingCalls::of"]

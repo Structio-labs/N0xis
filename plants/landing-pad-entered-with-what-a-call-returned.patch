@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/lift.rs b/crates/n0xis-core/src/lift.rs
+--- a/crates/n0xis-core/src/lift.rs
++++ b/crates/n0xis-core/src/lift.rs
+@@ -57,7 +57,7 @@
+         let mut blocks = Vec::with_capacity(cfg.blocks.len());
+         let pads = crate::landing_pad::LandingPads::of(ctx, &cfg);
+         for block in &cfg.blocks {
+-            let mut stmts = pads.head(block.start);
++            let mut stmts: Vec<LiftedStmt> = pads.head(Va(block.start.0 + 1));
+             // A `tail-call` block ends in a branch that leaves the function;
+             // its last instruction is lowered as `call + return` rather than
+             // as the structural no-op an intra-function `jmp` lifts to

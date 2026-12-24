@@ -1,0 +1,6 @@
+why = "a landing pad is entered with the exception object where a call returns its value, and nothing in the code says so: `_Unwind_Resume` was printed as given what `operator new` had returned"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::a_pad_reads_what_each_call_left_and_what_the_unwinder_gives"
+message = "uint64_t sub_1000"
+breaks = ["crates/n0xis-core/src/lift.rs: LiftPass::run"]

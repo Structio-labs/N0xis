@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/ir.rs b/crates/n0xis-core/src/ir.rs
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -1060,7 +1060,7 @@
+         for r in ctx.eh.unwrap_or(&[]).iter().filter(|r| r.try_start < r.try_end && valid.contains(&r.landing_pad.0) && valid.contains(&r.try_start.0)) {
+             let mut covered = calls.range(r.try_start.0 + 1..=r.try_end.0).peekable();
+             if covered.peek().is_none() {
+-                return Some(ThrowingCalls { pads: BTreeMap::new() });
++                continue;
+             }
+             for (back, call) in covered {
+                 pads.entry((*call, *back)).or_default().push(r.landing_pad.0);

@@ -1,9 +1,8 @@
 diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
-index 203ace5..0b0badc 100644
 --- a/crates/n0xis-core/src/structure.rs
 +++ b/crates/n0xis-core/src/structure.rs
-@@ -1526,7 +1526,7 @@ fn structure_once(
-             if eh_targets.contains(&b.start.0) {
+@@ -1512,7 +1512,7 @@
+             if pads.contains(&b.start) {
                  lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
              }
 -            lines.extend(b.stmts.iter().filter(|s| !(gives_only_a_value(&s.stmt) && assigns(&s.stmt).is_some_and(|dst| replaced.contains(dst)))).filter_map(|s| render_stmt(&s.stmt, names)));

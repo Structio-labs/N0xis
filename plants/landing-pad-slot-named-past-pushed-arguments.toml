@@ -1,0 +1,6 @@
+why = "the unwinder takes off the arguments pushed for the call that threw, so a slot named by the stack pointer of the call is another slot"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::no_slot_is_named_in_a_pad_past_pushed_arguments"
+message = "rdi);"
+breaks = ["crates/n0xis-core/src/landing_pad.rs: LandingPads::of"]

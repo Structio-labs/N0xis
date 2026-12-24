@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/text_flow.rs b/crates/n0xis-core/src/text_flow.rs
+--- a/crates/n0xis-core/src/text_flow.rs
++++ b/crates/n0xis-core/src/text_flow.rs
+@@ -36,7 +36,7 @@
+         // A `__try` of Windows: its edges leave no call, and stand with the others.
+         let entered_from_calls = cfg.pads_are_entered_from_calls();
+         let edges: Vec<(Va, &[Successor])> = cfg.blocks.iter().map(|b| (b.start, b.successors.as_slice())).collect();
+-        let from = if entered_from_calls { goes_on_from(&edges) } else { vec![None; edges.len()] };
++        let from = if entered_from_calls { vec![None::<usize>; goes_on_from(&edges).len()] } else { vec![None; edges.len()] };
+         let mut next: Vec<Option<usize>> = vec![None; from.len()];
+         for (t, f) in from.iter().enumerate() {
+             if let Some(f) = f {

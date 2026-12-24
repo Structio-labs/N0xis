@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -1230,7 +1230,8 @@
+     /// statement after it, in the next block, and what it wrote it wrote all the same.
+     fn thrown(&self, esc: &Escape) -> Vec<Avail> {
+         let mut avail = self.avail.clone();
+-        clobber_for_call(&mut avail, self.sp.as_ref(), esc);
++        let _ = esc;
++        avail.retain(|_| true);
+         avail
+     }
+ }

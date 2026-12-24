@@ -1,0 +1,6 @@
+why = "the unwinder leaves the selector in the register of a third argument, and each call of a pad that takes fewer was printed with it, and with what lay in the registers before it"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::a_call_in_a_pad_is_not_given_the_selector_for_lying_there"
+message = "assertion `left == right` failed"
+breaks = ["crates/n0xis-core/src/callee.rs: defs_of_as"]

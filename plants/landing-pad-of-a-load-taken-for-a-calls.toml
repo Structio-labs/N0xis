@@ -1,0 +1,6 @@
+why = "a function compiled so that a load may throw has pads no call leads to; entered from its calls alone, a pad reads values the throwing load never had, with nothing to say so"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::no_pad_is_entered_from_the_calls_where_other_instructions_throw"
+message = "assertion `left == right` failed"
+breaks = ["crates/n0xis-core/src/ir.rs: ThrowingCalls::of"]
