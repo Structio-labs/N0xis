@@ -151,16 +151,11 @@ fn explain_hit(ctx: &Ctx, hit: ProvenanceHit, module: Option<&Module>, scan_star
         // The address the hardware reported is not always the address that did
         // the work — see `responsible_instruction`.
         site = responsible_instruction(&cfg, hit.instruction_va, &hit.access_kind).unwrap_or(hit.instruction_va);
-        // Extract the block id (Copy) before `cfg` moves into `DecompInput`.
-        let block_id = cfg
-            .blocks
-            .iter()
-            .find(|b| b.start.get() <= site.get() && site.get() < b.end.get())
-            .map(|b| b.id);
-        if let Some(block_id) = block_id
+        let block = cfg.blocks.iter().find(|b| b.start.get() <= site.get() && site.get() < b.end.get()).map(|b| b.start);
+        if let Some(block) = block
             && let Ok(pseudo) = DecompPass.run(ctx, DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() })
         {
-            decompiled_context = extract_block_context(&pseudo.pseudo, block_id);
+            decompiled_context = extract_block_context(&pseudo.pseudo, block);
         }
     }
 
@@ -342,20 +337,18 @@ fn boundary_before(ctx: &Ctx, from: u64, target: Va) -> Option<Va> {
     boundary.filter(|&b| b <= target.get()).map(Va)
 }
 
-/// Every rendered line belonging to block `block_id` — from its
-/// `"// block_<id>: 0x..."` header (structure.rs always emits one) up to the
-/// next block header or the end of the function.
-fn extract_block_context(pseudo: &[String], block_id: usize) -> Vec<String> {
-    let marker = format!("// block_{block_id}:");
-    let Some(start_idx) = pseudo.iter().position(|l| l.trim_start().starts_with(&marker)) else {
+/// Every printed line of the block that begins at `start`: from its own
+/// `// block_N: 0x...` line up to the next block's, or the end of the function.
+///
+/// Found by its address. A body is printed with blocks the graph does not have, so a
+/// block's number in the text is not its number in the graph.
+fn extract_block_context(pseudo: &[String], start: Va) -> Vec<String> {
+    let block = |l: &String| l.trim_start().strip_prefix("// block_").and_then(|l| l.split_once(": ")).map(|(_, at)| at.trim() == start.to_string());
+    let Some(first) = pseudo.iter().position(|l| block(l) == Some(true)) else {
         return Vec::new();
     };
-    let end_idx = pseudo[start_idx + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with("// block_"))
-        .map(|off| start_idx + 1 + off)
-        .unwrap_or(pseudo.len());
-    pseudo[start_idx..end_idx].to_vec()
+    let next = pseudo[first + 1..].iter().position(|l| block(l).is_some()).map_or(pseudo.len(), |n| first + 1 + n);
+    pseudo[first..next].to_vec()
 }
 
 #[cfg(test)]
@@ -477,6 +470,31 @@ mod tests {
         assert!(!entry.decompiled_context.is_empty(), "should have extracted the block's pseudo-C");
         let text = entry.decompiled_context.join("\n");
         assert!(text.contains("rcx"), "expected the write's source register in the decompiled context: {text}");
+    }
+
+    /// A body whose loop begins at the function's first instruction is printed with a block
+    /// above it that the graph does not have, and every number after it is one more.
+    #[test]
+    fn a_write_in_a_loop_at_the_entry_is_explained_by_its_own_block() {
+        let code = vec![
+            0x48, 0x83, 0xEC, 0x20, // 0x1000 sub rsp, 0x20
+            0xEB, 0xFE, // 0x1004 jmp $
+            0xCC, 0xCC, // 0x1006 padding
+            0x83, 0x07, 0x01, // 0x1008 add dword [rdi], 1
+            0xFF, 0xCE, // 0x100b dec esi
+            0x75, 0xF9, // 0x100d jne 0x1008
+            0xC3, // 0x100f ret
+        ];
+        let snap = Snapshot::builder().region(Va(0x1000), code).build();
+        let arch = X64::new();
+        let ctx = Ctx::new(&snap, &arch);
+        // The address the trap reports: the instruction after the write.
+        let hits = vec![ProvenanceHit { instruction_va: Va(0x100b), access_kind: "write".into() }];
+        let input = ProvenanceInput { value_addr: Va(0x2000), hits, module: None, code_scan_start: Some(Va(0x1000)), code_scan_size: 0x10 };
+        let e = &ProvenancePass.run(&ctx, input).unwrap().entries[0];
+        assert_eq!((e.function_va, e.instruction_va), (Some(Va(0x1008)), Va(0x1008)));
+        let text = e.decompiled_context.join("\n");
+        assert!(text.contains("*(uint32_t*)rdi.0 = ") && text.contains("+ 0x1)"), "the lines of another block: {text}");
     }
 
     /// A function the windowed discovery cannot see is still found, not
