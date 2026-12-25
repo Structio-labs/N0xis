@@ -1,0 +1,6 @@
+why = "a register that `cvtsi2ss` writes one lane of is read as it was at entry by a `mulps` whose other lanes nobody looks at, and its function takes a parameter nobody passes"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::what_a_lane_write_keeps_and_nothing_reads_is_no_parameter"
+message = "a register kept and not looked at is taken"
+breaks = ["crates/n0xis-arch/src/lanes.rs: lane_by_lane"]

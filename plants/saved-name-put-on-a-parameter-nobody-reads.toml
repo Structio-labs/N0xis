@@ -1,0 +1,6 @@
+why = "a name saved for a slot the function does not have lands on the parameter its line lists and its body never reads"
+package = "n0xis-cli"
+target = { test = "a_saved_variable_name_keeps_its_slot" }
+test = "an_earlier_key_with_neither_slot_present_lands_nowhere"
+message = "planted_none"
+breaks = ["crates/n0xis-core/src/frame.rs: slot_names_of_parameters"]

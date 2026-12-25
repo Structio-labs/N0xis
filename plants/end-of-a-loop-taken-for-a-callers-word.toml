@@ -1,0 +1,6 @@
+why = "the address one past an array at the top of the frame lies among what the caller passes, and a function that takes nothing had eight parameters"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::where_a_loop_ends_is_no_word_of_the_callers"
+message = "arg6"
+breaks = ["crates/n0xis-core/src/ssa.rs: pointed_offsets"]

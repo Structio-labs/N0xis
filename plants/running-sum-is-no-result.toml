@@ -1,0 +1,6 @@
+why = "a sum kept in a loop is read by its own next round, and the function that returns it was said to return nothing it computed"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_running_sum_is_the_result"
+message = "sub_1000"
+breaks = ["crates/n0xis-core/src/ssa.rs: retarget_float_returns"]

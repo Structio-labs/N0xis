@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -872,7 +872,7 @@
+             // One whose body was not read whole is not that.
+             // One that stands as it came is passed where this function takes it.
+             Read::Declared => match self.standing(float, at) {
+-                Standing::SetForACall => true,
++                Standing::SetForACall => false,
+                 Standing::AsItCame => self.own.of(float, at) == Read::Yes,
+                 Standing::Held => self.uses.may_read(float, at),
+                 Standing::Nothing => false,

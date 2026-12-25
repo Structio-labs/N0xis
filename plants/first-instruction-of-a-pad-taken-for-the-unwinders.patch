@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -276,7 +276,7 @@
+                 && base(dst) != n0xis_arch::FLAGS_VAR
+                 && !matches!(value, MicroExpr::Unknown(u) if u == n0xis_arch::CALL_CLOBBER)
+                 // At the address of the pad's first instruction, and none of its writes.
+-                && !crate::landing_pad::is_the_unwinders(value)
++                && !(crate::landing_pad::is_the_unwinders(value) && blocks.len() > 9999)
+             {
+                 writes.entry(s.va).or_default().insert(base(dst));
+             }

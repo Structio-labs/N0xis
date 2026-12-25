@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/lanes.rs b/crates/n0xis-arch/src/lanes.rs
+--- a/crates/n0xis-arch/src/lanes.rs
++++ b/crates/n0xis-arch/src/lanes.rs
+@@ -145,7 +145,7 @@
+         return [("b", 8), ("w", 16), ("d", 32), ("q", 64)].iter().find(|(l, _)| *l == lanes).map(|(_, bits)| *bits);
+     }
+     let (op, bits) = name.strip_suffix("ps").map(|op| (op, 32)).or_else(|| Some((name.strip_suffix("pd")?, 64)))?;
+-    ["add", "sub", "mul", "div", "min", "max", "sqrt"].contains(&op).then_some(bits)
++    ["add", "sub", "div", "min", "max", "sqrt"].contains(&op).then_some(bits)
+ }
+ 
+ /// `punpckldq`, `unpckhps`: the width of a lane, and whether the upper halves are read.

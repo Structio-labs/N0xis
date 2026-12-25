@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/ssa.rs b/crates/n0xis-core/src/ssa.rs
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -955,7 +955,7 @@
+             match &s.stmt {
+                 MicroStmt::Assign { dst, .. } if in_a_vector(dst) && read.iter().any(|v| in_a_vector(v)) => {
+                     for v in read {
+-                        if in_a_vector(&v) {
++                        if in_a_vector(&v) && blocks.len() > 9999 {
+                             readers.entry(v).or_default().push(dst.clone());
+                         } else {
+                             uses.insert(v);

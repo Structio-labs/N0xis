@@ -1,0 +1,6 @@
+why = "a function that ends in a call to printf and returns nothing is printed as returning an int"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_librarys_result_left_in_the_register_is_not_known_to_be_returned"
+message = "int32_t sub_1000"
+breaks = ["crates/n0xis-core/src/callee.rs: join_gives"]

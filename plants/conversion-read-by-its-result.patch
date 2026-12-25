@@ -1,10 +1,9 @@
 diff --git a/crates/n0xis-core/src/floats.rs b/crates/n0xis-core/src/floats.rs
-index d00eb10..05ca782 100644
 --- a/crates/n0xis-core/src/floats.rs
 +++ b/crates/n0xis-core/src/floats.rs
-@@ -37,7 +37,7 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
-     if let Some(relation) = name.strip_prefix("__fcmp_") {
-         return of(relation.rsplit_once('_')?.1);
+@@ -40,7 +40,7 @@
+     if let Some(width) = name.strip_prefix(PASSED) {
+         return of(width.split('_').next()?);
      }
 -    if let Some((from, _)) = conversion(name) {
 +    if let Some((_, from)) = conversion(name) {

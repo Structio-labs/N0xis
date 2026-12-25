@@ -1,0 +1,6 @@
+why = "operator delete(void*, unsigned long) ignores the size, and the size each caller passes was left out"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_parameter_the_name_declares_is_passed_though_the_body_ignores_it"
+message = "(0x1"
+breaks = ["crates/n0xis-core/src/interface.rs: AtCall<'_,'_>::certain"]

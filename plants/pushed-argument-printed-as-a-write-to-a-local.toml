@@ -1,0 +1,6 @@
+why = "an argument on the stack is in the call, and was a store to a local above it as well"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::words_past_the_registers_are_parameters_and_arguments"
+message = "local_neg_8 = 0x7"
+breaks = ["crates/n0xis-core/src/interface.rs: Outgoing<'a,'b>::given_at"]

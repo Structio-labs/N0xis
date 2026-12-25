@@ -1,0 +1,6 @@
+why = "what the unwinder leaves is stated at the address of the first instruction of a pad, and an argument that instruction sets was one it sets beside others, so only a possible one"
+package = "n0xis-core"
+target = "lib"
+test = "landing_pad::tests::no_slot_is_named_in_a_pad_past_pushed_arguments"
+message = "what the function stored there"
+breaks = ["crates/n0xis-core/src/interface.rs: Values<'b>::new"]

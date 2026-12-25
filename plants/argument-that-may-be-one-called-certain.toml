@@ -1,0 +1,6 @@
+why = "a call through a pointer is printed as passing whatever its registers held, and what only may be an argument reads as one"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_register_only_a_bound_read_keeps_alive_is_not_a_call_argument"
+message = "the two arguments the code passes, and no third"
+breaks = ["crates/n0xis-core/src/interface.rs: AtCall<'_,'_>::certain"]

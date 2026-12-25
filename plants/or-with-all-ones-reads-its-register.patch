@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -450,7 +450,7 @@
+ /// itself, whose answer a NaN changes.
+ fn whatever_it_held(instr: &Instruction) -> Option<i128> {
+     use Mnemonic as M;
+-    if matches!(instr.mnemonic(), M::Or | M::And) {
++    if matches!(instr.mnemonic(), M::And) {
+         let MicroExpr::Const { value, .. } = read_operand(instr, 1) else { return None };
+         let ones = u64::MAX.checked_shr(64 - op_bits(instr, 0))?;
+         let all = if instr.mnemonic() == M::Or { -1 } else { 0 };

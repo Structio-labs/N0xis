@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/callee.rs b/crates/n0xis-core/src/callee.rs
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1689,7 +1689,7 @@
+             // What a library's function gives is mostly dropped: a `void` function whose
+             // last call is a `printf` or a `memcpy` was said to return an `int32_t`, 33 of
+             // the 241 of one set of programs, against 4 that do return it.
+-            Gives::Value if matches!(c, Callee::Library(_)) => unknown = true,
++            Gives::Value if matches!(c, Callee::Library(_)) => return Gives::Value,
+             Gives::Value => return Gives::Value,
+             Gives::Unknown => unknown = true,
+             Gives::Nothing => {}

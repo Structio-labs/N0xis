@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -826,7 +826,7 @@
+         let off = slots.offset(&entry, i64::try_from(past.own(k)).ok()?)?;
+         Some((crate::typeinfer::stack_local_name(off), crate::stack_args::arg_name(past.regs + k)))
+     };
+-    Ok((0..crate::stack_args::Past::MOST).filter(|k| past.touched(&flow, *k)).filter_map(named).collect())
++    Ok((0..crate::stack_args::Past::MOST).filter(|k| past.touched(&flow, *k) || *k == 0).filter_map(named).collect())
+ }
+ 
+ /// Is `e` built only from the stack pointer and constants, at any depth? A one-level

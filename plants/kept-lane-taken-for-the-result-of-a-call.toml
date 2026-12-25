@@ -1,0 +1,6 @@
+why = "a call before `cvtsi2sd xmm0,ebx` is printed as giving a number in xmm0, which the conversion only writes over"
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_write_of_one_lane_keeps_the_rest_where_it_is_read"
+message = "xmm0.1 = sub_1105()"
+breaks = ["crates/n0xis-core/src/callee.rs: step_back"]

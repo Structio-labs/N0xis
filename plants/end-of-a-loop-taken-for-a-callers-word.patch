@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/ssa.rs b/crates/n0xis-core/src/ssa.rs
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1663,7 +1663,7 @@
+     }
+     let bound = |v: &String| compared.contains(v) && !used.contains(v);
+     let to = |s: &SsaStmt| match &s.stmt {
+-        MicroStmt::Assign { dst, .. } if ssa_root(dst) != stack_pointer && !bound(dst) => at.get(dst),
++        MicroStmt::Assign { dst, .. } if ssa_root(dst) != stack_pointer && !(bound(dst) && blocks.len() > 9999) => at.get(dst),
+         _ => None,
+     };
+     blocks.iter().flat_map(|b| &b.stmts).filter_map(to).collect()

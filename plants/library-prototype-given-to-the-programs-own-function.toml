@@ -1,0 +1,6 @@
+why = "a program has functions of its own called send or index, and calls to them were printed by the C library's prototype"
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_function_of_the_program_under_a_library_name_is_read_by_its_body"
+message = "send: "
+breaks = ["crates/n0xis-core/src/prototypes.rs: reserved"]

@@ -1,0 +1,6 @@
+why = "`or r,-1` is how a compiler writes `mov r,-1` short, and the counter it starts was a parameter"
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::an_operation_on_one_register_that_ignores_it_is_a_constant"
+message = "or rdx, -1"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: whatever_it_held"]

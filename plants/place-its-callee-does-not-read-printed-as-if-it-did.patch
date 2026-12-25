@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -901,6 +901,8 @@
+     fn below(&self, float: bool, at: usize) -> MicroExpr {
+         let unknown = matches!(self.uses.of(float, at), Read::Unknown | Read::Declared);
+         if self.could_be(float, at) || unknown && self.standing(float, at) == Standing::AsItCame {
++            self.value(float, at)
++        } else if !unknown {
+             self.value(float, at)
+         } else {
+             MicroExpr::Unknown(if unknown { n0xis_arch::CALL_CLOBBER } else { NOT_READ }.into())

@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/callee.rs b/crates/n0xis-core/src/callee.rs
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1330,7 +1330,7 @@
+         _ => None,
+     };
+     let (kept, exprs) = kept.map_or((None, exprs), |(kept, written, _)| (Some(kept), vec![written]));
+-    for (e, beside_a_lane) in kept.map(|e| (e, true)).into_iter().chain(exprs.into_iter().map(|e| (e, false))) {
++    for (e, beside_a_lane) in kept.map(|e| (e, false)).into_iter().chain(exprs.into_iter().map(|e| (e, false))) {
+         let mut vars = BTreeSet::new();
+         crate::ssa::collect_expr_vars(e, &mut vars);
+         note_reads(vars.iter().map(|v| (ctx.arch.normalize_reg(v), beside_a_lane)), read);

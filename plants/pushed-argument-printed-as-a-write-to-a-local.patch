@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -716,7 +716,7 @@
+                 // A value that is itself a load is what stood there when it was stored. Of
+                 // the word it is read back, which is for the memory rules to follow.
+                 Some((store, value)) if !reads_memory(&value) => {
+-                    if only_this && taken {
++                    if only_this && taken && k > 99 {
+                         self.became.push(((bi, store), root.clone(), at));
+                     }
+                     Word { value, set_for_this_call: only_this }

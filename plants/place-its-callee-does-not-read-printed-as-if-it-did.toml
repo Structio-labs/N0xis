@@ -1,0 +1,6 @@
+why = "a register the callee never reads, and nothing set, is printed as an argument"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_place_the_callee_does_not_read_is_a_value_that_says_so"
+message = "(/*call-clobbered*/, 0x2)"
+breaks = ["crates/n0xis-core/src/interface.rs: AtCall<'_,'_>::below"]

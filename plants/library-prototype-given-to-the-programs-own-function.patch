@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/prototypes.rs b/crates/n0xis-core/src/prototypes.rs
+--- a/crates/n0xis-core/src/prototypes.rs
++++ b/crates/n0xis-core/src/prototypes.rs
+@@ -144,7 +144,7 @@
+ /// program may have no `_Unwind_Resume` of its own, and the body of the one it has reads its
+ /// caller's frame, which is no argument.
+ fn reserved(ctx: &Ctx, name: &str) -> Option<Prototype> {
+-    (ctx.arch.name() == "x86-64").then(|| find(RUNTIME, name)).flatten()
++    (ctx.arch.name() == "x86-64").then(|| find(RUNTIME, name).or_else(|| find(LINUX, name))).flatten()
+ }
+ 
+ /// `libc.so.6`, `libm.so.6` and the ones that were apart from it once.
