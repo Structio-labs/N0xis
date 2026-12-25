@@ -132,7 +132,7 @@ struct Ctx<'a> {
     /// `loop_exit` then lands on the wrong exit, collapsing the found-value exit
     /// onto the not-found sentinel. `break` fires only for the block named here;
     /// every other exit is lowered on its own control path (emitted inline).
-    loop_cont: Vec<Option<usize>>,
+    loop_cont: Vec<Leaves>,
     out: Vec<String>,
     indent: usize,
     fallback_count: usize,
@@ -144,6 +144,23 @@ struct Ctx<'a> {
     /// same function targets them. Empty on the first rendering pass — see
     /// [`structure`], which learns the set from that pass and renders again.
     keep_labels: &'a BTreeSet<usize>,
+}
+
+/// What leaves one loop.
+#[derive(Clone, Copy)]
+struct Leaves {
+    /// The block laid out after it.
+    to: Option<usize>,
+    /// How many `switch` statements stand open inside it. There `break` leaves the
+    /// `switch` and the loop goes on: an interpreter's dispatch printed it for every
+    /// opcode it refuses, whose way out of the loop is where it says so, and the text
+    /// went on to the next one.
+    switches: usize,
+}
+
+impl Leaves {
+    /// Set once each path of [`emit_loop`] knows the block it lays out after the loop.
+    const NOT_SETTLED: Leaves = Leaves { to: None, switches: 0 };
 }
 
 /// How deep the descent over a function's structure may go. It recurses per
@@ -206,10 +223,13 @@ fn emit_node(ctx: &mut Ctx, n: usize, until: Option<usize>) {
         ctx.fallback_count += 1;
         return;
     }
-    if let Some(&Some(cont)) = ctx.loop_cont.last()
-        && cont == n
-    {
-        ctx.out.push(format!("{}break;", pad(ctx.indent)));
+    if let Some(leaves) = ctx.loop_cont.last().filter(|l| l.to == Some(n)) {
+        if leaves.switches > 0 {
+            ctx.out.push(format!("{}goto block_{n};", pad(ctx.indent)));
+            ctx.fallback_count += 1;
+        } else {
+            ctx.out.push(format!("{}break;", pad(ctx.indent)));
+        }
         return;
     }
     if ctx.visited[n] {
@@ -1104,6 +1124,9 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
     }
     ctx.out.push(format!("{}switch ({disp}) {{", pad(ctx.indent)));
     let mut emitted: BTreeSet<usize> = BTreeSet::new();
+    if let Some(leaves) = ctx.loop_cont.last_mut() {
+        leaves.switches += 1;
+    }
     for &s in &ctx.succ[n].to_vec() {
         if !emitted.insert(s) {
             continue;
@@ -1134,6 +1157,9 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
         emit_node(ctx, s, merge);
         ctx.out.push(format!("{}break;", pad(ctx.indent)));
         ctx.indent -= 2;
+    }
+    if let Some(leaves) = ctx.loop_cont.last_mut() {
+        leaves.switches -= 1;
     }
     ctx.out.push(format!("{}}}", pad(ctx.indent)));
     if let Some(m) = merge {
@@ -1215,8 +1241,7 @@ fn test_reads_only_what_reaches_it(ctx: &Ctx, h: usize, body: &BTreeSet<usize>) 
 
 fn emit_loop(ctx: &mut Ctx, h: usize, until: Option<usize>) {
     ctx.loop_stack.push(h);
-    // Set once each path below knows the block it lays out after the loop.
-    ctx.loop_cont.push(None);
+    ctx.loop_cont.push(Leaves::NOT_SETTLED);
     let exit = ctx.loop_exit.get(&h).copied().flatten();
     let term = ctx.cfg.blocks[h].terminator.clone();
     let body_set = ctx.loop_body.get(&h).cloned().unwrap_or_default();
@@ -1265,7 +1290,7 @@ fn emit_loop(ctx: &mut Ctx, h: usize, until: Option<usize>) {
                 // inside the body targets exactly this block. Any *other* exit
                 // (a second early-return edge) is not this block and so renders
                 // on its own control path instead of collapsing to `break`.
-                *ctx.loop_cont.last_mut().expect("loop_cont pushed on entry") = Some(outside);
+                ctx.loop_cont.last_mut().expect("loop_cont pushed on entry").to = Some(outside);
 
                 // Emit the loop body (header block + the in-loop arm) into a
                 // buffer, then reformat: if its last top-level statement is an
@@ -1344,7 +1369,7 @@ fn emit_loop(ctx: &mut Ctx, h: usize, until: Option<usize>) {
                 // The latch's out-arm is the loop continuation and the only
                 // `break` target; a value-carrying header exit (the found
                 // path) is a different block and stays an inline exit.
-                *ctx.loop_cont.last_mut().expect("loop_cont pushed on entry") = Some(outside);
+                ctx.loop_cont.last_mut().expect("loop_cont pushed on entry").to = Some(outside);
                 ctx.out.push(format!("{}do {{", pad(ctx.indent)));
                 ctx.indent += 1;
                 ctx.visited[t] = true;
@@ -1372,7 +1397,7 @@ fn emit_loop(ctx: &mut Ctx, h: usize, until: Option<usize>) {
     // Generic infinite-loop-with-break fallback. Its continuation — the block
     // laid out after `while (1) { … }` — is the chosen loop exit, so a `break`
     // in the body targets that block.
-    *ctx.loop_cont.last_mut().expect("loop_cont pushed on entry") = exit;
+    ctx.loop_cont.last_mut().expect("loop_cont pushed on entry").to = exit;
     ctx.out.push(format!("{}while (1) {{", pad(ctx.indent)));
     ctx.indent += 1;
     emit_block_body_and_terminator(ctx, h, Some(h));
@@ -2089,5 +2114,27 @@ mod tests {
         let of_target: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| l.starts_with(&format!("{target} = "))).collect();
         assert!(lines.iter().any(|l| l.trim_start().starts_with("switch (")), "{lines:#?}");
         assert_eq!(of_target, [format!("{target} = sub_1100();")], "the call alone: {lines:#?}");
+    }
+
+    /// A byte of a string picks a case, and the fourth leaves the loop straight from the
+    /// table. `break` there leaves the `switch`, and the text went on to the next byte.
+    #[test]
+    fn a_case_that_leaves_the_loop_is_no_break_of_the_switch() {
+        let code: Vec<u8> = vec![
+            0x0f, 0xb6, 0x07, 0x83, 0xf8, 0x03, 0x77, 0x2a, // movzx eax,byte [rdi]; cmp eax,3; ja 0x1032
+            0x48, 0x8d, 0x15, 0x2d, 0, 0, 0, 0x48, 0x63, 0x0c, 0x82, 0x48, 0x01, 0xd1, 0xff, 0xe1, // through the table at 0x103c
+            0x48, 0x83, 0xc6, 0x03, 0xeb, 0x09, // 0: add rsi,3; jmp 0x1027
+            0x48, 0xd1, 0xe6, 0xeb, 0x04, // 1: shl rsi,1; jmp 0x1027
+            0x48, 0x89, 0xf0, 0xc3, // 2: mov rax,rsi; ret
+            0x48, 0xff, 0xc7, 0x0f, 0xb6, 0x07, 0x83, 0xf8, 0x03, 0x76, 0xd6, // 1027: inc rdi; the same test; jbe 0x1008
+            0x48, 0x89, 0xf0, 0x48, 0x83, 0xf0, 0x55, 0xc3, 0x66, 0x90, // 1032, and case 3: mov rax,rsi; xor rax,0x55; ret
+            0xdc, 0xff, 0xff, 0xff, 0xe2, 0xff, 0xff, 0xff, 0xe7, 0xff, 0xff, 0xff, 0xf6, 0xff, 0xff, 0xff,
+        ];
+        let lines = decompiled(code);
+        let text = lines.join("\n");
+        let case = lines.iter().position(|l| l.trim() == "case 0x3:").unwrap_or_else(|| panic!("{text}"));
+        let label = lines[case + 1].trim().strip_prefix("goto ").and_then(|l| l.strip_suffix(';')).unwrap_or_else(|| panic!("the fourth case goes on with the loop:\n{text}"));
+        let at = lines.iter().position(|l| l.contains(&format!("{label}:"))).unwrap_or_else(|| panic!("no {label}:\n{text}"));
+        assert!(lines[at + 1].contains("^ 0x55"), "to where the refused byte goes:\n{text}");
     }
 }

@@ -1,0 +1,6 @@
+why = "an interpreter refuses an opcode by leaving its loop from inside the switch, and the text went on to the next opcode"
+package = "n0xis-core"
+target = "lib"
+test = "structure::tests::a_case_that_leaves_the_loop_is_no_break_of_the_switch"
+message = "the fourth case goes on with the loop"
+breaks = ["crates/n0xis-core/src/structure.rs: emit_node"]

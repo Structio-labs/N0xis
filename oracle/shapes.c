@@ -4,7 +4,8 @@
 // Shapes of machine code that some compilers write and none can be asked for, in assembly:
 // flags that two or three ways set and one instruction reads after they meet, how `a && b`
 // and an inlined `strcmp` end (`mf_`), and a frame of a page or more, taken by a size in a
-// register after a call that probes it, how Windows compilers take one (`pf_`).
+// register after a call that probes it, how Windows compilers take one (`pf_`). And a
+// `switch` in a loop, some of whose cases leave the loop (`sl_`), which compilers do write.
 // `decomp-behaviour/behave.py --only shapes` compiles this, asks the engine for
 // each body, and runs body and source on the same inputs.
 #include <stdint.h>
@@ -90,5 +91,50 @@ E W pf_indexed(W a, W b) {
     FRAME("movq %1,0x38(%%rsp)\n movq %1,0x80(%%rsp)\n movq %2,%%rax\n andl $7,%%eax\n movq $1,0x40(%%rsp)\n movq $2,0x48(%%rsp)\n"
           " movq $3,0x50(%%rsp)\n movq $4,0x58(%%rsp)\n movq $5,0x60(%%rsp)\n movq $6,0x68(%%rsp)\n movq $7,0x70(%%rsp)\n movq $8,0x78(%%rsp)\n"
           " movq %2,-0xfc0(%%rbp,%%rax,8)\n movq 0x50(%%rsp),%0\n addq -0xf80(%%rbp),%0\n subq -0xfc8(%%rbp),%0\n", "=&r"(r) : "r"(a), "r"(b));
+    return r;
+}
+
+// What is refused leaves the loop from inside the `switch`, where C's `break` does not.
+E W sl_refused(const char *s) {
+    W r = 1;
+    for (;; s++) {
+        switch (*s) {
+        case 0: return r;
+        case ' ': break;
+        case '%': r += 3; break;
+        case '&': r *= 5; break;
+        case '*': r ^= 0x77; break;
+        case '+': r -= 9; break;
+        case '-': r <<= 1; break;
+        case '/': r = ~r; break;
+        case '0': case '1': case '2': case '3': r += r >> 3; break;
+        case 'a': case 'b': case 'c': case 'd': case 'e': case 'f': r |= 6; break;
+        case '~': r ^= r << 7; break;
+        default: goto refused;
+        }
+    }
+refused:
+    return r ^ 0x5a5a;
+}
+// The same way out from two loops deep, and the inner one tests at its end.
+E W sl_nested(const char *s, W n) {
+    W r = n;
+    for (int i = 0; i < 3; i++) {
+        const char *p = s;
+        do {
+            switch (*p & 7) {
+            case 0: r += i; break;
+            case 1: r *= 3; break;
+            case 2: r ^= 0x21; break;
+            case 3: r -= 5; break;
+            case 4: r = ~r; break;
+            case 5: r += r >> 2; break;
+            default: goto next;
+            }
+        } while (*p++);
+        r += 1000;
+    next:
+        r ^= i;
+    }
     return r;
 }

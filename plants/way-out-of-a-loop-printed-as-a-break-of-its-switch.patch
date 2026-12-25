@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
+--- a/crates/n0xis-core/src/structure.rs
++++ b/crates/n0xis-core/src/structure.rs
+@@ -224,7 +224,7 @@
+         return;
+     }
+     if let Some(leaves) = ctx.loop_cont.last().filter(|l| l.to == Some(n)) {
+-        if leaves.switches > 0 {
++        if leaves.switches > 9999 {
+             ctx.out.push(format!("{}goto block_{n};", pad(ctx.indent)));
+             ctx.fallback_count += 1;
+         } else {
