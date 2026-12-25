@@ -779,12 +779,6 @@ fn shows_as_name(text: &str, name: &str) -> bool {
     false
 }
 
-/// The typed-locals declaration lines for a function's body — one
-/// `type local_XX;` per recovered stack local that actually appears in the
-/// rendered `body`, in stack-offset order. Filtering on appearance keeps the
-/// block honest: a local the optimizer removed (dead store, fully forwarded)
-/// leaves no reference to declare. The `local_XX` name matches the renderer's
-/// (both derive it from the offset — single source of truth).
 /// The struct name inside a pointer type string: `"Foo *"` → `"Foo"`,
 /// `"std::exception *"` → `"std::exception"`. Trailing `*` and whitespace only —
 /// a non-pointer type maps to itself (harmless; it just won't match a struct).
@@ -792,13 +786,22 @@ fn struct_name_of(ty: &str) -> String {
     ty.trim().trim_end_matches('*').trim().to_string()
 }
 
+/// The typed-locals declaration lines for a function's body — one
+/// `type local_XX;` per recovered stack local that actually appears in the
+/// rendered `body`, in stack-offset order. Filtering on appearance keeps the
+/// block honest: a local the optimizer removed (dead store, fully forwarded)
+/// leaves no reference to declare. The `local_XX` name matches the renderer's
+/// (both derive it from the offset — single source of truth).
 ///
 /// A slot the body names and no access of a known width reaches is declared too, a
 /// byte, and the line says that its address is all there is of it: the names are
 /// distances, and one that is not declared leaves the reader to guess which.
 fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, String>, body: &[String]) -> Vec<String> {
     let joined = body.join("\n");
-    let mut locals: Vec<&crate::typeinfer::LocalVar> = types.locals.iter().filter(|l| joined.contains(&l.name)).collect();
+    let words: std::collections::HashSet<&str> = joined.split(|c| !in_a_name(c)).collect();
+    // A user's name may be no identifier, and is no one word then.
+    let shown = |name: &str| words.contains(name) || !name.chars().all(in_a_name) && joined.contains(name);
+    let mut locals: Vec<&crate::typeinfer::LocalVar> = types.locals.iter().filter(|l| shown(&l.name)).collect();
     locals.sort_by_key(|l| l.offset);
     let mut lines: std::collections::BTreeMap<i64, String> = locals
         .iter()
@@ -807,8 +810,7 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
             (l.offset, format!("    {ty} {};", l.name))
         })
         .collect();
-    let words: std::collections::HashSet<&str> = joined.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
-    for (offset, name) in named.iter().filter(|(_, name)| words.contains(name.as_str())) {
+    for (offset, name) in named.iter().filter(|(_, name)| shown(name)) {
         lines.entry(*offset).or_insert_with(|| format!("    uint8_t {name};    // only its address is used"));
     }
     lines.into_values().collect()
@@ -3156,6 +3158,17 @@ mod tests {
         assert!(shows_as_name("лічильник = 1;", "лічильник"));
         assert!(!shows_as_name("мій_лічильник = 1;", "лічильник"));
         assert!(!shows_as_name("anything", ""));
+    }
+
+    /// `local_8` is no part of a body that names `local_80`.
+    #[test]
+    fn a_local_is_declared_where_its_whole_name_is_printed() {
+        let local = |offset: i64, name: &str| crate::typeinfer::LocalVar { offset, name: name.to_string(), size_bits: 32, signed: false, access_count: 1, type_override: None };
+        let signature = crate::typeinfer::RecoveredSignature { params: Vec::new(), ret: crate::typeinfer::ReturnType::Unknown, ret_registers: Vec::new(), params_known: true, variadic: false, stack_from: 0 };
+        let types = TypeArtifact { locals: vec![local(-0x80, "local_80"), local(-0x8, "local_8")], structs: Vec::new(), signature };
+        let named = [(-0x18, "local_18".to_string()), (-0x1, "local_1".to_string())].into();
+        let body = ["    local_80 = 0x1;".to_string(), "    f(&local_18);".to_string()];
+        assert_eq!(local_decls(&types, &named, &body), ["    uint32_t local_80;", "    uint8_t local_18;    // only its address is used"]);
     }
 
     /// Read once for all the names, a text gives each the answer it gives when it is gone

@@ -1,0 +1,6 @@
+why = "`local_8` is a part of `local_80`: looked for as a piece of the text, a variable the body never names is declared at its head."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_local_is_declared_where_its_whole_name_is_printed"
+message = "local_8;"
+breaks = ["crates/n0xis-core/src/decomp.rs: local_decls"]

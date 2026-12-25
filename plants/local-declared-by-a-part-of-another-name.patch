@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index f96b236..90d19f7 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -761,7 +761,7 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
+     let words: std::collections::HashSet<&str> = joined.split(|c| !in_a_name(c)).collect();
+     // A user's name may be no identifier, and is no one word then.
+     let shown = |name: &str| words.contains(name) || !name.chars().all(in_a_name) && joined.contains(name);
+-    let mut locals: Vec<&crate::typeinfer::LocalVar> = types.locals.iter().filter(|l| shown(&l.name)).collect();
++    let mut locals: Vec<&crate::typeinfer::LocalVar> = types.locals.iter().filter(|l| joined.contains(&l.name)).collect();
+     locals.sort_by_key(|l| l.offset);
+     let mut lines: std::collections::BTreeMap<i64, String> = locals
+         .iter()
