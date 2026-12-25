@@ -767,12 +767,13 @@ mod tests {
     /// of their own holds to the processor.
     #[test]
     fn a_lane_said_to_be_unread_can_hold_anything() {
-        let readers: [(&str, &[i128]); 23] = [
+        let readers: [(&str, &[i128]); 30] = [
             ("addsd", &[]), ("mulss", &[]), ("sqrtsd", &[]), ("sqrtss", &[]), ("cvtss2sd", &[]), ("cvtsd2ss", &[]), ("cvttsd2si", &[]), ("cvtss2si32", &[]),
             ("roundsd", &[1]), ("movsd", &[]), ("movss", &[]), ("movq", &[]), ("cvtps2pd", &[]), ("cvtdq2pd", &[]), ("unpcklps", &[]), ("unpckhpd", &[]),
             ("punpcklbw", &[]), ("punpckhwd", &[]), ("shufps", &[0x1b]), ("pshufd", &[0x72]), ("fcmp_olt_sd", &[]), ("fcmpmask_ult_ss", &[]), ("movddup", &[]),
+            ("addps", &[]), ("mulpd", &[]), ("maxps", &[]), ("sqrtpd", &[]), ("paddb", &[]), ("psubd", &[]), ("paddq", &[]),
         ];
-        let one = |name: &str| scalar_result(name, true).is_some() || ["cvt", "movq", "pshufd", "movddup"].iter().any(|p| name[2..].starts_with(p));
+        let one = |name: &str| scalar_result(name, true).is_some() || ["cvt", "movq", "pshufd", "movddup", "sqrt"].iter().any(|p| name[2..].starts_with(p));
         let answer = |name: &str, args: &[MicroExpr], [a, b]: [u128; 2]| {
             [false, true].iter().rev().fold(0u128, |acc, high| {
                 let e = MicroExpr::intrinsic(name, args.to_vec());

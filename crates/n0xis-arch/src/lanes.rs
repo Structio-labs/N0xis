@@ -128,9 +128,24 @@ pub fn vector_reads(name: &str, args: &[MicroExpr], at: usize, demanded: u128) -
                     .filter(|i| i % 2 == at as u32)
                     .fold(above, |d, i| d | (demanded >> (bits * i) & low(bits)) << (bits * (first + i / 2)))
             }
-            _ => EVERY,
+            _ => match lane_by_lane(m) {
+                Some(bits) if args.len() <= 2 => (0..128 / bits).filter(|i| demanded >> (bits * i) & low(bits) != 0).fold(above, |d, i| d | low(bits) << (bits * i)),
+                _ => EVERY,
+            },
         },
     }
+}
+
+/// `mulps`, `paddd`: each lane of the answer is of the same lane of each operand, and this
+/// is its width. `cvtsi2ss xmm3,eax; unpcklps xmm3,xmm1; mulps xmm3,k; cvtps2pd xmm1,xmm3`
+/// looks at two lanes, and one that looked at all four read `xmm3` as it was at entry: a
+/// parameter nobody passes.
+fn lane_by_lane(name: &str) -> Option<Bits> {
+    if let Some(lanes) = name.strip_prefix("padd").or_else(|| name.strip_prefix("psub")) {
+        return [("b", 8), ("w", 16), ("d", 32), ("q", 64)].iter().find(|(l, _)| *l == lanes).map(|(_, bits)| *bits);
+    }
+    let (op, bits) = name.strip_suffix("ps").map(|op| (op, 32)).or_else(|| Some((name.strip_suffix("pd")?, 64)))?;
+    ["add", "sub", "mul", "div", "min", "max", "sqrt"].contains(&op).then_some(bits)
 }
 
 /// `punpckldq`, `unpckhps`: the width of a lane, and whether the upper halves are read.
