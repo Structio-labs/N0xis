@@ -29,7 +29,7 @@ All notable changes to N0xis are recorded here. Versions follow
 
 **A condition two paths set is read.** Where flags of two compares meet (`cmp; jne out; cmp; out: jne x`, how `a && b` and an inlined `strcmp` end), the branch, `setcc`, `cmovcc` or `sbb` after them printed `/*cond(jne)*/` for its condition. It is now worked out after each compare and merged like any other value: `v1 = (a != 1); if (a == 1) v1 = (b != 2); if (v1) …`. Where one of the ways leaves flags nothing reads, after a call, it stays unknown and says so.
 
-**A loop that begins at a function's first instruction moves on.** Such a function (7 of 2 453 in one build of a database library, an inlined string comparison among them) has no block above its loop, and the value the caller gave was taken for the value at every turn: the text read `*rdi` for ever, its `rdi = rdi + 1` was nowhere, and what such a function writes was summarized for its callers as the first element alone. The function's entry is now one more way into the loop.
+**A loop that begins at a function's first instruction moves on.** Such a function (7 of 2 453 in one build of a database library, an inlined string comparison among them) has no block above its loop, and the value the caller gave was taken for the value at every turn: the text read `*rdi` for ever and its `rdi = rdi + 1` was nowhere. The function's entry is now one more way into the loop.
 
 **A loop counted down by `sub` is a `do … while`.** `sub rsi,1; jne top`, as gcc writes every such loop, was tested by what the count had been, `rsi.1 != 1`, so the count needed a copy of itself and the loop a `continue` and a `break`. It is tested by what the count is: `while (rsi != 0)`.
 
