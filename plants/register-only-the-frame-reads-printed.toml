@@ -1,0 +1,6 @@
+why = "The size a probe is handed and the `r11` a frame is left through are read by hidden moves of the stack pointer alone: printed, each is a value no line of the text uses."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_frame_a_known_probe_gives_the_size_of_is_measured_from_entry"
+message = "the size of the frame is a statement of the program"
+breaks = ["crates/n0xis-core/src/frame.rs: SlotNames::is_spent"]

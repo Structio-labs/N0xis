@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/frame.rs b/crates/n0xis-core/src/frame.rs
+index cf56c5c..cba2fb0 100644
+--- a/crates/n0xis-core/src/frame.rs
++++ b/crates/n0xis-core/src/frame.rs
+@@ -801,7 +801,7 @@ impl SlotNames {
+ 
+     /// Is this a version nothing but the frame's own arithmetic reads?
+     pub(crate) fn is_spent(&self, version: &str) -> bool {
+-        self.spent.contains(version)
++        false && self.spent.contains(version)
+     }
+ 
+     /// Is this what a variable of the text starts from, where the two have one name?
