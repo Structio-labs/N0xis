@@ -249,7 +249,8 @@ pub(crate) fn map_stmt_exprs(stmt: &MicroStmt, f: &mut impl FnMut(MicroExpr) -> 
     }
 }
 
-fn for_each_block_expr_mut(blocks: &mut [SsaBlock], mut f: impl FnMut(&MicroExpr) -> Option<MicroExpr>) -> bool {
+/// Every expression of the blocks through `f`, from the inside out.
+pub(crate) fn for_each_block_expr_mut(blocks: &mut [SsaBlock], mut f: impl FnMut(&MicroExpr) -> Option<MicroExpr>) -> bool {
     let mut changed = false;
     let mut apply = |e: MicroExpr| match f(&e) {
         Some(new) if new != e => {

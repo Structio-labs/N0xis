@@ -45,6 +45,7 @@ mod ir;
 mod landing_pad;
 mod lift;
 mod manifest;
+mod merged_flags;
 mod noreturn;
 mod noreturn_ipa;
 mod optimize;

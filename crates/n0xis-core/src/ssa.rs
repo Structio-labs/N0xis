@@ -500,7 +500,8 @@ fn rename_expr(e: &MicroExpr, stacks: &HashMap<String, Vec<String>>) -> MicroExp
 /// condition tests the right values even if a source register was reassigned
 /// between the compare and the `setcc`. When the reaching flags are not a
 /// precise `Compare` (an intervening opaque flag-setter), `branch_condition`
-/// yields a `/*cond*/` placeholder — sound-but-vague, never a wrong guess.
+/// yields a `/*cond*/` placeholder — sound-but-vague, never a wrong guess. Flags that
+/// paths merge are answered later, by [`crate::merged_flags::settle`].
 /// Anything that is not a `setcc:` marker passes through untouched.
 fn resolve_flag_marker(
     value: MicroExpr,
@@ -519,9 +520,7 @@ fn resolve_flag_marker(
     match value {
         MicroExpr::OpaqueFlags { mnemonic } if mnemonic.starts_with("setcc:") => {
             let jcc = mnemonic.strip_prefix("setcc:").expect("just checked the prefix");
-            let unknown = MicroExpr::Unknown("no-flags-reached".to_string());
-            let flags = stacks.get(FLAGS_VAR).and_then(|s| s.last()).and_then(|n| defs.get(n)).unwrap_or(&unknown);
-            arch.branch_condition(jcc, flags)
+            crate::merged_flags::condition(arch, jcc, stacks.get(FLAGS_VAR).and_then(|s| s.last()), defs)
         }
         // A `cmovcc` select carries the marker in its condition; the operands
         // are already renamed, and walking them again is a no-op.
@@ -1999,7 +1998,6 @@ fn build_ssa(
         debug_assert!(visited.iter().all(|&v| v), "every block is renamed");
     }
 
-    let unknown = MicroExpr::Unknown("no-flags-reached".to_string());
     let mut blocks: Vec<SsaBlock> = cfg
         .blocks
         .iter()
@@ -2008,10 +2006,7 @@ fn build_ssa(
             let stmts = std::mem::take(&mut out_stmts[i]);
             let condition = if b.terminator == "cjmp" && reached[i] {
                 let mnemonic = b.insns.last().map(|ins| ins.mnemonic.clone());
-                mnemonic.map(|m| {
-                    let flags_value = end_flags_name[i].as_ref().and_then(|n| defs.get(n)).unwrap_or(&unknown);
-                    arch.branch_condition(&m, flags_value)
-                })
+                mnemonic.map(|m| crate::merged_flags::condition(arch, &m, end_flags_name[i].as_ref(), &defs))
             } else if b.terminator == "cjmp" {
                 let mnemonic = b.insns.last().map(|ins| ins.mnemonic.clone());
                 mnemonic.and_then(|m| unreached_condition(arch, &m, &stmts))
@@ -2032,6 +2027,7 @@ fn build_ssa(
         .collect();
 
     let (float_return, float_return_pair) = retarget_float_returns(&mut blocks, &ret_sites, &defs, arch.stack_pointer(), arch.pointer_size());
+    crate::merged_flags::settle(&mut blocks, arch, &defs);
     crate::demand::settle_lanes(&mut blocks, arch.stack_pointer(), crate::demand::Returned::of(float_return, n0xis_arch::Bits::MAX));
     let raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
     SsaArtifact {
