@@ -1160,6 +1160,50 @@ pub(crate) mod planted_in_code {
         code
     }
 
+    /// `count` of [`ONE`], 0x30 bytes apart from 0x1000 on, and their tables in one row after
+    /// the last of them, as MSVC lays out a function with several.
+    pub fn tables_in_a_row(count: u64) -> Vec<u8> {
+        let mut code = Vec::new();
+        let mut tables = Vec::new();
+        for n in 0..count as u32 {
+            let by = n * 0x30;
+            let mut block = [&ONE[..0x2c], &ONE[0x38..]].concat();
+            block[4] -= 0xc; // the guard's jump, over a table that is not there
+            let mut add = |at: usize, by: u32| {
+                let word = u32::from_le_bytes(block[at..at + 4].try_into().expect("four bytes"));
+                block[at..at + 4].copy_from_slice(&word.wrapping_add(by).to_le_bytes());
+            };
+            add(0xa, by.wrapping_neg());
+            add(0x11, count as u32 * 0x30 + n * 0xc - 0x2c);
+            code.extend(block);
+            tables.extend(ONE[0x2c..0x38].as_chunks::<4>().0.iter().flat_map(|w| (u32::from_le_bytes(*w) + by).to_le_bytes()));
+        }
+        code.extend(tables);
+        code
+    }
+
+    /// An image that counts the bytes read of it.
+    pub struct Counted(pub Snapshot, pub std::cell::Cell<usize>);
+    impl n0xis_sources::MemorySource for Counted {
+        fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, n0xis_sources::SourceError> {
+            let bytes = self.0.read(va, len)?;
+            self.1.set(self.1.get() + bytes.len());
+            Ok(bytes)
+        }
+        fn contains(&self, va: Va) -> bool {
+            self.0.contains(va)
+        }
+        fn label(&self) -> String {
+            self.0.label()
+        }
+    }
+
+    impl Counted {
+        pub fn of(code: Vec<u8>) -> Self {
+            Counted(Snapshot::builder().region(Va(0x1000), code).build(), Default::default())
+        }
+    }
+
     /// `(start, end)` of each, stated as an unwind entry states them.
     pub fn stated(functions: &[(u64, u64)]) -> Vec<StatedFunction> {
         functions.iter().map(|&(s, e)| StatedFunction::new(Va(s), Va(e), StatedBy::EhFrame)).collect()

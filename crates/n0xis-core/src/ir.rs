@@ -1090,6 +1090,29 @@ pub(crate) struct Tabled<'a> {
     tables: Vec<(u64, u64)>,
 }
 
+/// Where instructions lie, to ask of many addresses without going through all of them.
+/// Code apart from its function's first range is in it after the rest, whatever its address.
+struct Extents {
+    /// Of each, where it starts and ends, by address.
+    of: Vec<(u64, u64)>,
+    longest: u64,
+}
+
+impl Extents {
+    fn of(instrs: &[DecodedInsn]) -> Self {
+        let mut of: Vec<(u64, u64)> = instrs.iter().map(|i| (i.va.0, i.va.0 + u64::from(i.len))).collect();
+        of.sort_unstable();
+        let longest = of.iter().map(|(s, e)| e - s).max().unwrap_or(0);
+        Extents { of, longest }
+    }
+
+    /// Whether any instruction has a byte in `[from, to)`.
+    fn any_in(&self, from: u64, to: u64) -> bool {
+        let before = &self.of[..self.of.partition_point(|i| i.0 < to)];
+        before.iter().rev().take_while(|i| i.0 + self.longest > from).any(|i| i.1 > from)
+    }
+}
+
 /// Read the jump tables of a function, and take their bytes out of its code.
 ///
 /// MSVC puts a table after its function's last instruction, inside the extent the
@@ -1106,27 +1129,43 @@ pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Opti
         let (dispatches, switches_at): (BTreeMap<u64, Dispatch>, BTreeMap<u64, ResolvedSwitch>) =
             crate::switch::dispatches_of(ctx, &instrs, bases).into_iter().map(|(at, (d, s))| ((at, d), (at, s))).unzip();
         let overlaps = |i: &DecodedInsn, from: u64, to: u64| i.va.0 < to && i.va.0 + u64::from(i.len) > from;
-        let mut decoded_as_code: Vec<(u64, u64)> =
-            switches_at.values().filter_map(ResolvedSwitch::table_bytes).filter(|&(from, to)| instrs.iter().any(|i| overlaps(i, from, to))).collect();
-        if decoded_as_code.is_empty() {
+        // In address order, as the code after one table is often the next.
+        let known: BTreeSet<(u64, u64)> = switches_at.values().filter_map(ResolvedSwitch::table_bytes).collect();
+        if known.is_empty() {
             return Tabled { instrs, dispatches, switches_at, tables };
         }
-        // In address order, as the code after one table is often the next.
-        decoded_as_code.sort_unstable();
-        decoded_as_code.dedup();
-        let mut kept = instrs.into_owned();
-        for (from, to) in decoded_as_code {
-            let first = kept.iter().position(|i| overlaps(i, from, to));
-            let from = first.map_or(from, |f| from.min(kept[f].va.0));
-            let at = first.unwrap_or(kept.len());
+        let mut known = known.into_iter().peekable();
+        let code = Extents::of(&instrs);
+        let mut kept: Option<Vec<DecodedInsn>> = None;
+        // What was decoded after the tables taken out, the next one's bytes among it.
+        let mut read_after: Vec<(u64, u64)> = Vec::new();
+        while let Some((from, to)) = known.next() {
+            if !code.any_in(from, to) && !read_after.iter().any(|&(s, e)| s < to && e > from) {
+                continue;
+            }
+            let kept = kept.get_or_insert_with(|| instrs.to_vec());
+            let Some(at) = kept.iter().position(|i| overlaps(i, from, to)) else { continue };
+            let from = from.min(kept[at].va.0);
+            tables.push((from, to));
+            // Every table that follows with nothing between them goes with it: with each
+            // read as code after the one before, and taken out in its turn, a function
+            // with hundreds of them was read again for each.
+            let mut to = to;
+            while let Some(next) = known.next_if(|next| next.0 <= to) {
+                tables.push(next);
+                to = to.max(next.1);
+            }
             kept.retain(|i| !overlaps(i, from, to));
             let after = code_after_table(ctx, Va(from), Va(to), &kept[at..]);
+            read_after.extend(after.iter().map(|i| (i.va.0, i.va.0 + u64::from(i.len))));
             // Whatever the decode through the table read before it was in step again.
             let in_step = after.last().map_or(to, |l| l.va.0 + u64::from(l.len));
             let stale = kept[at..].iter().take_while(|i| i.va.0 >= to && i.va.0 < in_step).count();
             kept.splice(at..at + stale, after);
-            tables.push((from, to));
         }
+        let Some(kept) = kept else {
+            return Tabled { instrs, dispatches, switches_at, tables };
+        };
         tables.sort_unstable();
         instrs = std::borrow::Cow::Owned(kept);
         // Around again: the code after a table may itself dispatch, and a jump read out
@@ -2393,5 +2432,27 @@ mod tests {
             assert_eq!(graph.end, Va(end));
             assert_eq!(graph.blocks.iter().flat_map(|b| &b.insns).map(|i| i.va.0).max(), Some(last), "the last instruction of {start:#x}");
         }
+    }
+
+    /// Tables in one row after their function's code are all taken out of it, and at once: with
+    /// one taken out for each reading of the function, a graph cost the square of their number.
+    #[test]
+    fn tables_in_a_row_are_taken_out_at_once() {
+        use crate::switch::planted_in_code::{Counted, stated, tables_in_a_row};
+        let bytes_read = |count: u64| {
+            let code = tables_in_a_row(count);
+            let (tables, end) = (0x1000 + count * 0x30, 0x1000 + code.len() as u64);
+            let (source, arch, stated) = (Counted::of(code), X64::new(), stated(&[(0x1000, end)]));
+            let ctx = Ctx::new(&source, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let graph = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 4096)).expect("a graph");
+            assert_eq!(graph.end, Va(end));
+            let last = graph.blocks.iter().flat_map(|b| &b.insns).map(|i| i.va.0).max();
+            assert_eq!(last, Some(tables - 1), "code up to the first table, and none in it");
+            let cases: Vec<u64> = graph.blocks.iter().flat_map(|b| &b.successors).filter(|s| s.kind == "switch-case").map(|s| s.to.0).collect();
+            assert_eq!(cases, (0..count).flat_map(|n| [0x101a, 0x1026, 0x1020].map(|c| c + n * 0x30)).collect::<Vec<u64>>());
+            source.1.get()
+        };
+        let (few, many) = (bytes_read(16), bytes_read(64));
+        assert!(many < 6 * few, "four times the tables, read {few} bytes of and then {many}");
     }
 }

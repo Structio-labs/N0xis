@@ -1126,34 +1126,12 @@ mod tests {
         assert_eq!(outside.count, 0, "addr outside the window yields nothing");
     }
 
-    /// An image that counts the bytes read of it.
-    struct Counted(Snapshot, std::cell::Cell<usize>);
-    impl n0xis_sources::MemorySource for Counted {
-        fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, n0xis_sources::SourceError> {
-            let bytes = self.0.read(va, len)?;
-            self.1.set(self.1.get() + bytes.len());
-            Ok(bytes)
-        }
-        fn contains(&self, va: Va) -> bool {
-            self.0.contains(va)
-        }
-        fn label(&self) -> String {
-            self.0.label()
-        }
-    }
-
-    impl Counted {
-        fn of(code: Vec<u8>) -> Self {
-            Counted(Snapshot::builder().region(Va(0x1000), code).build(), Default::default())
-        }
-    }
-
     /// What the index and `xref to` read of a function with tables grows with its length and
     /// not with the square of it: it is decoded once, and not up to each of its jumps. In a
     /// function with 512 of them each is still read as it is alone.
     #[test]
     fn a_function_is_decoded_once_for_all_its_tables() {
-        use crate::switch::planted_in_code::{many, stated};
+        use crate::switch::planted_in_code::{Counted, many, stated};
         let bytes_read = |pairs: u64| {
             let (code, size) = (many(pairs), pairs * 0x80);
             let source = Counted::of(code);
@@ -1180,7 +1158,7 @@ mod tests {
     /// asked in order, the function is read once.
     #[test]
     fn a_function_longer_than_the_lookback_is_decoded_once() {
-        use crate::switch::planted_in_code::{many, stated};
+        use crate::switch::planted_in_code::{Counted, many, stated};
         use n0xis_arch::{Arch, InsnKind};
         use n0xis_sources::MemorySource;
         const PAIRS: u64 = 256;
