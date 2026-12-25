@@ -1002,8 +1002,8 @@ impl AtCall<'_, '_> {
                 }
             }
         }
-        for k in from_word.max(words)..self.words.len() {
-            out.push(possible(&format!("stack word {k}"), self.words[k].value.clone()));
+        for (k, word) in self.words.iter().enumerate().skip(from_word.max(words)) {
+            out.push(possible(&format!("stack word {k}"), word.value.clone()));
         }
         out
     }

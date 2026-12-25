@@ -224,6 +224,23 @@ def tests(log, packages):
     return run_suite(log, "tests", binaries)
 
 
+def newest_stable(log):
+    """False when a newer stable Rust is out than the one here. CI installs the newest on every
+    run, and its clippy refuses what an older one passes: a gate on the older one says nothing
+    of that, and it was found after the push."""
+    if not shutil.which("rustup"):
+        return True
+    t = time.time()
+    said = lambda cmd: subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True).stdout
+    here, out = said(["rustc", "--version"]), said(["rustup", "check"])
+    log.path("rust").write_text(here + out)
+    here = (re.search(r"\d+\.\d+\.\d+", here) or [""])[0]
+    newest = re.search(r"^stable-\S+ - (?:update available|up to date)\s*: (?:.*-> )?(\d+\.\d+\.\d+)", out, re.M | re.I)
+    ok = not newest or newest[1] == here
+    report(log, "rust", ok, time.time() - t, "not known whether a newer one is out" if not newest else here if ok else f"{here} here, CI builds with {newest[1]}: `rustup update stable`")
+    return ok
+
+
 def tail_errors(log, step):
     text = log.path(step).read_text(errors="replace")
     errors = [m.group(0)[:1500] for m in re.finditer(r"^error.*?(?=^error|\Z)", text, re.M | re.S)]
@@ -311,6 +328,9 @@ def main():
     log = Log()
     start = time.time()
 
+    if not newest_stable(log):
+        log.line(f"GATE FAILED; logs in {log.dir}")
+        sys.exit(1)
     for step, cmd in (("boundary", ["sh", "scripts/check_boundary.sh"]), ("licenses", [sys.executable, "scripts/licenses.py", "--check"])):
         t = time.time()
         rc = subprocess.run(cmd, cwd=ROOT, stdout=open(log.path(step), "wb"), stderr=subprocess.STDOUT).returncode
