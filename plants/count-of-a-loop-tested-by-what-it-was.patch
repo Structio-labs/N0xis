@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/ssa.rs b/crates/n0xis-core/src/ssa.rs
+index e136a9d..36b272d 100644
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1114,7 +1114,7 @@ fn test_what_a_loop_counts_to(blocks: &mut [SsaBlock]) {
+                 _ => return None,
+             };
+             let counts = matches!(result, MicroExpr::Binary(BinOp::Sub, l, r) if l == old && r == by);
+-            if !counts || bits != width || !merge.inputs.iter().any(|i| i.value == *dst) {
++            if !counts || bits == width || !merge.inputs.iter().any(|i| i.value == *dst) {
+                 return None;
+             }
+             let new = MicroExpr::Var(dst.clone());

@@ -2,5 +2,5 @@ why = "`v1` is not a name of a text that shows only `v1.2`: read once for all th
 package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_text_read_once_shows_the_names_it_shows"
-message = "v1"
+message = "`left == right` failed"
 breaks = ["crates/n0xis-core/src/decomp.rs: NamesShown<'t>::of"]

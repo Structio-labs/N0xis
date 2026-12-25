@@ -1,0 +1,6 @@
+why = "A loop that begins at a function's first instruction is entered from outside and from its own end: with the first way not counted, what the loop moves on is read as the caller gave it at every turn."
+package = "n0xis-core"
+target = "lib"
+test = "coalesce::tests::a_loop_at_the_first_instruction_moves_what_it_was_given"
+message = "the loop merges rdi"
+breaks = ["crates/n0xis-core/src/dom.rs: dominance_frontier"]

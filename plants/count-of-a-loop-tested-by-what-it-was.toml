@@ -1,0 +1,6 @@
+why = "`sub rsi,1; jne top` tested as `rsi.1 != 1` keeps the old count alive beside the new one, and every loop gcc counts down so prints with a copy, a `continue` and a `break`."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_loop_tested_at_the_bottom_prints_as_one"
+message = "while (1) {"
+breaks = ["crates/n0xis-core/src/ssa.rs: test_what_a_loop_counts_to"]

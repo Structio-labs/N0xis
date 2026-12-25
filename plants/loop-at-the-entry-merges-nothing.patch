@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/dom.rs b/crates/n0xis-core/src/dom.rs
+index ca60621..0e02a98 100644
+--- a/crates/n0xis-core/src/dom.rs
++++ b/crates/n0xis-core/src/dom.rs
+@@ -302,7 +302,7 @@ pub fn dominance_frontier(n: usize, pred: &[Vec<usize>], idom: &[Option<usize>])
+     let mut df = vec![BTreeSet::new(); n];
+     for b in 0..n {
+         // The root is entered from outside too, and one edge back to it makes it a join.
+-        if pred[b].len() < 2 && idom[b].is_some() {
++        if pred[b].len() < 2 {
+             continue;
+         }
+         for &p in &pred[b] {
