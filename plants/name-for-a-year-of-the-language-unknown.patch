@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/prototypes.rs b/crates/n0xis-core/src/prototypes.rs
+--- a/crates/n0xis-core/src/prototypes.rs
++++ b/crates/n0xis-core/src/prototypes.rs
+@@ -145,7 +145,7 @@
+ /// text may hold. No table has these names, so the plain name's line is theirs; only a name
+ /// that is there says anything, `__isoc23_` before an unknown one is still unknown.
+ fn of_linux(name: &str) -> Option<Prototype> {
+-    let plain = ["__isoc23_", "__isoc99_"].iter().find_map(|year| name.strip_prefix(year));
++    let plain = ["__isoc99_"].iter().find_map(|year| name.strip_prefix(year));
+     find(LINUX, plain.unwrap_or(name))
+ }
+ 

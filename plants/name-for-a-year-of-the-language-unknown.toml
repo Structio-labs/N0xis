@@ -1,0 +1,6 @@
+why = "a program built for the newest year of the language calls `strtol` by another name, and its arguments print as only possible"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_name_for_a_year_of_the_language_has_the_plain_ones_prototype"
+message = "__isoc23_strtol is strtol"
+breaks = ["crates/n0xis-core/src/prototypes.rs: of_linux"]

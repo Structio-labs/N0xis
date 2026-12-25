@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/prototypes.rs b/crates/n0xis-core/src/prototypes.rs
+--- a/crates/n0xis-core/src/prototypes.rs
++++ b/crates/n0xis-core/src/prototypes.rs
+@@ -133,7 +133,7 @@
+     }
+     let of_the_system = match ctx.source.abi_name() {
+         "win64" => find(WINDOWS, name),
+-        "sysv" if library == "extern" || is_glibc(library) => of_linux(name),
++        "sysv" if library == "extern" || is_glibc(library) || name.starts_with("__isoc") => of_linux(name),
+         _ => None,
+     };
+     of_the_system.or_else(|| find(RUNTIME, name))

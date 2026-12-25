@@ -54,8 +54,8 @@ MIRRORS = {"https://musl.libc.org/releases/musl-1.2.6.tar.gz": "https://distfile
 # the Linux Standard Base Core Specification 5.0 (refspecs.linuxfoundation.org, the data
 # definitions and the interface pages of libc and libm). A structure's name is of no matter for a
 # letter, so each pointer to one is a `void *`. What that text does not have is not here either:
-# every `__isoc99_*` and `__isoc23_*` name, and `__fdelt_chk`, `__asprintf_chk`, `__poll_chk` and
-# the like, which came after it. The last five of the runtime are in no header: libc++abi says
+# every `__isoc99_*` and `__isoc23_*` name (whoever reads the table takes the plain name's line for
+# them), and `__fdelt_chk`, `__asprintf_chk`, `__poll_chk` and the like, which came after it. The last five of the runtime are in no header: libc++abi says
 # them where it defines them, in src/private_typeinfo.cpp and src/cxa_exception.h.
 TYPES = """
 typedef unsigned long size_t; typedef long ssize_t; typedef int wchar_t; typedef unsigned int wint_t;

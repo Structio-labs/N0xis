@@ -133,10 +133,20 @@ pub(crate) fn imported(ctx: &Ctx, target_name: &str) -> Option<Prototype> {
     }
     let of_the_system = match ctx.source.abi_name() {
         "win64" => find(WINDOWS, name),
-        "sysv" if library == "extern" || is_glibc(library) => find(LINUX, name),
+        "sysv" if library == "extern" || is_glibc(library) => of_linux(name),
         _ => None,
     };
     of_the_system.or_else(|| find(RUNTIME, name))
+}
+
+/// The line of a name of a Linux system's C library. Its headers send `strtol` or `sscanf`
+/// to `__isoc23_strtol` or `__isoc99_sscanf` when the program is built for that year of the
+/// language: the same declaration under another symbol, what differs is which numerals the
+/// text may hold. No table has these names, so the plain name's line is theirs; only a name
+/// that is there says anything, `__isoc23_` before an unknown one is still unknown.
+fn of_linux(name: &str) -> Option<Prototype> {
+    let plain = ["__isoc23_", "__isoc99_"].iter().find_map(|year| name.strip_prefix(year));
+    find(LINUX, plain.unwrap_or(name))
 }
 
 /// The prototype of a function of the runtime linked into the image. A name of the C

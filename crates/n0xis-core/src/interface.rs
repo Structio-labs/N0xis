@@ -1196,6 +1196,23 @@ mod tests {
     const F: u64 = 0x1000;
     const G: u64 = 0x1100;
 
+    /// `strtol` built for one year of the language is `__isoc23_strtol`, and glibc's headers
+    /// declare both by one line. No table has the longer name, and its three arguments
+    /// printed as only possible.
+    #[test]
+    fn a_name_for_a_year_of_the_language_has_the_plain_ones_prototype() {
+        let (linux, windows, arch) = (convention("sysv"), convention("win64"), X64::new());
+        let of = |source: &Convention, name: &str| crate::prototypes::imported(&Ctx::new(source, &arch), name);
+        for (name, plain) in [("__isoc23_strtol", "strtol"), ("__isoc23_strtoull", "strtoull"), ("__isoc99_sscanf", "sscanf"), ("__isoc23_vfscanf", "vfscanf")] {
+            let line = of(&linux, &format!("libc.so.6!{plain}")).expect("a function of the table");
+            assert_eq!(of(&linux, &format!("libc.so.6!{name}")), Some(line), "{name} is {plain}");
+            assert_eq!(of(&windows, &format!("libc.so.6!{name}")), None, "{name} is no name of the other system");
+        }
+        for name in ["libc.so.6!__isoc23_", "libc.so.6!__isoc23_no_such_function", "libc.so.6!isoc23_strtol", "libother.so.1!__isoc23_strtol"] {
+            assert_eq!(of(&linux, name), None, "{name}");
+        }
+    }
+
     /// `f` at `F` and what it calls at `G`, and the function at `va` as it prints.
     fn printed(abi: &'static str, f: &[u8], g: &[u8], va: u64) -> crate::PseudoFunction {
         printed_with(abi, f, g, va, None)

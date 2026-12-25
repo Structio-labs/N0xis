@@ -1,0 +1,6 @@
+why = "the name says nothing of a library that is not the one the table is of"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_name_for_a_year_of_the_language_has_the_plain_ones_prototype"
+message = "libother.so.1!__isoc23_strtol"
+breaks = ["crates/n0xis-core/src/prototypes.rs: imported"]
