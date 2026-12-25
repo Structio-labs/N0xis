@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
-// Flags that two or three ways set and one instruction reads after they meet: how a
-// compiler ends `a && b` and an inlined `strcmp`. Written in assembly, since which
-// compiler does it and when is its own choice.
-// `decomp-behaviour/behave.py --only merged_flags` compiles this, asks the engine for
+// Shapes of machine code that some compilers write and none can be asked for, in assembly:
+// flags that two or three ways set and one instruction reads after they meet, how `a && b`
+// and an inlined `strcmp` end (`mf_`), and a frame of a page or more, taken by a size in a
+// register after a call that probes it, how Windows compilers take one (`pf_`).
+// `decomp-behaviour/behave.py --only shapes` compiles this, asks the engine for
 // each body, and runs body and source on the same inputs.
 #include <stdint.h>
 
@@ -61,5 +62,33 @@ E W mf_strcmp(const char *a, const char *b) {
 E W mf_borrow(W a, W b, W c) {
     W r;
     ASM("movq %1,%0\n cmpq %2,%1\n jb 1f\n addb %b3,%b2\n 1: adcq $0,%0", "=&r"(r) : "r"(a), "q"(b), "q"(c));
+    return r;
+}
+
+// The probe: it touches the pages, which for these depths needs nothing, and leaves every
+// register as it was.
+__attribute__((naked, noinline, used)) static void pf_probe(void) { __asm__("ret"); }
+#define ENTER "pushq %%rbp\n leaq -0x1000(%%rsp),%%rbp\n movl $0x2000,%%eax\n call pf_probe\n subq %%rax,%%rsp\n"
+#define LEAVE "addq $0x2000,%%rsp\n popq %%rbp\n"
+#define FRAME(text, ...) __asm__ volatile(ENTER text LEAVE : __VA_ARGS__ : "rax", "cc", "memory")
+
+// Written from the stack pointer, read from the frame pointer.
+E W pf_two_names(W a, W b) {
+    W r;
+    FRAME("movq %1,0x40(%%rsp)\n movq %2,0x48(%%rsp)\n movq -0xfb8(%%rbp),%0\n subq -0xfc0(%%rbp),%0\n", "=&r"(r) : "r"(a), "r"(b));
+    return r;
+}
+// A byte in the middle of what the other name wrote.
+E W pf_part(W a) {
+    W r;
+    FRAME("movq %1,0x40(%%rsp)\n movb $0x5a,-0xfbe(%%rbp)\n movq 0x40(%%rsp),%0\n", "=&r"(r) : "r"(a));
+    return r;
+}
+// An array of eight at a number that is not known, between two slots that are.
+E W pf_indexed(W a, W b) {
+    W r;
+    FRAME("movq %1,0x38(%%rsp)\n movq %1,0x80(%%rsp)\n movq %2,%%rax\n andl $7,%%eax\n movq $1,0x40(%%rsp)\n movq $2,0x48(%%rsp)\n"
+          " movq $3,0x50(%%rsp)\n movq $4,0x58(%%rsp)\n movq $5,0x60(%%rsp)\n movq $6,0x68(%%rsp)\n movq $7,0x70(%%rsp)\n movq $8,0x78(%%rsp)\n"
+          " movq %2,-0xfc0(%%rbp,%%rax,8)\n movq 0x50(%%rsp),%0\n addq -0xf80(%%rbp),%0\n subq -0xfc8(%%rbp),%0\n", "=&r"(r) : "r"(a), "r"(b));
     return r;
 }

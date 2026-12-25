@@ -570,3 +570,30 @@ says = "The line of a function with a C++ or Rust name is the demangled name wit
 oracle = "the name's own parameter list against the registers the body reads"
 status = "false"
 measured = "2026-12-25: 54 of the 66 parameter lists of the System V fixtures still wrong are of C++ methods and string views, printed as the name says. In 150 functions of a large C++ program none of the 49 lines of a member function that is surely not static shows `this`, which the body reads from `rdi`."
+
+[[claim]]
+id = "decomp.merged-conditions"
+layer = "the decompiled body"
+says = "A branch, `setcc`, `cmovcc`, `adc` or `sbb` that reads flags two or more ways set prints the condition each way gives, worked out where the flags are set. Where one of the ways leaves flags nothing reads, as after a call, the condition is `/*cond(..)*/`."
+oracle = "the processor running the functions `mf_*` of `oracle/shapes.c` beside the printed bodies"
+status = "verified"
+test = ["a_branch_on_the_flags_of_two_compares_tests_what_each_path_set", "a_value_made_of_the_flags_of_two_compares_reads_what_each_path_set", "flags_a_call_may_have_left_say_nothing"]
+measured = "2026-12-25. Nine functions by two compilers at -O1 and -O2: 0 -> 36 of 36 printed bodies return and store what the function does. In 1 202 functions of an MSVC-built interpreter library, conditions printed as unknown: 62 in 37 functions -> 5 in 3."
+
+[[claim]]
+id = "decomp.loop-at-the-entry"
+layer = "the decompiled body"
+says = "Where a function's first instruction is also the top of a loop, what the loop changes is what it reads at the next turn."
+oracle = "the processor running `mf_strcmp` of `oracle/shapes.c` beside the printed body"
+status = "verified"
+test = ["a_loop_at_the_first_instruction_moves_what_it_was_given"]
+measured = "2026-12-25. The body printed before never came to an end on two equal strings. 7 of 2 453 functions of one build of a database library begin so, counted from its disassembly."
+
+[[claim]]
+id = "decomp.probed-frames"
+layer = "the decompiled body"
+says = "A frame taken by a size in a register, `mov eax,N; call probe; sub rsp,rax`, where the probe is read and leaves the register as it was, has its slots at known distances from entry: one is one name whether it is reached from the stack pointer or from a frame pointer set before the probe."
+oracle = "the processor running the functions `pf_*` of `oracle/shapes.c` beside the printed bodies"
+status = "verified"
+test = ["a_frame_a_known_probe_gives_the_size_of_is_measured_from_entry"]
+measured = "2026-12-25. A slot written by one register and read by the other: 0 -> 4 of 4 printed bodies return what the function does. The other two, a byte written inside a slot and an element of an array between two, name the right addresses and are still wrong as C, 8 of 8, for the two names are two variables there; so in a frame of any size. Of 4 622 functions of a large MSVC program that take such a frame, 150 by a seed: the text places something by a version of the stack pointer in 150 -> 3, those three around an instruction that is not read."

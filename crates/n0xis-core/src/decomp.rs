@@ -3184,7 +3184,7 @@ mod tests {
         for (n, &from) in places.iter().enumerate() {
             for name in places[n..].iter().map(|&to| &text[from..to]) {
                 let alone = shows_as_name(text, name);
-                assert_eq!(shown.has(name), alone, "{name:?}");
+                assert_eq!(shown.has(name), alone, "read once, the text tells {name:?} otherwise");
                 *(if alone { &mut yes } else { &mut no }) += 1;
             }
         }
