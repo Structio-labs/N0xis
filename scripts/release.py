@@ -19,6 +19,8 @@ Each refusal here is one a copy in the field could not recover from:
   above it would be frozen where they are for as long as it stands.
 - A built binary that does not state this version when run, which a stale target directory can give. All
   four are run, the Windows two under wine, and with --publish one that could not be run is a refusal.
+- Licenses that are not about the libraries being built in: scripts/licenses.py --check. The text goes up beside
+  the programs, for those licenses ask that it go with every copy.
 - Publishing what this run did not just build (--prebuilt, --base-url exist for the verification).
 - Windows files that were not swept on a real Windows: no result of scripts/windows_sweep.py for exactly
   these bytes, or one with a case that failed or a command with no case. Development and CI are not that
@@ -61,6 +63,8 @@ RUN_BOUND = 120
 # What a Windows sweep is of, and where its results wait. Not in --out, which is cleared on each run and
 # uploaded whole; by digest, so that a result can only ever speak for the bytes it ran.
 SWEPT_FILES = ("n0xis.exe", "n0xis-mcp.exe")
+# The licenses of what the programs hold, which go with every copy: written by scripts/licenses.py.
+LICENSES = ROOT / "crates" / "n0xis-cli" / "src" / "third-party-licenses.txt"
 SWEPTS = ROOT / "target" / "windows-sweep"
 
 # component -> platform -> (published asset, name when installed, cargo target, built file).
@@ -288,9 +292,11 @@ def said_of_windows(locate, version, reason):
 
 
 def assemble(out, locate, base_url):
-    """Copy the binaries to their asset names and write sha256sums.txt. Returns the manifest."""
+    """Copy the binaries to their asset names, put the licenses beside them, and write sha256sums.txt. Returns the manifest."""
     components = {}
-    sums = []
+    data = LICENSES.read_bytes()
+    (out / LICENSES.name).write_bytes(data)
+    sums = [f"{hashlib.sha256(data).hexdigest()}  {LICENSES.name}\n"]
     for component, platforms in COMPONENTS.items():
         for platform, (asset, installed, target, built) in platforms.items():
             source = locate(target, built)
@@ -439,6 +445,8 @@ def main():
         by_built = {(entry[2], entry[3]): entry[0] for platforms in COMPONENTS.values() for entry in platforms.values()}
         locate = lambda target, name: prebuilt / by_built[(target, name)]  # noqa: E731
     else:
+        if subprocess.run([sys.executable, "scripts/licenses.py", "--check"], cwd=ROOT).returncode:
+            refuse("the licenses that would go out are not of what is being built in")
         locate = build()
         check_built(locate, version, args.publish)
     manifest = {"version": version, "components": assemble(out, locate, base_url)}

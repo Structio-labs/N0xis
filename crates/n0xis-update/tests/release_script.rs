@@ -103,8 +103,10 @@ fn a_dry_run_writes_a_release_the_client_accepts() {
         assert_eq!(entry.file.as_deref(), Some(installed));
     }
     let sums = fs::read_to_string(dist.join("sha256sums.txt")).unwrap();
-    assert_eq!(sums.lines().count(), 4);
-    for asset in ASSETS {
+    // The programs, and the licenses of what is in them.
+    assert_eq!(sums.lines().count(), 5);
+    assert!(fs::read_to_string(dist.join("third-party-licenses.txt")).unwrap().contains("Permission is hereby granted"));
+    for asset in ASSETS.into_iter().chain(["third-party-licenses.txt"]) {
         assert!(sums.contains(&format!("  {asset}\n")), "{sums}");
     }
     // The README's check, by the tool it names.
@@ -276,6 +278,9 @@ impl Repo {
         fs::write(root.join("CHANGELOG.md"), format!("## [{REPO_VERSION}]\n\nA release.\n")).unwrap();
         fs::write(root.join(".gitignore"), "target/\n").unwrap();
         fs::write(root.join("crates/n0xis-update/src/trust.rs"), trust_source(&hex(&built.public()))).unwrap();
+        fs::create_dir_all(root.join("crates/n0xis-cli/src")).unwrap();
+        fs::write(root.join("crates/n0xis-cli/src/third-party-licenses.txt"), "the licenses\n").unwrap();
+        fs::write(root.join("scripts/licenses.py"), "import sys\nassert sys.argv[1:] == ['--check']\n").unwrap();
         let repo = Repo { root, fakes, key: built.key(), plants_sweep: std::cell::Cell::new(true) };
         // Everything the script reaches by name, and nothing else: so that "no wine on the path" is true
         // once `no_wine` has said so, whatever this machine has.
@@ -830,4 +835,16 @@ fn skipping_needs_a_reason_and_something_to_skip() {
     repo.swept(CLEAN_ROWS, "[]");
     refused(&repo.run(&["--publish", "--skip-windows-sweep", "in a hurry"]), "nothing to skip");
     assert_eq!(repo.remote_tags(), "", "nothing was tagged");
+}
+
+/// The text goes out beside the programs, so it has to be about the libraries in them.
+#[test]
+fn licenses_of_other_libraries_than_those_built_in_are_a_refusal() {
+    let bench = Bench::new("licenses");
+    let repo = Repo::new("stale", &bench);
+    fs::write(repo.root.join("scripts/licenses.py"), "import sys\nsys.exit('one library is not in the text')\n").unwrap();
+    repo.commit("stale");
+    refused(&repo.run(&["--publish"]), "the licenses that would go out are not of what is being built in");
+    assert_eq!(repo.git(&["tag"]), "");
+    assert!(!repo.gh_log().contains("release create"), "{}", repo.gh_log());
 }

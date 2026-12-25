@@ -311,13 +311,14 @@ def main():
     log = Log()
     start = time.time()
 
-    t = time.time()
-    rc = subprocess.run(["sh", "scripts/check_boundary.sh"], cwd=ROOT, stdout=open(log.path("boundary"), "wb"), stderr=subprocess.STDOUT).returncode
-    report(log, "boundary", rc == 0, time.time() - t)
-    if rc != 0:
-        tail_errors(log, "boundary")
-        log.line(f"GATE FAILED; logs in {log.dir}")
-        sys.exit(1)
+    for step, cmd in (("boundary", ["sh", "scripts/check_boundary.sh"]), ("licenses", [sys.executable, "scripts/licenses.py", "--check"])):
+        t = time.time()
+        rc = subprocess.run(cmd, cwd=ROOT, stdout=open(log.path(step), "wb"), stderr=subprocess.STDOUT).returncode
+        report(log, step, rc == 0, time.time() - t)
+        if rc != 0:
+            tail_errors(log, step)
+            log.line(f"GATE FAILED; logs in {log.dir}")
+            sys.exit(1)
 
     jobs = [lambda: tests(log, args.packages)]
     if not args.no_clippy:

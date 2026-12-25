@@ -13,6 +13,7 @@
 //! [`TargetSource`]; `guide` lists them per command.
 
 mod emit;
+mod licenses;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use n0xis_arch::{Arch, InsnKind, X64};
@@ -162,10 +163,20 @@ struct GuideArgs {
     brief: bool,
 }
 
+#[derive(Args)]
+struct LicensesArgs {
+    /// Write the full texts to this file, as plain text.
+    #[arg(long, value_name = "FILE")]
+    out: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Environment / readiness check.
     Doctor,
+    /// The licenses of the libraries built into this program: each one's name,
+    /// version and license, and with `--out <file>` the full texts.
+    Licenses(LicensesArgs),
     /// Profile a target before analyzing it: image facts (sections, exports,
     /// branch stubs, folded addresses, `.pdata`), the runtime/engine it was
     /// built with, and **which commands will be ineffective on it and why**.
@@ -3297,6 +3308,7 @@ fn dispatch(command: Command, typed: &[String], pretty: bool, quiet: bool) -> bo
         Command::Type(TypeCmd::List) => run_capability("type.list", json!({}), pretty),
         Command::Type(TypeCmd::Rm(a)) => run_capability("type.rm", json!({ "name": a.name }), pretty),
         Command::Doctor => cmd_doctor(pretty),
+        Command::Licenses(a) => cmd_licenses(a, pretty),
         Command::Profile(a) => cmd_profile(a, pretty),
         Command::Guide(a) => cmd_guide(a, pretty),
         Command::Init(a) => cmd_init(a, pretty),
@@ -3436,11 +3448,20 @@ fn cmd_doctor(pretty: bool) -> bool {
     emit(&Response::success(schema::v1::DOCTOR, n0xis_frontend::doctor::payload()), pretty)
 }
 
+fn cmd_licenses(a: LicensesArgs, pretty: bool) -> bool {
+    if let Some(path) = &a.out
+        && let Err(e) = std::fs::write(path, licenses::TEXT)
+    {
+        return ir_err("write-failed", &format!("write {path}: {e}"), pretty);
+    }
+    emit(&Response::success(schema::v1::LICENSES, licenses::payload(a.out.as_deref())), pretty)
+}
+
 /// Which category a top-level command belongs to (curated grouping — clap
 /// doesn't model categories, so this is the one hand-maintained mapping).
 fn guide_category(top: &str) -> &'static str {
     match top {
-        "doctor" | "guide" | "init" | "update" | "config" | "feedback" | "project" | "process" | "remote-serve" | "profile" | "capability" => "Environment & project",
+        "doctor" | "licenses" | "guide" | "init" | "update" | "config" | "feedback" | "project" | "process" | "remote-serve" | "profile" | "capability" => "Environment & project",
         "module" | "disasm" | "ir" | "function" | "decomp" | "xref" | "diff" | "rtti" | "analyze" | "find" | "strings" | "type" | "symbols" | "imports" | "why" | "contradictions" => "Static analysis & decompilation",
         "mem" | "scan" | "patch" | "table" | "debug" | "selection" | "dump" => "Live memory",
         "provenance" | "annotate" | "snapshot" | "plugin" => "Provenance, annotations & snapshots",

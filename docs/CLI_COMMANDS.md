@@ -14,7 +14,7 @@ exposed two ways over one `{ok,data,meta}` envelope: the **n0xis** CLI (this doc
 > --brief` drops per-arg detail, and every command also has clap `--help`. This markdown is the
 > human-readable companion to that live guide, not a second source of truth.
 
-**Command count.** This binary reports **125 leaf commands** via `n0x guide`. That number is
+**Command count.** This binary reports **126 leaf commands** via `n0x guide`. That number is
 counted from the clap tree at run time, so it is the binary's own answer, not a figure kept in
 prose — every command is listed in [Complete command inventory](#complete-command-inventory)
 below, and `crates/n0xis-cli/tests/docs_match_binary.rs` fails the build if this document and
@@ -184,6 +184,15 @@ is **not** a standalone CLI subcommand — do not invoke it directly.
 Environment / readiness check (arch decoders, project resolution).
 - Args: none.
 - Schema: `n0xis.doctor.v1`
+
+### `licenses [--out <file>]`
+The libraries built into this program, each with its version and license, and the license of
+N0xis itself. The program carries their full texts, as those licenses ask of every copy.
+- `--out <file>` — write the full texts there, as plain text. The same file is beside the
+  programs of each release.
+- `data.libraries` — `{name, version, license}` rows; `data.also` names what is not a Rust
+  library of ours: the standard library, the MinGW-w64 runtime, the prototype tables.
+- Schema: `n0xis.licenses.v1`
 
 ### `profile --file <image> | --pid <u32> [--arch <isa>] [--exports]`
 **Run this first on an unfamiliar target.** Reports what the image *is* and which commands
@@ -1531,7 +1540,7 @@ primitive. Read-only (RPM over committed-writable regions). Live only.
 
 ## Complete command inventory
 
-**125 leaf commands**, listed straight from `n0x guide` — which walks the clap
+**126 leaf commands**, listed straight from `n0x guide` — which walks the clap
 tree of this binary, so this table can neither invent a command nor miss one. The
 sections above document a subset in depth; every command has `--help`, and
 `n0x guide <topic>` gives its arguments as JSON.
@@ -1550,6 +1559,7 @@ sections above document a subset in depth; every command has `--help`, and
 | `n0x feedback` | Write to the project: shows exactly the report that would be sent, as JSON, saves it, and prints where else it can go |
 | `n0x guide` | Capability catalog: every command, its arguments, and composable workflow recipes — structured JSON a script or a person reads to learn what the tool can do and how to drive it, instead of guessing. `guide <topic>` filters to matching commands (e.g. `guide scan`) |
 | `n0x init` | Create a `.n0x/` project (config, dirs, `n0x.cmd` shim) |
+| `n0x licenses` | The licenses of the libraries built into this program: each one's name, version and license, and with `--out <file>` the full texts |
 | `n0x process ps` | List running processes |
 | `n0x profile` | Profile a target before analyzing it: image facts (sections, exports, branch stubs, folded addresses, `.pdata`), the runtime/engine it was built with, and **which commands will be ineffective on it and why**. Run this first on an unfamiliar binary — it answers in one call what is otherwise learned by a sequence of empty results |
 | `n0x project info` | Show the resolved project root, config, and storage paths |
@@ -1718,6 +1728,7 @@ sections above document a subset in depth; every command has `--help`, and
 |---|---|
 | `n0xis.doctor.v1` | doctor |
 | `n0xis.guide.v1` | guide |
+| `n0xis.licenses.v1` | licenses |
 | `n0xis.update.v1` | update |
 | `n0xis.config.v1` | config get, config set |
 | `n0xis.project.init.v1` | init |

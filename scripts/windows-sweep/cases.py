@@ -111,6 +111,7 @@ def stateful(T):
         c("project.cache", "project", "cache"),
         c("project.cache+clear", "project", "cache", "--clear"),
         c("doctor", "doctor"),
+        c("licenses", "licenses", must=["n0xis.licenses.v1"]), c("licenses+out", "licenses", "--out", "{W}licenses.txt"),
         c("guide", "guide"), c("guide+topic", "guide", "scan"), c("guide+brief", "guide", "--brief"),
         c("global+pretty", "--pretty", "project", "info"), c("global+json", "--json", "project", "info"), c("global+quiet", "--quiet", "profile", "--file", A),
         c("global+version", "--version"), c("global+help", "--help"), c("help+decomp", "decomp", "pseudo", "--help"),

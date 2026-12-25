@@ -68,6 +68,8 @@ pub mod v1 {
     pub const DUMP: &str = "n0xis.dump.v1";
     /// Environment / readiness report (`doctor`).
     pub const DOCTOR: &str = "n0xis.doctor.v1";
+    /// The licenses of what is built into the program (`licenses`).
+    pub const LICENSES: &str = "n0xis.licenses.v1";
     /// Target profile: image facts + engine detection + per-command
     /// advisories (`profile`).
     pub const PROFILE: &str = "n0xis.profile.v1";

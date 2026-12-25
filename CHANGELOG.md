@@ -228,6 +228,8 @@ All notable changes to N0xis are recorded here. Versions follow
 
 **A list cut at its limit says how long it was.** `ir manifest` answered `count: 200` on an image with 1126 functions, `mem map` `count: 256` of a map of 440, and `function typeflow` and `function layout` `considered: 400` of 1126, with nothing saying the rest had not been looked at. Each, and `function summary`, now carries `total` and `truncated`; the entries themselves are as before. `mem map --limit 0` lists the whole map, where it listed nothing.
 
+**The program carries the licenses of what is built into it.** `n0xis licenses` lists each library with its version and license, `--out <file>` writes the full texts, and a release has the same file beside its programs. Those licenses ask that their notice go with every copy, and no release so far had it.
+
 ## [0.3.9] — 2026-11-06
 
 **Read this first: what to check again, and what is still known to be false.** Most of this release corrects answers that were wrong and looked right.
