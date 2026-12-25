@@ -1491,6 +1491,10 @@ mod tests {
             assert_eq!(said("f(int, char*)"), Some((0b11, 0b100, 0, 0)), "a plain function may return a large object");
             assert_eq!(said("sub_1400"), None, "an unnamed callee has nothing to read");
             assert_eq!(said("f(int) [clone .constprop.0]"), None, "a copy made for one caller is another function");
+            assert_eq!(said("log(char const*, ...)"), Some((0b1, 0b10, 0, 0)), "the dots are no parameter of the list");
+            let (snap, arch) = (convention(abi), X64::new());
+            let more_follow = |name| uses_of_name(&Ctx::new(&snap, &arch), name).expect("a list").variadic;
+            assert!(more_follow("log(char const*, ...)") && !more_follow("log(char const*)"), "and they say that more may follow");
         }
         assert_eq!(said("sysv", "V::set(double, int, float)"), Some((0b1, 0b110, 0b11, 0)), "each file by its own count");
         assert_eq!(said("win64", "V::V(double, int, float)"), Some((0b101, 0, 0b1010, 0)), "a position is one register");

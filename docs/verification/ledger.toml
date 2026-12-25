@@ -597,3 +597,11 @@ oracle = "the processor running the functions `pf_*` of `oracle/shapes.c` beside
 status = "verified"
 test = ["a_frame_a_known_probe_gives_the_size_of_is_measured_from_entry"]
 measured = "2026-12-25. A slot written by one register and read by the other: 0 -> 4 of 4 printed bodies return what the function does. The other two, a byte written inside a slot and an element of an array between two, name the right addresses and are still wrong as C, 8 of 8, for the two names are two variables there; so in a frame of any size. Of 4 622 functions of a large MSVC program that take such a frame, 150 by a seed: the text places something by a version of the stack pointer in 150 -> 3, those three around an instruction that is not read."
+
+[[claim]]
+id = "decomp.callers-word-address"
+layer = "the decompiled body"
+says = "A function that takes the address of its caller's first word on the stack is not said to be given that word."
+oracle = "the C library's header"
+status = "false"
+measured = "2026-12-25, glibc 2.44: `setjmp` and `__sigsetjmp` print a parameter `arg6` nobody passes, for they store the address `lea 8(%rsp)` gives, mangled. 1 of 250 sampled exports; the build before printed `setjmp(void *rdi)`."
