@@ -228,7 +228,7 @@ print(json.dumps(calls))
     let calls: Vec<Vec<String>> = serde_json::from_str(printed.lines().last().unwrap_or("")).expect("the commands");
     let pushes: Vec<&Vec<String>> = calls.iter().filter(|c| c[..2] == ["git", "push"]).collect();
     assert_eq!(pushes.len(), 1, "{calls:?}");
-    assert_eq!(pushes[0][2..], ["git@github.com:Structio-labs/N0xis.git", "refs/tags/v9.9.9"]);
+    assert_eq!(pushes[0][2..], ["https://github.com/Structio-labs/N0xis.git", "refs/tags/v9.9.9"]);
 }
 
 /// A checkout of its own with the script in it, so that every refusal below is a real run of the real
@@ -295,7 +295,7 @@ impl Repo {
         let bare = bench.join("remote.git");
         let made = Command::new("git").args(["init", "-q", "--bare"]).arg(&bare).output().unwrap();
         assert!(made.status.success());
-        repo.git(&["config", &format!("url.{}.insteadOf", bare.display()), "git@github.com:Structio-labs/N0xis.git"]);
+        repo.git(&["config", &format!("url.{}.insteadOf", bare.display()), "https://github.com/Structio-labs/N0xis.git"]);
         repo
     }
 

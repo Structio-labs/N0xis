@@ -52,7 +52,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = "Structio-labs/N0xis"
 # Where a tag is pushed: this repository has no remote called `origin`, and a release must not depend on
 # what a checkout's remotes are called, or it tags locally and dies halfway through a publish.
-PUSH_TO = "git@github.com:Structio-labs/N0xis.git"
+PUSH_TO = "https://github.com/Structio-labs/N0xis.git"
 WINDOWS = "x86_64-pc-windows-gnu"
 TRUST_RELATIVE = "crates/n0xis-update/src/trust.rs"
 TRUST_SOURCE = ROOT / TRUST_RELATIVE
