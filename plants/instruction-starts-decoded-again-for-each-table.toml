@@ -1,0 +1,6 @@
+why = "Where the instructions of a function start is kept between its tables: decoded for each entry again, a function of many tables costs the square of its length."
+package = "n0xis-core"
+target = "lib"
+test = "xref::tests::a_function_is_decoded_once_for_all_its_tables"
+message = "four times the code"
+breaks = ["crates/n0xis-core/src/switch.rs: Starts::has"]

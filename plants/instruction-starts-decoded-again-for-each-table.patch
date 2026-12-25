@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/switch.rs b/crates/n0xis-core/src/switch.rs
+index 38eb972..0d249da 100644
+--- a/crates/n0xis-core/src/switch.rs
++++ b/crates/n0xis-core/src/switch.rs
+@@ -942,7 +942,7 @@ impl Starts {
+     /// Whether an instruction starts at `va`, decoding `stretch`, which holds it, from its start.
+     fn has(&self, ctx: &Ctx, stretch: (Va, Va), va: Va) -> bool {
+         let mut kept = self.0.borrow_mut();
+-        if kept.len() >= Self::KEPT && !kept.contains_key(&stretch) {
++        if true {
+             kept.clear();
+         }
+         let starts = kept.entry(stretch).or_insert_with(|| {

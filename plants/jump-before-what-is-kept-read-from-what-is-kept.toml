@@ -1,0 +1,6 @@
+why = "What was let go of a long function is decoded again for a jump that needs it: read from what is kept, the jump has less code before it, or none."
+package = "n0xis-core"
+target = "lib"
+test = "xref::tests::a_function_longer_than_the_lookback_is_decoded_once"
+message = "before"
+breaks = ["crates/n0xis-core/src/xref.rs: InHand::up_to"]

@@ -1,0 +1,6 @@
+why = "A jump far into a long function is read from the one decode of the function: a decode begun a fixed way before each jump reads that much again for every one, 73 of the 92 MB read of one 230 MB program."
+package = "n0xis-core"
+target = "lib"
+test = "xref::tests::a_function_longer_than_the_lookback_is_decoded_once"
+message = "read"
+breaks = ["crates/n0xis-core/src/xref.rs: InHand::up_to"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/xref.rs b/crates/n0xis-core/src/xref.rs
+index fc40765..2709f95 100644
+--- a/crates/n0xis-core/src/xref.rs
++++ b/crates/n0xis-core/src/xref.rs
+@@ -481,7 +481,7 @@ impl InHand {
+     /// `None` when no decode lands on `at`.
+     fn up_to(&mut self, ctx: &Ctx, at: Va) -> Option<(&[n0xis_arch::DecodedInsn], usize)> {
+         let from = match stated_function(ctx, at).and_then(|f| f.range_holding(at)) {
+-            Some((start, _)) => start.0,
++            Some((start, _)) => start.0.max(at.0.saturating_sub(self.lookback)),
+             None => at.0.saturating_sub(JUMP_LOOKBACK),
+         };
+         let first = from.max(at.0.saturating_sub(self.lookback));

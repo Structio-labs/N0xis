@@ -1,0 +1,6 @@
+why = "A function with many jump tables is decoded once for all of them: decoded from its start for each jump, reading a program grows with the square of its longest function."
+package = "n0xis-core"
+target = "lib"
+test = "xref::tests::a_function_is_decoded_once_for_all_its_tables"
+message = "four times the code"
+breaks = ["crates/n0xis-core/src/xref.rs: InHand::up_to"]

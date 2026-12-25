@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/xref.rs b/crates/n0xis-core/src/xref.rs
+index fc40765..1b7512e 100644
+--- a/crates/n0xis-core/src/xref.rs
++++ b/crates/n0xis-core/src/xref.rs
+@@ -485,7 +485,7 @@ impl InHand {
+             None => at.0.saturating_sub(JUMP_LOOKBACK),
+         };
+         let first = from.max(at.0.saturating_sub(self.lookback));
+-        if self.code.as_ref().is_none_or(|c| c.from != from || first < c.kept) {
++        if true {
+             self.code = Some(Decoded { from, kept: from, before: from, insns: Vec::new() });
+         }
+         let Decoded { kept, before, insns, .. } = self.code.as_mut()?;
