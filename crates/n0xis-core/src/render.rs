@@ -696,19 +696,13 @@ pub(crate) fn is_flags_var(name: &str) -> bool {
 }
 
 impl RenderNames {
-    /// `sp = sp ± constant` — the prologue's own arithmetic. A *dynamic* stack
-    /// adjustment (`sp = sp - rax`, an `alloca`) is a real statement and is
-    /// deliberately not matched: only a constant displacement is bookkeeping.
+    /// A move of the stack pointer ([`crate::frame::SlotNames::is_move`]), the frame's own
+    /// arithmetic. A *dynamic* one (`sp = sp - rax`, an `alloca`) is a real statement and
+    /// is not matched, and neither is one to a version the text gives as a variable.
     fn is_frame_bookkeeping(&self, dst: &str, value: &MicroExpr) -> bool {
         let Some(sp) = self.stack_var.as_deref() else { return false };
-        fn base_of(n: &str) -> &str {
-            n.split('.').next().unwrap_or(n)
-        }
         let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
-        if base_of(dst) != sp || self.slots.is_said(dst) || started {
-            return false;
-        }
-        crate::frame::is_bookkeeping(value, sp)
+        !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp)
     }
 }
 

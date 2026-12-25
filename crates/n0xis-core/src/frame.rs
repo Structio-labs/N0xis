@@ -716,7 +716,7 @@ impl SlotNames {
             merged.flat_map(|p| &p.inputs).all(|i| at_origin(&i.value))
                 && b.condition.iter().all(all_at_origin)
                 && b.stmts.iter().all(|s| match &s.stmt {
-                    MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => true,
+                    MicroStmt::Assign { dst, value } if self.is_move(dst, value, sp) => true,
                     MicroStmt::Assign { dst, .. } if root(dst) == n0xis_arch::FLAGS_VAR && !read.contains(dst.as_str()) => true,
                     other => crate::optimize::stmt_read_exprs(other).into_iter().all(all_at_origin),
                 })
@@ -746,7 +746,7 @@ impl SlotNames {
             work.extend(b.phis.iter().filter(|p| root(&p.dst) != sp).flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
             for s in &b.stmts {
                 let to = match &s.stmt {
-                    MicroStmt::Assign { dst, value } if root(dst) == sp && is_bookkeeping(value, sp) => Some(dst),
+                    MicroStmt::Assign { dst, value } if self.is_move(dst, value, sp) => Some(dst),
                     _ => None,
                 };
                 for e in crate::optimize::stmt_read_exprs(&s.stmt) {
@@ -776,6 +776,13 @@ impl SlotNames {
         self.said = said;
         self.joined = joined;
         self
+    }
+
+    /// Is this a move of the stack pointer, and no statement of the program? One by a
+    /// constant is, and so is any other that leaves it at a known distance from entry:
+    /// by a size in a register, or back from the register it was kept in.
+    pub(crate) fn is_move(&self, dst: &str, value: &MicroExpr, sp: &str) -> bool {
+        root(dst) == sp && (is_bookkeeping(value, sp) || self.places.entry.get(dst).is_some())
     }
 
     /// Does the text give this version of the stack pointer as a variable? The others
@@ -833,7 +840,7 @@ pub fn slot_names_of_parameters(ctx: &Ctx, cfg: crate::CfgArtifact) -> Result<st
 /// check missed `rsp.2 = ((rsp.0 & -0x20) + -0x80)` — align, then allocate — which is
 /// how a function needing 32-byte alignment opens, and which survived on a Qt build the
 /// first version was not measured against.
-pub(crate) fn is_bookkeeping(e: &MicroExpr, sp: &str) -> bool {
+fn is_bookkeeping(e: &MicroExpr, sp: &str) -> bool {
     match e {
         MicroExpr::Var(n) => root(n) == sp,
         MicroExpr::Const { .. } => true,
@@ -1411,6 +1418,30 @@ mod tests {
         let text = printed(code, DecompStyle::Ssa);
         assert!(text.contains("local_40 = ") && text.contains("= &local_48;") && text.contains("= &local_0;"), "the frame has lost its names: {text}");
         assert!(!text.contains("&local_0 = "), "an address is assigned to: {text}");
+    }
+
+    /// The same probe where it is known to leave `rax` as it was, as a compiler's own does:
+    /// the frame is as far from entry as the size says, and a slot has one name whether it
+    /// is reached from the stack pointer or from the frame pointer taken before the probe.
+    #[test]
+    fn a_frame_a_known_probe_gives_the_size_of_is_measured_from_entry() {
+        let mut code = vec![
+            0x55, // push rbp
+            0x48, 0x8d, 0xac, 0x24, 0x00, 0xf0, 0xff, 0xff, // lea rbp,[rsp-0x1000]
+            0xb8, 0x00, 0x20, 0x00, 0x00, // mov eax,0x2000
+            0xe8, 0x1d, 0x00, 0x00, 0x00, // call 0x1030
+            0x48, 0x29, 0xc4, // sub rsp,rax
+            0x48, 0x89, 0x54, 0x24, 0x40, // mov [rsp+0x40],rdx
+            0x48, 0x8b, 0x85, 0x40, 0xf0, 0xff, 0xff, // mov rax,[rbp-0xfc0]
+            0x48, 0x81, 0xc4, 0x00, 0x20, 0x00, 0x00, // add rsp,0x2000
+            0x5d, // pop rbp
+            0xc3, // ret
+        ];
+        code.resize(0x30, 0xcc);
+        code.push(0xc3); // the probe: ret
+        let text = printed(code, DecompStyle::Ssa);
+        assert!(!text.contains("rsp") && !text.contains("rbp"), "the frame is counted from a register: {text}");
+        assert!(text.contains("return rdx") || text.contains("return a"), "the slot read from rbp is not the one written from rsp: {text}");
     }
 
     /// The slot read in a block only an unread `jmp rax` leads to, from a frame of 0x28

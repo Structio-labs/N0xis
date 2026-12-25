@@ -383,7 +383,8 @@ pub(crate) fn is_comparison(op: BinOp) -> bool {
     )
 }
 
-fn fold_once(e: &MicroExpr) -> Option<MicroExpr> {
+/// `e` worked out, where it is one operation on constants.
+pub(crate) fn fold_once(e: &MicroExpr) -> Option<MicroExpr> {
     match e {
         MicroExpr::Unary(op, v) => {
             let MicroExpr::Const { value, bits } = v.as_ref() else { return None };

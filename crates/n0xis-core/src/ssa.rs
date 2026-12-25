@@ -1452,20 +1452,26 @@ impl Frame {
     /// constant added or taken away, on either side, any number of times, and
     /// through what [`Frame::bare`] takes off.
     pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
+        self.split_knowing(e, &HashMap::new())
+    }
+
+    /// The same, where the versions in `known` are the constants they are given there.
+    fn split_knowing<'e>(&self, e: &'e MicroExpr, known: &HashMap<&str, i128>) -> Option<(&'e str, i128)> {
         let constant = |e: &MicroExpr| match self.bare(e) {
             MicroExpr::Const { value, .. } => Some(*value),
+            MicroExpr::Var(v) => known.get(v.as_str()).copied(),
             _ => None,
         };
         match self.bare(e) {
             MicroExpr::Var(v) => Some((v.as_str(), 0)),
             MicroExpr::Binary(BinOp::Add, l, r) => match (constant(r), constant(l)) {
-                (Some(c), _) => self.split(l).map(|(v, o)| (v, o + c)),
-                (None, Some(c)) => self.split(r).map(|(v, o)| (v, o + c)),
+                (Some(c), _) => self.split_knowing(l, known).map(|(v, o)| (v, o + c)),
+                (None, Some(c)) => self.split_knowing(r, known).map(|(v, o)| (v, o + c)),
                 (None, None) => None,
             },
             MicroExpr::Binary(BinOp::Sub, l, r) => {
                 let c = constant(r)?;
-                self.split(l).map(|(v, o)| (v, o - c))
+                self.split_knowing(l, known).map(|(v, o)| (v, o - c))
             }
             _ => None,
         }
@@ -1547,6 +1553,27 @@ impl<'b> Moves<'b> {
     pub(crate) fn of(blocks: &'b [SsaBlock], word_bytes: Option<u8>) -> Moves<'b> {
         let word_bits = word_bytes.map(|b| u32::from(b) * 8);
         let split = Frame { at: HashMap::new(), word_bits };
+        // A frame of a page or more is taken by a size in a register (`mov eax,0x17f8;
+        // call probe; sub rsp,rax`), and is as far from entry as one taken by a number.
+        // What the probe leaves as it was is a copy of what stood there before the call.
+        let mut known: HashMap<&str, i128> = HashMap::new();
+        let mut copies: Vec<(&str, &str)> = Vec::new();
+        for s in blocks.iter().flat_map(|b| &b.stmts) {
+            let MicroStmt::Assign { dst, value } = &s.stmt else { continue };
+            match (split.bare(value), crate::optimize::fold_once(value)) {
+                (MicroExpr::Const { value, .. }, _) => _ = known.insert(dst, *value),
+                (_, Some(MicroExpr::Const { value, .. })) => _ = known.insert(dst, value),
+                (MicroExpr::Var(from), _) => copies.push((dst, from)),
+                _ => {}
+            }
+        }
+        loop {
+            let before = copies.len();
+            copies.retain(|(dst, from)| known.get(from).copied().map(|c| known.insert(dst, c)).is_none());
+            if copies.len() == before {
+                break;
+            }
+        }
         let mut moves = Moves { steps: Vec::new(), readers: HashMap::new(), shifts: HashMap::new(), word_bits };
         for b in blocks {
             for p in &b.phis {
@@ -1557,7 +1584,7 @@ impl<'b> Moves<'b> {
             }
             for s in &b.stmts {
                 if let MicroStmt::Assign { dst, value } = &s.stmt
-                    && let Some((base, off)) = split.split(value)
+                    && let Some((base, off)) = split.split_knowing(value, &known)
                 {
                     moves.readers.entry(base).or_default().push(moves.steps.len());
                     moves.shifts.insert(dst, moves.steps.len());
