@@ -705,7 +705,52 @@ fn printed_variables(printed: &[crate::render::PrintedVar], shown_params: &[Stri
     for (shown, key) in shown_params.iter().zip(keys.params) {
         out.insert(DecompVar { name: shown.clone(), key: key.clone(), kind: VarKind::Param });
     }
-    out.into_iter().filter(|v| shows_as_name(&text, &v.name)).collect()
+    let shown = NamesShown::of(&text);
+    out.into_iter().filter(|v| shown.has(&v.name)).collect()
+}
+
+fn in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The names a text shows, to ask of each of many whether it is one: the answer of
+/// [`shows_as_name`], with the text read once and not once for each name.
+struct NamesShown<'t> {
+    text: &'t str,
+    /// Every identifier, and every row of them joined by single points, that stands as a
+    /// whole name: of `a.b.2 = c`, `a`, `a.b.2` and `c`.
+    whole: std::collections::HashSet<&'t str>,
+}
+
+impl<'t> NamesShown<'t> {
+    fn of(text: &'t str) -> Self {
+        let mut whole = std::collections::HashSet::new();
+        let end_of_run = |from: usize| text[from..].find(|c| !in_a_name(c)).map_or(text.len(), |n| from + n);
+        let mut at = 0;
+        while let Some(start) = text[at..].find(in_a_name).map(|n| at + n) {
+            let mut end = end_of_run(start);
+            if !text[..start].ends_with('.') {
+                loop {
+                    let next = text[end..].strip_prefix('.').and_then(|rest| rest.chars().next());
+                    if !next.is_some_and(|c| c.is_ascii_digit()) {
+                        whole.insert(&text[start..end]);
+                    }
+                    if !next.is_some_and(in_a_name) {
+                        break;
+                    }
+                    end = end_of_run(end + 1);
+                }
+            }
+            at = end;
+        }
+        NamesShown { text, whole }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        // What the set can hold; a name of another shape is looked for.
+        let of_identifiers = name.split('.').all(|part| !part.is_empty() && part.chars().all(in_a_name));
+        if of_identifiers { self.whole.contains(name) } else { shows_as_name(self.text, name) }
+    }
 }
 
 /// `name` appears in `text` as a whole name: not inside a longer identifier
@@ -715,17 +760,16 @@ fn shows_as_name(text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut from = 0;
     while let Some(i) = text[from..].find(name) {
         let start = from + i;
         let end = start + name.len();
-        let before = text[..start].chars().next_back().is_none_or(|c| !ident(c) && c != '.');
+        let before = text[..start].chars().next_back().is_none_or(|c| !in_a_name(c) && c != '.');
         let mut rest = text[end..].chars();
         let after = match rest.next() {
             None => true,
             Some('.') => !rest.next().is_some_and(|d| d.is_ascii_digit()),
-            Some(c) => !ident(c),
+            Some(c) => !in_a_name(c),
         };
         if before && after {
             return true;
@@ -3112,6 +3156,25 @@ mod tests {
         assert!(shows_as_name("лічильник = 1;", "лічильник"));
         assert!(!shows_as_name("мій_лічильник = 1;", "лічильник"));
         assert!(!shows_as_name("anything", ""));
+    }
+
+    /// Read once for all the names, a text gives each the answer it gives when it is gone
+    /// through for that name alone: every part of a line with each shape there is.
+    #[test]
+    fn a_text_read_once_shows_the_names_it_shows() {
+        let text = "v1.2 = a.b.c(v10, *v1..x, .5, 1.5) + ns::f<int>(мій.3); v1. b_2.x4.0.y v";
+        let shown = NamesShown::of(text);
+        let places: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let (mut yes, mut no) = (0, 0);
+        for (n, &from) in places.iter().enumerate() {
+            for name in places[n..].iter().map(|&to| &text[from..to]) {
+                let alone = shows_as_name(text, name);
+                assert_eq!(shown.has(name), alone, "{name:?}");
+                *(if alone { &mut yes } else { &mut no }) += 1;
+            }
+        }
+        assert!(yes > 100 && no > 100, "{yes} shown, {no} not");
+        assert!(!shown.has("absent") && !shown.has("a.b.d"));
     }
 
     #[test]

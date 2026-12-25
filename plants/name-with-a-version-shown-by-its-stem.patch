@@ -1,0 +1,15 @@
+diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
+index 10f7318..47cda13 100644
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -692,9 +692,7 @@ impl<'t> NamesShown<'t> {
+             if !text[..start].ends_with('.') {
+                 loop {
+                     let next = text[end..].strip_prefix('.').and_then(|rest| rest.chars().next());
+-                    if !next.is_some_and(|c| c.is_ascii_digit()) {
+-                        whole.insert(&text[start..end]);
+-                    }
++                    whole.insert(&text[start..end]);
+                     if !next.is_some_and(in_a_name) {
+                         break;
+                     }
