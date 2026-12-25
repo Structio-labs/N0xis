@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -992,7 +992,7 @@
+                 Standing::Nothing => false,
+             },
+             Read::No => false,
+-            Read::Unknown => self.standing(float, at) == Standing::SetForACall || float && self.counted_vectors().is_some_and(|n| at < n) || !float && self.this() == Some(at),
++            Read::Unknown => self.standing(float, at) == Standing::SetForACall || float && self.counted_vectors().is_some_and(|n| at < n),
+         }
+     }
+ 

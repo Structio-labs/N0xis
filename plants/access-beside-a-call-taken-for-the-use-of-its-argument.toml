@@ -1,0 +1,6 @@
+why = "`add rdi,8; mov [rdi-8],rax; jmp f`: the store reads the register, and the object `f` is called on went into a comment"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::an_address_no_access_needed_is_the_calls"
+message = "the address is set for the call"
+breaks = ["crates/n0xis-core/src/interface.rs: needless_for"]

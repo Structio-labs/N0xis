@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -388,7 +388,7 @@
+         // in place had it until then.
+         let had = |v: &str, from: &str, n: usize| {
+             let (_, b, at) = made_at[made_at.partition_point(|&(end, ..)| end <= n)];
+-            base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).as_deref() == Some(from)
++            base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).is_some()
+         };
+         let needless = |v: &str, off: i128, n: usize| arg_regs.contains(&base(v)) && assigned.get(v).and_then(|e| needless_for(e, off)).is_some_and(|from| had(v, from, n));
+         read.extend(addressed.iter().enumerate().filter(|&(n, &(v, off))| !needless(v, off, n)).map(|(_, &(v, _))| v));

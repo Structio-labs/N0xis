@@ -1,0 +1,6 @@
+why = "the table of a method is read from its object, which is a read of the register beside the call, and the object went into a comment"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_method_found_through_its_object_is_given_it"
+message = "the object is passed"
+breaks = ["crates/n0xis-core/src/interface.rs: AtCall<'_,'_>::certain"]

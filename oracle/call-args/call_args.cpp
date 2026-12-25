@@ -67,6 +67,42 @@ EX i64 k_ref_1(Pos const *p) { return c_ref_1(*p, 0x210c) + 1; } //= c_ref_1($0,
 EX i64 k_free_1(i64 a, i64 b, i64 c) { return c_free_1(b) * a + c; } //= c_free_1($1)
 EX f64 k_free_2(void) { return c_free_2(0x210d, 72.5) + 1.0; } //= c_free_2(0x210d, 72.5)
 
+// A method found through its object: the table's address is the object's first word, so what
+// the call is made on is passed, whatever else reads the register. The object of the second
+// base stands inside the whole one, and a large result is written where the first says.
+struct Vir { i64 v; Vir(i64 x); virtual i64 tell(i64 x); virtual i32 kind(); virtual lll big(i64 x); };
+struct Oth { i64 w; Oth(i64 x); virtual i64 other(i64 x); };
+struct Two : Vir, Oth { Two(i64 x); i64 other(i64 x) override; };
+struct Hold { i64 n; Vir *in; };
+Vir::Vir(i64 x) : v(x) {}
+i64 Vir::tell(i64 x) { return v * 3 + x; }
+i32 Vir::kind() { return v * 5; }
+lll Vir::big(i64 x) { return {v, x, v + x}; }
+Oth::Oth(i64 x) : w(x) {}
+i64 Oth::other(i64 x) { return w * 7 + x; }
+Two::Two(i64 x) : Vir(x), Oth(x) {}
+i64 Two::other(i64 x) { return v + w + x; }
+EX i64 k_virt_1(Vir *o) { return o->tell(0x2301) + 1; } //= *($0, 0x2301)
+EX i32 k_virt_2(Hold *h) { return h->in->kind() + 1; } //= *(_)
+EX i64 k_virt_3(Vir *o) { return o->tell(0x2302); } //= *($0, 0x2302)
+EX i32 k_virt_4(Vir *o) { return o->kind(); } //= *($0)
+EX i64 k_virt_5(Vir *o) { lll r = o->big(0x2303); return r.a * r.b + r.c; } //= *(&, $0, 0x2303)
+EX i64 k_virt_6(Two *t) { Oth *o = t; return o->other(0x2304) + 1; } //= *(_, 0x2304)
+EX i64 k_virt_7(Hold *h, Vir *b) { return h->in->kind() * (i64)b->kind(); } //= *(_) *(_)
+EX i64 k_virt_8(Hold *h) { h->n = h->in->kind(); return h->in->tell(0x2305) + h->n; } //= *(_, 0x2305)
+
+// A method of another library: a name that states no `this`, and no body here to ask. The
+// second is what gcc writes at -Os, the object's address made before the store beside it.
+#ifdef SYSV
+struct Dyn { i64 n; void drop(); };
+struct Has { i64 n; Dyn d; };
+EX i64 k_dyn_1(Has *h) { h->n = 0x2401; h->d.drop(); return h->n; } //= Dyn::drop(_)
+EX void k_dyn_2(Has *h) { h->n = 0x2402; h->d.drop(); } //= Dyn::drop(_)
+__asm__(".text\n.globl k_dyn_3\n.hidden k_dyn_3\n.type k_dyn_3,@function\n"
+        "k_dyn_3: movl $0x2403,%eax\n addq $8,%rdi\n movq %rax,-8(%rdi)\n jmp _ZN3Dyn4dropEv@PLT\n");
+void k_dyn_3(Has *h); //= Dyn::drop(_)
+#endif
+
 // What link-time optimization leaves: a body that takes something else than its name
 // says. Written in assembly, since no option makes a compiler do it on demand.
 i64 c_lto_1(Pos const &p, i32 z); //! i32 a, i32 b, i32 c : the pair by value in two registers

@@ -1,0 +1,6 @@
+why = "a register set to a far address so that what is read around it is short to write is said to be passed"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::an_address_no_access_needed_is_the_calls"
+message = "the address had a use of its own"
+breaks = ["crates/n0xis-core/src/interface.rs: needless_for"]

@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -254,7 +254,7 @@
+ /// it would have been as short. What such a value is for is what else takes it.
+ /// `add rdi,8; mov [rdi-8],rax; jmp f` sets `rdi` for `f`.
+ fn needless_for(e: &MicroExpr, off: i128) -> Option<&str> {
+-    offset_from(e).filter(|&(_, by)| by == 0 || i8::try_from(by + off).is_ok()).map(|(from, _)| from)
++    offset_from(e).filter(|&(_, by)| by == 0 || i64::try_from(by + off).is_ok()).map(|(from, _)| from)
+ }
+ 
+ /// What is passed in a place whose callee does not read it, where no value can be meant. It

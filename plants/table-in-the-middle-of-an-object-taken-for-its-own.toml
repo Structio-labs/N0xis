@@ -1,0 +1,6 @@
+why = "a call through a table kept in a field is printed as made on the object that holds the field"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_method_found_through_its_object_is_given_it"
+message = "the table is another object's"
+breaks = ["crates/n0xis-core/src/interface.rs: Values<'b>::is_at"]

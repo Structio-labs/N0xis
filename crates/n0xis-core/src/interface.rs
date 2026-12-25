@@ -214,6 +214,49 @@ fn split_list(list: &str) -> Vec<String> {
     out
 }
 
+/// The names `e` reads, but for those that only say where a load is from: these go to
+/// `addressed`, with the distance the instruction adds.
+fn reads_of<'e>(e: &'e MicroExpr, read: &mut BTreeSet<&'e str>, addressed: &mut Vec<(&'e str, i128)>) {
+    match e {
+        MicroExpr::Var(v) => {
+            read.insert(v);
+        }
+        MicroExpr::Load { addr, .. } => place_of(addr, read, addressed),
+        _ => crate::typeinfer::expr_children(e).into_iter().for_each(|c| reads_of(c, read, addressed)),
+    }
+}
+
+fn place_of<'e>(addr: &'e MicroExpr, read: &mut BTreeSet<&'e str>, addressed: &mut Vec<(&'e str, i128)>) {
+    match offset_from(addr) {
+        Some(at) => addressed.push(at),
+        None => reads_of(addr, read, addressed),
+    }
+}
+
+/// `v` or `v + k`, as the name and the distance, whichever instruction adds: `lea` wraps
+/// what it makes.
+fn offset_from(e: &MicroExpr) -> Option<(&str, i128)> {
+    use n0xis_arch::BinOp::{Add, Sub};
+    match e {
+        MicroExpr::Var(v) => Some((v, 0)),
+        MicroExpr::AddrOf(made) => offset_from(made),
+        MicroExpr::Binary(op @ (Add | Sub), l, r) => match (l.as_ref(), r.as_ref()) {
+            (MicroExpr::Var(v), MicroExpr::Const { value, .. }) => Some((v, if *op == Sub { -*value } else { *value })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Was a value set to `e` not set for an access `off` past it, and from which name could
+/// that have been made? It is another register's value, or a small distance from it, and the
+/// instruction that reads or writes there adds a distance of its own: from the other register
+/// it would have been as short. What such a value is for is what else takes it.
+/// `add rdi,8; mov [rdi-8],rax; jmp f` sets `rdi` for `f`.
+fn needless_for(e: &MicroExpr, off: i128) -> Option<&str> {
+    offset_from(e).filter(|&(_, by)| by == 0 || i8::try_from(by + off).is_ok()).map(|(from, _)| from)
+}
+
 /// What is passed in a place whose callee does not read it, where no value can be meant. It
 /// prints as a zero that says so: nothing depends on the value, and a call with an empty
 /// place, `f(/*not read*/, 2)`, is no C.
@@ -286,15 +329,18 @@ impl<'b> Values<'b> {
         let mut assigned: HashMap<&str, &MicroExpr> = HashMap::new();
         let mut work: Vec<&str> = Vec::new();
         let mut read: BTreeSet<&str> = BTreeSet::new();
-        for b in blocks {
+        let mut addressed: Vec<(&str, i128)> = Vec::new();
+        // Up to which of `addressed` each statement's are.
+        let mut made_at: Vec<(usize, usize, usize)> = Vec::new();
+        for (bi, b) in blocks.iter().enumerate() {
             for p in &b.phis {
                 defs.insert(&p.dst, Def::Phi(p.inputs.iter().map(|i| i.value.as_str()).collect()));
             }
-            for s in &b.stmts {
+            for (si, s) in b.stmts.iter().enumerate() {
                 match &s.stmt {
                     MicroStmt::Assign { dst, value } => {
                         let mut vars = BTreeSet::new();
-                        vars_of(value, &mut vars);
+                        reads_of(value, &mut vars, &mut addressed);
                         let def = match value {
                             MicroExpr::Unknown(u) if u == n0xis_arch::CALL_CLOBBER => Def::Clobber,
                             // The unwinder's, in the register of an argument whether or not
@@ -323,13 +369,29 @@ impl<'b> Values<'b> {
                             args.iter().for_each(|a| vars_of(a, &mut read));
                         }
                     }
-                    other => crate::optimize::stmt_read_exprs(other).into_iter().for_each(|e| vars_of(e, &mut read)),
+                    MicroStmt::Store { addr, value, .. } => {
+                        place_of(addr, &mut read, &mut addressed);
+                        reads_of(value, &mut read, &mut addressed);
+                    }
+                    other => crate::optimize::stmt_read_exprs(other).into_iter().for_each(|e| reads_of(e, &mut read, &mut addressed)),
                 }
+                made_at.push((addressed.len(), bi, si));
             }
             if let Some(c) = &b.condition {
-                vars_of(c, &mut read);
+                reads_of(c, &mut read, &mut addressed);
             }
+            made_at.push((addressed.len(), bi, b.stmts.len()));
         }
+        let idom = crate::dom::idom_of(cfg);
+        // The other register has to hold that value still: `mov rsi,rax; mov rax,[rax];
+        // mov [rsi],rdi` keeps in `rsi` what `rax` is about to lose, for the store. One changed
+        // in place had it until then.
+        let had = |v: &str, from: &str, n: usize| {
+            let (_, b, at) = made_at[made_at.partition_point(|&(end, ..)| end <= n)];
+            base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).as_deref() == Some(from)
+        };
+        let needless = |v: &str, off: i128, n: usize| arg_regs.contains(&base(v)) && assigned.get(v).and_then(|e| needless_for(e, off)).is_some_and(|from| had(v, from, n));
+        read.extend(addressed.iter().enumerate().filter(|&(n, &(v, off))| !needless(v, off, n)).map(|(_, &(v, _))| v));
         // What a value that is itself wanted was made of is read; what a flag nothing
         // tests was made of is not. A join that is read hands that on to what it joins.
         let mut wanted: BTreeSet<&str> = work.iter().copied().collect();
@@ -347,7 +409,7 @@ impl<'b> Values<'b> {
                 }
             }
         }
-        Values { blocks, idom: crate::dom::idom_of(cfg), defs, values: assigned, read, taken: HashMap::new() }
+        Values { blocks, idom, defs, values: assigned, read, taken: HashMap::new() }
     }
 
     /// The version of `reg` the call at statement `at` of block `b` is made over. In a block
@@ -443,6 +505,15 @@ impl<'b> Values<'b> {
         }
     }
 
+    /// Whether `version` is the address `place` names ([`Self::place`]).
+    fn is_at(&self, version: &str, place: (&str, i128)) -> bool {
+        let (name, off) = match self.defs.get_key_value(version) {
+            Some((v, _)) => self.place(v, 0),
+            None => (version, 0),
+        };
+        (name, off) == place
+    }
+
     /// Whether `version` is a copy of `of`, whole or in part.
     fn is_made_of(&self, version: &str, of: &str) -> bool {
         let mut e = match self.values.get(version) {
@@ -482,14 +553,57 @@ impl<'b> Values<'b> {
         None
     }
 
+    /// `version` through the copies it was made by, as a value nothing copied and a distance.
+    fn place(&self, version: &'b str, off: i128) -> (&'b str, i128) {
+        let mut at = (version, off);
+        for _ in 0..16 {
+            match self.values.get(at.0).and_then(|e| offset_from(e)) {
+                Some((v, by)) => at = (v, at.1 + by),
+                None => break,
+            }
+        }
+        at
+    }
+
+    /// Where the word `e` is, if it was loaded.
+    fn loaded_from(&self, e: &'b MicroExpr) -> Option<(&'b str, i128)> {
+        let e = match e {
+            MicroExpr::Var(v) => {
+                let (from, 0) = self.place(v, 0) else { return None };
+                *self.values.get(from)?
+            }
+            e => e,
+        };
+        match e {
+            MicroExpr::Load { addr, .. } => offset_from(addr).map(|(v, off)| self.place(v, off)),
+            _ => None,
+        }
+    }
+
+    /// The object whose method a call through `target` runs: `target` is an entry of a
+    /// table, and the table's address is the first word of that object. A pointer kept in
+    /// the object itself is no method, and says nothing of what it is given.
+    fn object_of_the_method(&self, target: &'b MicroExpr) -> Option<(&'b str, i128)> {
+        let (table, _) = self.loaded_from(target)?;
+        match self.values.get(table)? {
+            MicroExpr::Load { addr, .. } => offset_from(addr).map(|(v, off)| self.place(v, off)),
+            _ => None,
+        }
+    }
+
     /// Whether `version` was made to compute where a call through `target` goes: it is the
     /// pointer called, or an address in the image the pointer was read from. The object a
-    /// method is found through is neither: `obj->table->f(obj)` passes it too.
+    /// method is found through is neither: `obj->table->f(obj)` passes it too. Nor is one
+    /// the pointer itself was kept in: `obj->f(obj)` was printed as given nothing.
     fn makes_the_target(&self, version: &str, target: &'b MicroExpr) -> bool {
         if matches!(target, MicroExpr::Var(v) if v == version) {
             return true;
         }
         if self.constant(version).is_none() && !matches!(self.defs.get(version), Some(Def::Alone | Def::Beside)) {
+            return false;
+        }
+        let kept_in = |e: &MicroExpr| matches!(e, MicroExpr::Load { addr, .. } if offset_from(addr).is_some_and(|(v, _)| v == version));
+        if kept_in(target) && self.constant(version).is_none() {
             return false;
         }
         let mut direct = BTreeSet::new();
@@ -878,8 +992,17 @@ impl AtCall<'_, '_> {
                 Standing::Nothing => false,
             },
             Read::No => false,
-            Read::Unknown => self.standing(float, at) == Standing::SetForACall || float && self.counted_vectors().is_some_and(|n| at < n),
+            Read::Unknown => self.standing(float, at) == Standing::SetForACall || float && self.counted_vectors().is_some_and(|n| at < n) || !float && self.this() == Some(at),
         }
+    }
+
+    /// The register that holds the object a method is called on, where the call finds the
+    /// method through it. That is the first argument, or the second after the address of a
+    /// large result.
+    fn this(&self) -> Option<usize> {
+        let CallTarget::Indirect(target) = self.target else { return None };
+        let object = self.values.object_of_the_method(target)?;
+        (0..2).find(|&at| self.holds(false, at).is_some_and(|(v, standing)| standing != Standing::Nothing && self.values.is_at(&v, object)))
     }
 
     /// How many vector registers a System V call to a variadic function says it uses: the
@@ -1333,6 +1456,68 @@ mod tests {
         g.extend([0x0f, 0x0b]);
         let text = printed("sysv", &f, &g, F).pseudo.join("\n");
         assert!(text.contains("sub_1100("), "{text}");
+    }
+
+    /// A method found through its object is called on it: `mov rdi,[rdi+0x18]; mov
+    /// rax,[rdi]; jmp [rax+8]` printed `(*..)(/* maybe: rdi.1 */)`, the register being read
+    /// for the table too. A pointer kept in the object says nothing of what it is given, and
+    /// a table that is not the object's first word is not found through this object.
+    #[test]
+    fn a_method_found_through_its_object_is_given_it() {
+        let last = |abi, f: &[u8]| {
+            let text = printed(abi, f, &[0xc3], F).pseudo;
+            text.iter().find(|l| l.contains("(*")).unwrap_or_else(|| panic!("{text:#?}")).trim().to_string()
+        };
+        let line = last("sysv", &[0x48, 0x8b, 0x7f, 0x18, 0x48, 0x8b, 0x07, 0xff, 0x60, 0x08]);
+        assert!(line.ends_with("(rdi.1);"), "the object is passed: {line}");
+        // mov rcx,[rcx+0x18]; mov rax,[rcx]; jmp [rax+8]
+        let line = last("win64", &[0x48, 0x8b, 0x49, 0x18, 0x48, 0x8b, 0x01, 0xff, 0x60, 0x08]);
+        assert!(line.ends_with("(rcx.1);"), "{line}");
+        // mov rax,[rdi]; mov rax,[rax+8]; jmp rax: as it came, the entry read apart.
+        let line = last("sysv", &[0x48, 0x8b, 0x07, 0x48, 0x8b, 0x40, 0x08, 0xff, 0xe0]);
+        assert!(line.ends_with("(rdi);"), "{line}");
+        // sub rsp,0x28; mov rsi,[rdi+0x18]; mov rax,[rsi]; mov rdi,rsp; call [rax+8]; add rsp,0x28; ret
+        let line = last("sysv", &[0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x77, 0x18, 0x48, 0x8b, 0x06, 0x48, 0x89, 0xe7, 0xff, 0x50, 0x08, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        assert!(line.contains(")(&local_") && line.ends_with(", rsi.1);"), "the address of the result, and the object: {line}");
+        // mov rax,[rdi+0x10]; add rdi,0x10; jmp [rax+8]: the second base of the object.
+        let line = last("sysv", &[0x48, 0x8b, 0x47, 0x10, 0x48, 0x83, 0xc7, 0x10, 0xff, 0x60, 0x08]);
+        assert!(line.ends_with(")((rdi + 0x10));") || line.ends_with("(rdi.1);"), "{line}");
+        // mov rdi,[rdi+0x18]; jmp [rdi+8]: a pointer in the object itself.
+        let line = last("sysv", &[0x48, 0x8b, 0x7f, 0x18, 0xff, 0x67, 0x08]);
+        assert!(line.contains("maybe: rdi.1"), "what a kept pointer is given is not known: {line}");
+        // mov rax,[rdi+0x10]; jmp [rax+8]: found through a word that is not its first.
+        let line = last("sysv", &[0x48, 0x8b, 0x47, 0x10, 0xff, 0x60, 0x08]);
+        assert!(line.contains("maybe: rdi"), "the table is another object's: {line}");
+    }
+
+    /// `add rdi,8; mov [rdi-8],rax; jmp drop`, and `drop()` states no `this`: the address is
+    /// the call's, for the store beside it is as short from what `rdi` was. One that was
+    /// loaded and is read for itself may be only that.
+    #[test]
+    fn an_address_no_access_needed_is_the_calls() {
+        let line = |f: &[u8]| {
+            let mut f = f.to_vec();
+            let rel = G as i32 - (F as i32 + f.len() as i32 + 5);
+            f.push(0xe9);
+            f.extend(rel.to_le_bytes());
+            let text = printed_with("sysv", &f, &[0xff, 0xe0], F, Some("libx.so.1!Dyn::drop()")).pseudo;
+            text.iter().find(|l| l.contains("drop")).unwrap_or_else(|| panic!("{text:#?}")).trim().to_string()
+        };
+        for set in [[0x48, 0x83, 0xc7, 0x08, 0x48, 0x89, 0x47, 0xf8], [0x48, 0x8d, 0x7f, 0x08, 0x48, 0x89, 0x47, 0xf8]] {
+            let set = line(&set); // The second is lea rdi,[rdi+8].
+            assert!(!set.contains("maybe") && !set.ends_with("()();") && !set.ends_with("drop();"), "the address is set for the call: {set}");
+        }
+        let read = line(&[0x48, 0x8b, 0x7f, 0x08, 0x48, 0x89, 0x47, 0x10]); // mov rdi,[rdi+8]; mov [rdi+0x10],rax
+        assert!(read.contains("maybe: rdi.1"), "{read}");
+        // mov rdi,rsi; mov [rdi+8],rax: from `rsi` the store is as short.
+        let copied = line(&[0x48, 0x89, 0xf7, 0x48, 0x89, 0x47, 0x08]);
+        assert!(copied.contains("(rsi /* maybe also: rsi */)"), "the copy is for the call, and what was copied may be passed after it: {copied}");
+        // mov rdi,rsi; mov rsi,[rsi]; mov [rdi],rsi: `rsi` is gone where the store is made.
+        let kept = line(&[0x48, 0x89, 0xf7, 0x48, 0x8b, 0x36, 0x48, 0x89, 0x37]);
+        assert!(kept.contains("maybe: "), "the copy was made for the store: {kept}");
+        // add rdi,0x400; mov [rdi+8],rax: the address made the access shorter.
+        let anchor = line(&[0x48, 0x81, 0xc7, 0, 4, 0, 0, 0x48, 0x89, 0x47, 0x08]);
+        assert!(anchor.contains("maybe: rdi.1"), "the address had a use of its own: {anchor}");
     }
 
     /// `void say(p) { puts(p); }`: `puts` gives an `int` nobody asked for, and what its

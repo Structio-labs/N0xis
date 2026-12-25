@@ -134,7 +134,7 @@ def slots(types, values, abi, variadic_from=None):
     return out
 
 
-FN = re.compile(r"^(EX|FN|static __attribute__\(\(noinline\)\)) (?:(.+?)[ ]?)??((?:Cls::)?~?\w+)\(((?:[^()]|\([^()]*\))*)\)( const)? \{(.*)\}\s*(//.*)?$")
+FN = re.compile(r"^(EX|FN|static __attribute__\(\(noinline\)\)) (?:(.+?)[ ]?)??((?:[A-Z]\w+::)?~?\w+)\(((?:[^()]|\([^()]*\))*)\)( const)? \{(.*)\}\s*(//.*)?$")
 PROTO = re.compile(r"^(i64|f64|void) (\w+)\(([^()]*)\);\s*(//.*)?$")
 
 
@@ -182,7 +182,7 @@ def expected_calls(f, fns, abi):
     """[(callee, slots)] in the order the source has them."""
     text = f["said"] or f["body"]
     out = []
-    for m in re.finditer(r"(\*(?=\()|(?:Cls::)?~?\b[A-Za-z_]\w*)\(", text):
+    for m in re.finditer(r"(\*(?=\()|(?:[A-Z]\w+::)?~?\b[A-Za-z_]\w*)\(", text):
         name = m[1]
         if name not in fns and not f["said"]:
             continue

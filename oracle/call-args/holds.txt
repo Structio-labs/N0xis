@@ -9,6 +9,8 @@ sysv cookie return
 sysv ctor call
 sysv ctor params
 sysv ctor return
+sysv dyn call
+sysv dyn params
 sysv f32 call
 sysv f32 params
 sysv f32 return
@@ -56,6 +58,7 @@ sysv sv return
 sysv var params
 sysv var return
 sysv view call
+sysv virt params
 sysv void call
 sysv void params
 win64 cmp call
@@ -121,5 +124,6 @@ win64 var return
 win64 view call
 win64 view params
 win64 view return
+win64 virt params
 win64 void call
 win64 void params

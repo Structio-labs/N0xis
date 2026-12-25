@@ -1,0 +1,6 @@
+why = "`obj->f(obj)` is printed as a call given nothing, with no word that something stood in the first register"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_method_found_through_its_object_is_given_it"
+message = "what a kept pointer is given is not known"
+breaks = ["crates/n0xis-core/src/interface.rs: Values<'b>::makes_the_target"]

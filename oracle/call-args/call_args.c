@@ -234,6 +234,22 @@ EX i64 k_ind_3(u64 i) { return g_table[i & 3](0x1904, 0x1905) + 1; } //= *(0x190
 EX i64 k_ind_4(fn_ii f) { return f(0x1906, 0x1907); } //= *(0x1906, 0x1907)
 EX u64 r_ind_1(u64 a, u64 b, u64 c, u64 d) { fn_ii t[2] = {c_int_2, c_int_2}; g_table[0] = c_int_2; return t[a & 1](b, (i32)c) + g_table[0](d, 7); }
 
+// --- a method found through its object, as C++ calls a virtual one: the first word of the
+// object is the address of a table, and the object is passed
+typedef struct Obj Obj;
+typedef struct { i64 (*get)(Obj *); i64 (*add)(Obj *, i64); } Ops;
+struct Obj { const Ops *ops; i64 v; Obj *next; };
+static i64 o_get(Obj *o) { return o->v * 3; }
+static i64 o_neg(Obj *o) { return ~o->v; }
+static i64 o_add(Obj *o, i64 x) { return o->v * 5 + x; }
+EX Ops g_ops[2] = {{o_get, o_add}, {o_neg, o_add}};
+// In the image and not on the stack, where a body run beside this one declares each word apart.
+EX Obj g_objs[2] = {{&g_ops[0], 1, &g_objs[1]}, {&g_ops[1], 2, &g_objs[0]}};
+// The object is the last argument and is read beside the call.
+EX u64 r_virt_1(u64 a, u64 b, u64 c) { Obj *p = g_objs[c & 1].next; p->v = a; return p->ops->get(p) * 3 + b; }
+EX u64 r_virt_2(u64 a, u64 b, u64 c, u64 d) { Obj *p = g_objs[c & 1].next; if (d & 1) p = p->next; p->v = a; return p->ops->get(p) ^ b; }
+EX u64 r_virt_3(u64 a, u64 b, u64 c, u64 d) { Obj *p = g_objs[c & 1].next; p->v = b; return p->ops->add(p, a) * 5 + d; }
+
 // --- a value kept in a register over a call known not to change it
 #if !defined(__clang__)
 static __attribute__((noinline)) i64 s_leaf(i64 a) { return a * 7 + g_data[1]; }

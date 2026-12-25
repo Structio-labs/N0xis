@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -511,7 +511,7 @@
+             Some((v, _)) => self.place(v, 0),
+             None => (version, 0),
+         };
+-        (name, off) == place
++        name == place.0 && off <= place.1
+     }
+ 
+     /// Whether `version` is a copy of `of`, whole or in part.

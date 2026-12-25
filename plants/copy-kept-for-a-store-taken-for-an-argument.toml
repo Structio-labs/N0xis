@@ -1,0 +1,6 @@
+why = "`mov rsi,rax; mov rax,[rax]; mov [rsi],rdi` keeps an address the next load overwrites, and a call after it was printed as given that address"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::an_address_no_access_needed_is_the_calls"
+message = "the copy was made for the store"
+breaks = ["crates/n0xis-core/src/interface.rs: Values<'b>::new"]

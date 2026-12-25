@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -603,7 +603,7 @@
+             return false;
+         }
+         let kept_in = |e: &MicroExpr| matches!(e, MicroExpr::Load { addr, .. } if offset_from(addr).is_some_and(|(v, _)| v == version));
+-        if kept_in(target) && self.constant(version).is_none() {
++        if kept_in(target) && version.is_empty() && self.constant(version).is_none() {
+             return false;
+         }
+         let mut direct = BTreeSet::new();
