@@ -925,22 +925,25 @@ fn lift_exchange(instr: &Instruction) -> Option<Vec<MicroStmt>> {
     Some(out)
 }
 
-/// A read-modify-write binary op: `dst @= src` where `dst` is operand 0
-/// (register or memory, read *and* written) and `src` is operand 1.
 /// `dst = dst <op> src <op> CF` — the carry-consuming add/subtract.
 ///
 /// The carry is emitted as the `setcc:jb` marker because `jb` *is* CF: after
 /// `cmp a,b` the carry is `a <u b`, and after a logical op it is provably 0.
 /// Both fall out of the existing reconstruction; nothing new has to be trusted.
+///
+/// `sbb r,r` spreads the carry over a register and takes nothing from what it held: read
+/// as `r - r - CF`, a scratch register was a parameter of a function that never looks at it.
 fn carry_rmw(instr: &Instruction, op: BinOp, out: &mut Vec<MicroStmt>) {
     if instr.op_count() < 2 {
         return;
     }
-    let lhs = read_operand(instr, 0);
-    let rhs = read_operand(instr, 1);
+    let without_carry = if op == BinOp::Sub && sources_are_one_register(instr) {
+        MicroExpr::constant(0, op_bits(instr, 0))
+    } else {
+        MicroExpr::binary(op, read_operand(instr, 0), read_operand(instr, 1))
+    };
     let carry = MicroExpr::OpaqueFlags { mnemonic: "setcc:jb".to_string() };
-    let value = MicroExpr::binary(op, MicroExpr::binary(op, lhs, rhs), carry);
-    write_operand(instr, 0, value, out);
+    write_operand(instr, 0, MicroExpr::binary(op, without_carry, carry), out);
 }
 
 /// The canonical name of the stack pointer in the mode this was decoded in.
@@ -1037,6 +1040,8 @@ fn at_width(instr: &Instruction, value: MicroExpr) -> MicroExpr {
     }
 }
 
+/// A read-modify-write binary op: `dst @= src` where `dst` is operand 0
+/// (register or memory, read *and* written) and `src` is operand 1.
 fn binary_rmw(instr: &Instruction, op: BinOp, out: &mut Vec<MicroStmt>) {
     if instr.op_count() < 2 {
         return;
@@ -3066,6 +3071,25 @@ mod tests {
         assert!(format!("{:?}", written(&[0x0F, 0x16, 0xC8])).contains("xmm1"), "movlhps xmm1, xmm0 keeps the low half");
         // sub ecx, ecx = 29 C9
         assert_eq!(written(&[0x29, 0xC9]), MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(MicroExpr::constant(0, 32)) });
+    }
+
+    /// The carry spread over a register, `x ? -1 : 0` with no branch, reads the flags alone.
+    /// MSVC takes a scratch register for it, and `r9` was the fourth parameter of a function
+    /// of one.
+    #[test]
+    fn a_register_subtracted_from_itself_with_the_carry_is_the_carry() {
+        // sbb r9d, r9d ; sbb rcx, rcx
+        for (code, held) in [(&[0x45, 0x1B, 0xC9][..], "r9"), (&[0x48, 0x1B, 0xC9][..], "rcx")] {
+            let written = lift_one(code).into_iter().find_map(|s| match s {
+                MicroStmt::Assign { dst, value } if dst == held => Some(format!("{value:?}")),
+                _ => None,
+            });
+            assert!(written.as_ref().is_some_and(|v| v.contains("setcc:jb") && !v.contains(held)), "reads what it held: {written:?}");
+        }
+        // sbb ecx, edx ; adc ecx, ecx: these read their registers.
+        for (code, read) in [(&[0x1B, 0xCA][..], "rdx"), (&[0x13, 0xC9][..], "rcx")] {
+            assert!(format!("{:?}", lift_one(code)).contains(&format!("Var(\"{read}\")")), "{:?}", lift_one(code));
+        }
     }
 
     /// `(int)d` is `cvttsd2si eax`, whose out-of-range answer is `0x80000000`; the

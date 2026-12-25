@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+index c41602e..1eb0f36 100644
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -929,7 +929,7 @@ fn carry_rmw(instr: &Instruction, op: BinOp, out: &mut Vec<MicroStmt>) {
+     if instr.op_count() < 2 {
+         return;
+     }
+-    let without_carry = if op == BinOp::Sub && sources_are_one_register(instr) {
++    let without_carry = if false {
+         MicroExpr::constant(0, op_bits(instr, 0))
+     } else {
+         MicroExpr::binary(op, read_operand(instr, 0), read_operand(instr, 1))

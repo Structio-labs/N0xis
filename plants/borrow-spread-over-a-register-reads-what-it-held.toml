@@ -1,0 +1,6 @@
+why = "`sbb r,r` is the carry over a whole register: read as `r - r - CF`, the scratch register it is written to was a parameter of a function that never looks at it."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::a_register_subtracted_from_itself_with_the_carry_is_the_carry"
+message = "reads what it held"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: carry_rmw"]
