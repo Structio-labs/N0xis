@@ -28,10 +28,12 @@ use crate::lift::{LiftedFunction, LiftPass};
 use crate::{Ctx, CoreError, Pass};
 
 /// One incoming edge of a [`Phi`]: the SSA value of the phi's variable that
-/// reaches the phi's block along the edge from `from_block`.
+/// reaches the phi's block along the edge from `from_block`, or, where there is none,
+/// from outside: a loop may begin at a function's first instruction, and what it merges
+/// there is the caller's value and its own.
 #[derive(Clone, Debug, Serialize)]
 pub struct PhiInput {
-    pub from_block: usize,
+    pub from_block: Option<usize>,
     pub value: String,
 }
 
@@ -749,7 +751,7 @@ fn feed_successors(
     for &s in &succ[b] {
         for phi in phis[s].iter_mut() {
             if let Some(top) = stacks.get(&phi.var).and_then(|st| st.last()) {
-                phi.inputs.push(PhiInput { from_block: cfg.blocks[b].id, value: top.clone() });
+                phi.inputs.push(PhiInput { from_block: Some(cfg.blocks[b].id), value: top.clone() });
             }
         }
     }
@@ -1088,6 +1090,45 @@ fn unreached_condition(arch: &dyn Arch, jcc: &str, stmts: &[SsaStmt]) -> Option<
         _ => false,
     });
     undisturbed.then(|| arch.branch_condition(jcc, value))
+}
+
+/// `sub rsi,1; jne top` tests what `rsi` held before, by the flags, and after, by the
+/// count: `rsi.1 != 1` is `rsi.2 != 0`. Where the loop merges the two, the second is said:
+/// said by the first, both are alive at the end of the body, and the count needs a copy of
+/// itself and the loop an exit in its middle.
+fn test_what_a_loop_counts_to(blocks: &mut [SsaBlock]) {
+    let merged: HashMap<&str, &Phi> = blocks.iter().flat_map(|b| &b.phis).map(|p| (p.dst.as_str(), p)).collect();
+    let said = |b: &SsaBlock| {
+        let Some(MicroExpr::Binary(op @ (BinOp::Eq | BinOp::Ne), old, by)) = &b.condition else { return None };
+        let merge = merged.get(copied_var(old)?)?;
+        b.stmts.iter().find_map(|s| {
+            let MicroStmt::Assign { dst, value } = &s.stmt else { return None };
+            // Written to the whole register, at the width the flags were of.
+            let (bits, result) = match value {
+                MicroExpr::Cast { signed: false, bits, expr } => (Some(*bits), expr.as_ref()),
+                whole => (None, whole),
+            };
+            let width = match old.as_ref() {
+                MicroExpr::Cast { signed: false, bits, expr } if matches!(**expr, MicroExpr::Var(_)) => Some(*bits),
+                MicroExpr::Var(_) => None,
+                _ => return None,
+            };
+            let counts = matches!(result, MicroExpr::Binary(BinOp::Sub, l, r) if l == old && r == by);
+            if !counts || bits != width || !merge.inputs.iter().any(|i| i.value == *dst) {
+                return None;
+            }
+            let new = MicroExpr::Var(dst.clone());
+            let new = match width {
+                Some(bits) => MicroExpr::Cast { signed: false, bits, expr: Box::new(new) },
+                None => new,
+            };
+            Some(MicroExpr::binary(*op, new, MicroExpr::constant(0, width.unwrap_or(64))))
+        })
+    };
+    let conditions: Vec<(usize, MicroExpr)> = blocks.iter().enumerate().filter_map(|(i, b)| Some((i, said(b)?))).collect();
+    for (i, condition) in conditions {
+        blocks[i].condition = Some(condition);
+    }
 }
 
 fn expr_reads_memory(e: &MicroExpr) -> bool {
@@ -1875,6 +1916,9 @@ fn build_ssa(
     for (i, block_phis) in phis.iter_mut().enumerate() {
         without_unread(i, block_phis);
     }
+    for phi in &mut phis[0] {
+        phi.inputs.push(PhiInput { from_block: None, value: format!("{}.0", phi.var) });
+    }
 
     let mut stacks: HashMap<String, Vec<String>> = HashMap::new();
     let mut counters: HashMap<String, u32> = HashMap::new();
@@ -2028,6 +2072,7 @@ fn build_ssa(
 
     let (float_return, float_return_pair) = retarget_float_returns(&mut blocks, &ret_sites, &defs, arch.stack_pointer(), arch.pointer_size());
     crate::merged_flags::settle(&mut blocks, arch, &defs);
+    test_what_a_loop_counts_to(&mut blocks);
     crate::demand::settle_lanes(&mut blocks, arch.stack_pointer(), crate::demand::Returned::of(float_return, n0xis_arch::Bits::MAX));
     let raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
     SsaArtifact {

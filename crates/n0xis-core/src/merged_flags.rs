@@ -185,7 +185,7 @@ mod tests {
         let text = two_compares_then(&SEVEN_IF_EQUAL);
         let lines: Vec<&str> = text.lines().map(str::trim).collect();
         let want = ["v1 = ((uint32_t)rdi.0 != 0x1);", "if (((uint32_t)rdi.0 == 0x1)) {", "v1 = ((uint32_t)rsi.0 != 0x2);", "}", "if (v1) {", "return 0x0;", "} else {", "return 0x7;"];
-        assert_eq!(lines[1..9], want, "the condition is not what each path set: {text}");
+        assert!(lines.get(1..9).is_some_and(|l| l == want), "the condition is not what each path set: {text}");
     }
 
     #[test]

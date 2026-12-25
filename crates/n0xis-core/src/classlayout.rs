@@ -1089,8 +1089,8 @@ mod tests {
             var: "rdx".to_string(),
             dst: "rdx.6".to_string(),
             inputs: vec![
-                crate::ssa::PhiInput { from_block: 0, value: "rdx.4".to_string() },
-                crate::ssa::PhiInput { from_block: 1, value: "rdx.5".to_string() },
+                crate::ssa::PhiInput { from_block: Some(0), value: "rdx.4".to_string() },
+                crate::ssa::PhiInput { from_block: Some(1), value: "rdx.5".to_string() },
             ],
         });
         e.stmts.push(crate::ssa::SsaStmt { va: Va(0x1010), stmt: MicroStmt::Return(Some(var("rdx.6"))) });

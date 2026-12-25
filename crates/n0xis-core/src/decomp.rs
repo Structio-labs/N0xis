@@ -217,6 +217,7 @@ impl Pass for DecompPass {
     fn run(&self, ctx: &Ctx, mut input: DecompInput) -> Result<PseudoFunction, CoreError> {
         let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, input.cfg)?;
         let cfg = crate::landing_pad::with_an_entry_of_their_own(ctx, cfg);
+        let cfg = crate::coalesce::with_an_entry_of_its_own(cfg);
 
         // Every call as the lift has it, with all the convention's argument registers: what
         // the function takes is read off this form, by the same reading as its callers do.
@@ -1890,6 +1891,7 @@ mod tests {
         assert!(text.contains("do {") && text.contains("} while ("), "{text}");
         assert!(!text.lines().any(|l| l.trim_start().starts_with("while (")), "a top test reads what the body sets: {text}");
         assert!(pos_of(&text, "*(uint8_t*)") < pos_of(&text, "} while ("), "the store runs before the test: {text}");
+        assert!(!text.contains("continue"), "the count is tested by what it was: {text}");
     }
 
     /// gcd as gcc -O2 compiles it, whose answer is the divisor of the last round:

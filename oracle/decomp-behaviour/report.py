@@ -9,8 +9,8 @@ import collections, json, sys
 
 SAME = ("same", "same_ext")
 ORDER = ["same", "same_ext", "narrow", "differ_nan_only", "differ", "crash", "died", "no_link", "no_compile", "no_answer"]
-SETS = {"muldiv": lambda l: l.startswith("muldiv"), "atomics": lambda l: l.startswith("atomics"), "lanes": lambda l: l.startswith("lanes"), "emu gcc": lambda l: l.startswith("emu") and ".gcc" in l, "emu clang": lambda l: l.startswith("emu") and ".clang" in l, "held-out gcc": lambda l: l.startswith("heldout.gcc"), "held-out clang": lambda l: l.startswith("heldout.clang")}
-TOTALS = {"emu": "emu", "held-out": "heldout", "muldiv": "muldiv", "atomics": "atomics", "lanes": "lanes"}
+SETS = {"muldiv": lambda l: l.startswith("muldiv"), "atomics": lambda l: l.startswith("atomics"), "lanes": lambda l: l.startswith("lanes"), "merged flags": lambda l: l.startswith("merged_flags"), "emu gcc": lambda l: l.startswith("emu") and ".gcc" in l, "emu clang": lambda l: l.startswith("emu") and ".clang" in l, "held-out gcc": lambda l: l.startswith("heldout.gcc"), "held-out clang": lambda l: l.startswith("heldout.clang")}
+TOTALS = {"emu": "emu", "held-out": "heldout", "muldiv": "muldiv", "atomics": "atomics", "lanes": "lanes", "merged flags": "merged_flags"}
 
 
 def load(run):

@@ -647,14 +647,13 @@ impl<'a> Emulator<'a> {
             // writing one at a time would let a phi see another phi's result,
             // which is a different program (a swap becomes a copy).
             if !block.phis.is_empty() {
-                let from = prev.ok_or(EmuError::NoEntry)?;
                 let block_start = block.start;
                 let mut pending = Vec::with_capacity(block.phis.len());
                 for phi in &block.phis {
                     let input = phi
                         .inputs
                         .iter()
-                        .find(|i| i.from_block == from)
+                        .find(|i| i.from_block == prev)
                         .ok_or_else(|| EmuError::UndefinedVar(phi.dst.clone()))?;
                     // A phi input is a *use*, so it resolves exactly the way
                     // any other read of that name does — including the entry

@@ -301,7 +301,8 @@ fn tree_spans(root: usize, idom: &[Option<usize>]) -> Vec<Option<(u32, u32)>> {
 pub fn dominance_frontier(n: usize, pred: &[Vec<usize>], idom: &[Option<usize>]) -> Vec<BTreeSet<usize>> {
     let mut df = vec![BTreeSet::new(); n];
     for b in 0..n {
-        if pred[b].len() < 2 {
+        // The root is entered from outside too, and one edge back to it makes it a join.
+        if pred[b].len() < 2 && idom[b].is_some() {
             continue;
         }
         for &p in &pred[b] {

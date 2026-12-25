@@ -174,7 +174,7 @@ fn liveness(blocks: &[SsaBlock]) -> (Vec<HashSet<String>>, Vec<HashSet<String>>)
                 continue;
             }
             for input in &phi.inputs {
-                if let Some(&p) = idx_of_id.get(&input.from_block) {
+                if let Some(&p) = input.from_block.and_then(|id| idx_of_id.get(&id)) {
                     phi_out[p].insert(input.value.clone());
                 }
             }
@@ -256,7 +256,7 @@ fn live_past_the_call(blocks: &[SsaBlock], by_start: &HashMap<Va, usize>, live_i
     let mut live = HashSet::new();
     for &i in blocks[b].successors.iter().filter(|s| s.kind != EH_EDGE).filter_map(|s| by_start.get(&s.to)) {
         live.extend(live_in[i].iter().cloned());
-        live.extend(blocks[i].phis.iter().flat_map(|p| &p.inputs).filter(|i| i.from_block == blocks[b].id).map(|i| i.value.clone()));
+        live.extend(blocks[i].phis.iter().flat_map(|p| &p.inputs).filter(|i| i.from_block == Some(blocks[b].id)).map(|i| i.value.clone()));
     }
     live
 }
@@ -406,6 +406,22 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature, throwing: &H
 /// collide with a real image or live address, and stays obviously synthetic in
 /// a rendered `// block_…:` comment.
 pub(crate) const SYNTHETIC_VA_BASE: u64 = 0xF000_0000_0000_0000;
+
+/// `cfg` with an empty block above the entry, where the function jumps back to its first
+/// instruction: a loop begins there, and what is set up for the loop needs a place that
+/// runs once. For a body that is printed, and not in the graph itself.
+pub(crate) fn with_an_entry_of_its_own(mut cfg: CfgArtifact) -> CfgArtifact {
+    let Some(first) = cfg.blocks.first().map(|b| b.start) else { return cfg };
+    if !cfg.blocks.iter().flat_map(|b| &b.successors).any(|s| s.to == first) {
+        return cfg;
+    }
+    cfg.blocks.iter_mut().for_each(|b| b.id += 1);
+    // Apart from the addresses given to landing pads' entries and to the edges split later.
+    let above = Va(SYNTHETIC_VA_BASE + (1 << 57));
+    let to = Successor { to: first, kind: "fall".into(), confidence: 1.0 };
+    cfg.blocks.insert(0, CfgBlock { id: 0, start: above, end: above, terminator: "fall".into(), successors: vec![to], insns: Vec::new() });
+    cfg
+}
 
 /// Whether an address is a synthetic edge-split block minted by
 /// [`destruct_ssa`] (it has no real instruction address to show).
@@ -664,7 +680,8 @@ pub fn destruct_ssa(
                 continue;
             }
             for inp in &phi.inputs {
-                let Some(&fi) = id_to_idx.get(&inp.from_block) else { continue };
+                debug_assert!(inp.from_block.is_some(), "a printed body is entered above any loop: `with_an_entry_of_its_own`");
+                let Some(&fi) = inp.from_block.and_then(|id| id_to_idx.get(&id)) else { continue };
                 if disp(&inp.value) == dn {
                     continue; // this arm already agrees — no copy needed.
                 }
@@ -820,7 +837,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rax".into(),
                 dst: "rax.6".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rax.3".into() }, PhiInput { from_block: 2, value: "rax.5".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rax.3".into() }, PhiInput { from_block: Some(2), value: "rax.5".into() }],
             }],
             stmts: vec![SsaStmt { va: Va(0), stmt: MicroStmt::Return(Some(MicroExpr::var("rax.6"))) }],
             condition: None,
@@ -868,7 +885,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rcx".into(),
                 dst: "rcx.2".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rcx.1".into() }, PhiInput { from_block: 1, value: "rcx.3".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rcx.1".into() }, PhiInput { from_block: Some(1), value: "rcx.3".into() }],
             }],
             stmts: vec![assign("rcx.3", MicroExpr::binary(BinOp::Sub, MicroExpr::var("rcx.2"), MicroExpr::constant(1, 64)))],
             condition: Some(MicroExpr::binary(BinOp::Ne, MicroExpr::var("rcx.3"), MicroExpr::constant(0, 64))),
@@ -915,7 +932,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rcx".into(),
                 dst: "rcx.2".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rcx.1".into() }, PhiInput { from_block: 1, value: "rcx.3".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rcx.1".into() }, PhiInput { from_block: Some(1), value: "rcx.3".into() }],
             }],
             stmts: vec![assign("rcx.3", MicroExpr::binary(BinOp::Sub, MicroExpr::var("rcx.2"), MicroExpr::constant(1, 64)))],
             condition: Some(MicroExpr::binary(BinOp::Ne, MicroExpr::var("rcx.3"), MicroExpr::constant(0, 64))),
@@ -966,7 +983,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rcx".into(),
                 dst: "rcx.2".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rcx.1".into() }, PhiInput { from_block: 1, value: "rcx.3".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rcx.1".into() }, PhiInput { from_block: Some(1), value: "rcx.3".into() }],
             }],
             stmts: vec![assign("rcx.3", MicroExpr::binary(BinOp::Sub, MicroExpr::var("rcx.2"), MicroExpr::constant(1, 64)))],
             condition: Some(MicroExpr::binary(BinOp::Ne, MicroExpr::var("rcx.3"), MicroExpr::constant(0, 64))),
@@ -1018,7 +1035,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rcx".into(),
                 dst: "rcx.2".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rcx.1".into() }, PhiInput { from_block: 1, value: "rcx.3".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rcx.1".into() }, PhiInput { from_block: Some(1), value: "rcx.3".into() }],
             }],
             stmts: vec![assign("rcx.3", MicroExpr::binary(BinOp::Sub, MicroExpr::var("rcx.2"), MicroExpr::constant(1, 64)))],
             // The condition tests the PRE-decrement value rcx.2, not rcx.3.
@@ -1065,7 +1082,7 @@ mod tests {
             phis: vec![Phi {
                 var: "rcx".into(),
                 dst: "rcx.2".into(),
-                inputs: vec![PhiInput { from_block: 0, value: "rcx.0".into() }, PhiInput { from_block: 1, value: "rcx.3".into() }],
+                inputs: vec![PhiInput { from_block: Some(0), value: "rcx.0".into() }, PhiInput { from_block: Some(1), value: "rcx.3".into() }],
             }],
             stmts: vec![assign("rcx.3", MicroExpr::binary(BinOp::Sub, MicroExpr::var("rcx.2"), MicroExpr::constant(1, 64)))],
             condition: Some(MicroExpr::binary(BinOp::Ne, MicroExpr::var("rcx.3"), MicroExpr::constant(0, 64))),
@@ -1127,7 +1144,7 @@ mod tests {
         let phi = |r: &str, from1: &str| Phi {
             var: r.into(),
             dst: format!("{r}.2"),
-            inputs: vec![PhiInput { from_block: 1, value: from1.into() }, PhiInput { from_block: 2, value: format!("{r}.0") }],
+            inputs: vec![PhiInput { from_block: Some(1), value: from1.into() }, PhiInput { from_block: Some(2), value: format!("{r}.0") }],
         };
         let sink = MicroStmt::Call {
             target: CallTarget::Direct { va: Va(0x9000) },
@@ -1171,6 +1188,28 @@ mod tests {
         // other; rdx.2 holds 5 along one, so it stays a name; the float return
         // register read after a call is that call's, and stays a name.
         assert_eq!(args, Some(vec![unknown(UNSET_ON_EVERY_PATH), MicroExpr::var("rdx.2"), MicroExpr::var("xmm0.1")]));
+    }
+
+    /// `top: movzx eax,[rdi]; add rdi,1; test al,al; jne top; lea rax,[rdi-1]; ret`: the
+    /// loop begins at the function's first instruction, and what it moves on is `rdi`.
+    #[test]
+    fn a_loop_at_the_first_instruction_moves_what_it_was_given() {
+        use crate::Pass;
+        let code = vec![0x0f, 0xb6, 0x07, 0x48, 0x83, 0xc7, 0x01, 0x84, 0xc0, 0x75, 0xf5, 0x48, 0x8d, 0x47, 0xff, 0xc3];
+        let snap = n0xis_sources::Snapshot::builder().region(Va(0x1000), code.clone()).build();
+        let arch = n0xis_arch::X64::new();
+        let ctx = crate::Ctx::new(&snap, &arch);
+        let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(0x1000), code.len())).unwrap();
+        for style in [crate::DecompStyle::Ssa, crate::DecompStyle::Goto] {
+            let input = crate::DecompInput { cfg: cfg.clone(), style, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+            let text = crate::DecompPass.run(&ctx, input).unwrap().pseudo.join("\n");
+            assert!(!text.contains("rdi.1 = (rdi.0"), "each turn of the loop reads what the function was given: {text}");
+            assert!(text.contains("v1 = (v1 + 0x1);") || text.contains("rdi.2 = (rdi.1 + 0x1);"), "the loop does not move what it reads: {text}");
+        }
+        let ssa = crate::SsaPass.run(&ctx, cfg).unwrap();
+        let merged = ssa.blocks[0].phis.iter().find(|p| p.var == "rdi").expect("the loop merges rdi");
+        assert_eq!(merged.inputs.len(), 2, "one value from outside and one from the loop");
+        assert!(merged.inputs.iter().any(|i| i.from_block.is_none() && i.value == "rdi.0"));
     }
 }
 

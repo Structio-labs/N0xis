@@ -2128,8 +2128,8 @@ mod tests {
                 var: var.to_string(),
                 dst: format!("{var}.2"),
                 inputs: vec![
-                    PhiInput { from_block: 0, value: format!("{var}.0") },
-                    PhiInput { from_block: 1, value: format!("{var}.1") },
+                    PhiInput { from_block: Some(0), value: format!("{var}.0") },
+                    PhiInput { from_block: Some(1), value: format!("{var}.1") },
                 ],
             }
         }
@@ -2289,7 +2289,7 @@ mod tests {
         // rsi.0 (copy source).
         let blocks = vec![
             blk(0, vec![assign("rbx.2", "rsi.0")], vec![]),
-            blk(1, vec![], vec![Phi { var: "rbx".into(), dst: "rbx.9".into(), inputs: vec![PhiInput { from_block: 0, value: "rbx.2".into() }, PhiInput { from_block: 1, value: "rbx.3".into() }] }]),
+            blk(1, vec![], vec![Phi { var: "rbx".into(), dst: "rbx.9".into(), inputs: vec![PhiInput { from_block: Some(0), value: "rbx.2".into() }, PhiInput { from_block: Some(1), value: "rbx.3".into() }] }]),
         ];
         let mut ptrs: BTreeSet<String> = ["rbx.9".to_string()].into_iter().collect();
         propagate_pointerness(&blocks, &mut ptrs);

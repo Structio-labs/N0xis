@@ -1886,7 +1886,7 @@ mod tests {
         let text = out.lines.join("\n");
         assert!(out.has_loop, "{text}");
         assert!(text.contains("do {"), "expected a do/while: {text}");
-        assert!(text.contains("} while ((rcx.1 != 0x0));"), "expected the bottom test: {text}");
+        assert!(text.contains("} while ((rcx.2 != 0x0));"), "expected the bottom test: {text}");
         assert!(text.contains("if ("), "the inner branch must survive inside the loop: {text}");
         assert!(!text.contains("while (1)"), "should not fall back to while(1): {text}");
         assert_eq!(out.fallback_count, 0, "{text}");
