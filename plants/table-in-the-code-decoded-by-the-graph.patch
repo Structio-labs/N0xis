@@ -1,13 +1,13 @@
 diff --git a/crates/n0xis-core/src/ir.rs b/crates/n0xis-core/src/ir.rs
-index 32dc18e..82cd021 100644
+index cc3eaec..20576e1 100644
 --- a/crates/n0xis-core/src/ir.rs
 +++ b/crates/n0xis-core/src/ir.rs
-@@ -1056,7 +1056,7 @@ pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Opti
-             crate::switch::dispatches_of(ctx, &instrs, bases).into_iter().map(|(at, (d, s))| ((at, d), (at, s))).unzip();
+@@ -1131,7 +1131,7 @@ pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Opti
          let overlaps = |i: &DecodedInsn, from: u64, to: u64| i.va.0 < to && i.va.0 + u64::from(i.len) > from;
-         let mut decoded_as_code: Vec<(u64, u64)> =
--            switches_at.values().filter_map(ResolvedSwitch::table_bytes).filter(|&(from, to)| instrs.iter().any(|i| overlaps(i, from, to))).collect();
-+            switches_at.values().filter_map(ResolvedSwitch::table_bytes).filter(|_| false).filter(|&(from, to)| instrs.iter().any(|i| overlaps(i, from, to))).collect();
-         if decoded_as_code.is_empty() {
+         // In address order, as the code after one table is often the next.
+         let known: BTreeSet<(u64, u64)> = switches_at.values().filter_map(ResolvedSwitch::table_bytes).collect();
+-        if known.is_empty() {
++        if true {
              return Tabled { instrs, dispatches, switches_at, tables };
          }
+         let mut known = known.into_iter().peekable();

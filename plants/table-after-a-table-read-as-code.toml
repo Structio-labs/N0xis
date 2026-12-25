@@ -1,0 +1,6 @@
+why = "Tables that lie in one row after a function's code go out of it together: one for each reading of the function, the graph of a function with 314 of them took five minutes."
+package = "n0xis-core"
+target = "lib"
+test = "ir::tests::tables_in_a_row_are_taken_out_at_once"
+message = "four times the tables"
+breaks = ["crates/n0xis-core/src/ir.rs: read_tables"]

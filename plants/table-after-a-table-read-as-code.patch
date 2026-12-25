@@ -1,0 +1,25 @@
+diff --git a/crates/n0xis-core/src/ir.rs b/crates/n0xis-core/src/ir.rs
+index cc3eaec..f00235d 100644
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -1140,7 +1140,7 @@ pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Opti
+         // What was decoded after the tables taken out, the next one's bytes among it.
+         let mut read_after: Vec<(u64, u64)> = Vec::new();
+         while let Some((from, to)) = known.next() {
+-            if !code.any_in(from, to) && !read_after.iter().any(|&(s, e)| s < to && e > from) {
++            if !code.any_in(from, to) {
+                 continue;
+             }
+             let kept = kept.get_or_insert_with(|| instrs.to_vec());
+@@ -1150,11 +1150,6 @@ pub(crate) fn read_tables<'a>(ctx: &Ctx, decoded: &'a [DecodedInsn], bases: Opti
+             // Every table that follows with nothing between them goes with it: with each
+             // read as code after the one before, and taken out in its turn, a function
+             // with hundreds of them was read again for each.
+-            let mut to = to;
+-            while let Some(next) = known.next_if(|next| next.0 <= to) {
+-                tables.push(next);
+-                to = to.max(next.1);
+-            }
+             kept.retain(|i| !overlaps(i, from, to));
+             let after = code_after_table(ctx, Va(from), Va(to), &kept[at..]);
+             read_after.extend(after.iter().map(|i| (i.va.0, i.va.0 + u64::from(i.len))));
