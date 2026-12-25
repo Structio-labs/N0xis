@@ -230,6 +230,7 @@ fn sweep_declared_gaps(ctx: &Ctx, bytes: &[u8], start: Va, declared: &[(u64, u64
     let lo = start.0;
     let hi = lo.saturating_add(bytes.len() as u64);
     let mut out = BTreeSet::new();
+    let table_starts = crate::switch::Starts::default();
     let at = |va: u64| -> Option<DecodedInsn> {
         (va >= lo && va < hi).then(|| ctx.arch.decode(&bytes[(va - lo) as usize..], Va(va)).ok())?
     };
@@ -343,7 +344,7 @@ fn sweep_declared_gaps(ctx: &Ctx, bytes: &[u8], start: Va, declared: &[(u64, u64
                     .map_or(0, |p| p + 1);
                 if let Some(dispatch) = crate::switch::Dispatch::at(ctx, &walked, block_start, || crate::xref::function_dispatches(ctx, ins.va).remove(&ins.va.0)) {
                     let bases = crate::switch::TableBases::for_graph(ctx, &walked, [&dispatch.disp]);
-                    let switch = dispatch.resolve(ctx, &bases);
+                    let switch = dispatch.resolve(ctx, &bases, &table_starts);
                     let whole = switch.bound().is_some_and(|b| switch.cases.len() as u64 == b + 1);
                     if switch.resolved && whole && !switch.cases.iter().any(|c| calls.contains_key(&c.0)) {
                         for case in &switch.cases {
@@ -482,15 +483,18 @@ struct SweptCode {
 fn sweep_calls_and_fallthroughs(ctx: &Ctx, bytes: &[u8], start: Va, candidates: &BTreeSet<u64>) -> SweptCode {
     let mut out = BTreeMap::new();
     let mut fallen_into = BTreeSet::new();
-    let passed = crate::sweep::sweep_code(ctx, start, bytes.len() as u64, crate::sweep::SWEEP_CHUNK, |ins| {
+    // Both come in address order.
+    let mut candidates = candidates.iter().copied().peekable();
+    let passed = crate::sweep::sweep_bare(ctx, start, bytes.len() as u64, crate::sweep::SWEEP_CHUNK, |ins| {
+        let end = ins.va.0.saturating_add(u64::from(ins.len));
         if ins.kind == n0xis_arch::InsnKind::Call
             && let Some(t) = ins.target
-            && !reads_its_own_address(ctx, bytes, start, ins, t)
+            && !reads_its_own_address(ctx, bytes, start, end, t)
         {
             out.entry(t.0).or_insert(ins.va);
         }
-        let end = ins.va.0.saturating_add(u64::from(ins.len));
-        if candidates.contains(&end) && runs_on(ctx, ins) {
+        while candidates.next_if(|&c| c < end).is_some() {}
+        if candidates.peek() == Some(&end) && ctx.arch.decode(ins.bytes, ins.va).is_ok_and(|ins| runs_on(ctx, &ins)) {
             fallen_into.insert(end);
         }
         std::ops::ControlFlow::Continue(())
@@ -509,7 +513,7 @@ fn runs_on(ctx: &Ctx, ins: &DecodedInsn) -> bool {
     matches!(ins.kind, InsnKind::Seq | InsnKind::Other | InsnKind::CondJump) && !is_filler(ctx, ins) && !ins.bytes.iter().all(|b| *b == 0)
 }
 
-/// Whether `call` (whose direct target is `target`) is the get-PC idiom of
+/// Whether the call that ends at `next` (whose direct target is `target`) is the get-PC idiom of
 /// position-independent i386 code: a call to the instruction right after
 /// itself, which pops the address the call pushed (clang's `call .L0$pb;
 /// .L0$pb: pop %eax`). It reads the code's own address and enters no function;
@@ -523,8 +527,7 @@ fn runs_on(ctx: &Ctx, ins: &DecodedInsn) -> bool {
 /// A function does not begin by popping its own return address. A call to
 /// `__x86.get_pc_thunk.*` (gcc's form of the idiom) names a real function
 /// elsewhere and is not this.
-fn reads_its_own_address(ctx: &Ctx, bytes: &[u8], start: Va, call: &DecodedInsn, target: Va) -> bool {
-    let next = call.va.0.saturating_add(u64::from(call.len));
+fn reads_its_own_address(ctx: &Ctx, bytes: &[u8], start: Va, next: u64, target: Va) -> bool {
     if target.0 != next {
         return false;
     }

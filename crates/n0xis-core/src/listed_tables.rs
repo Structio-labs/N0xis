@@ -332,9 +332,10 @@ impl CodeTables {
     fn read(ctx: &Ctx, dispatches: impl Iterator<Item = (Va, IndexedDispatch)>, bases: &TableBases) -> Self {
         let mut out = CodeTables::default();
         let mut spans = Vec::new();
+        let starts = crate::switch::Starts::default();
         for (jump, dispatch) in dispatches {
             let Some(table) = dispatch.table else { continue };
-            match spans_of(ctx, jump, &dispatch, bases) {
+            match spans_of(ctx, jump, &dispatch, bases, &starts) {
                 Ok((read, stopped)) => {
                     out.remarks.extend(stopped);
                     spans.extend(read);
@@ -406,8 +407,8 @@ impl CodeTables {
 
 /// The bytes of one dispatch's table, and what to say after them where the read ended before
 /// the guard's count. `Err`: why they are not said to be a table's.
-fn spans_of(ctx: &Ctx, jump: Va, dispatch: &IndexedDispatch, bases: &TableBases) -> Result<(Vec<Span>, Option<Remark>), String> {
-    let read = read_dispatch(ctx, jump, dispatch, bases)?;
+fn spans_of(ctx: &Ctx, jump: Va, dispatch: &IndexedDispatch, bases: &TableBases, starts: &crate::switch::Starts) -> Result<(Vec<Span>, Option<Remark>), String> {
+    let read = read_dispatch(ctx, jump, dispatch, bases, starts)?;
     let Some(IndexBound::Guard(largest)) = read.bound else {
         return Err(format!("no guard of the index says how many entries it has ({} read, {})", read.entries.len(), read.end.words()));
     };

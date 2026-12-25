@@ -300,7 +300,7 @@ pub trait TableBasesSource {
 /// reaches. Where no guard is read the read stops as [`read_table`] says, and the
 /// switch keeps why ([`ResolvedSwitch::end`]).
 pub fn resolve_switch(ctx: &Ctx, insns: &[DecodedInsn], disp: &SwitchDispatch, bases: &TableBases) -> ResolvedSwitch {
-    resolve(ctx, disp, ctx.arch.index_guard(insns, disp), bases)
+    resolve(ctx, disp, ctx.arch.index_guard(insns, disp), bases, &Starts::default())
 }
 
 /// A dispatch as the code states it: what the architecture recognizes, and what holds
@@ -342,8 +342,8 @@ impl Dispatch {
         (self.disp.table, self.disp.through, label(self), self.index) == (other.disp.table, other.disp.through, label(other), other.index)
     }
 
-    pub fn resolve(&self, ctx: &Ctx, bases: &TableBases) -> ResolvedSwitch {
-        resolve(ctx, &self.disp, self.index, bases)
+    pub fn resolve(&self, ctx: &Ctx, bases: &TableBases, starts: &Starts) -> ResolvedSwitch {
+        resolve(ctx, &self.disp, self.index, bases, starts)
     }
 }
 
@@ -404,13 +404,14 @@ pub(crate) fn dispatches_of(ctx: &Ctx, insns: &[DecodedInsn], bases: Option<&Tab
     // read here; the code's own, where there are no others, have its dispatches' in them.
     let images = if bases.is_none() { ctx.table_bases.and_then(|t| t.bases()) } else { None };
     let given = bases.or(images.as_deref());
+    let starts = Starts::default();
     // Each dispatch's table, as last read: with `given`, only the `changed` again.
     let read = |found: &[(usize, Dispatch)], switches: &mut Vec<ResolvedSwitch>, changed: &[usize]| match given {
-        Some(bases) if !switches.is_empty() => changed.iter().for_each(|&n| switches[n] = found[n].1.resolve(ctx, bases)),
+        Some(bases) if !switches.is_empty() => changed.iter().for_each(|&n| switches[n] = found[n].1.resolve(ctx, bases, &starts)),
         _ => {
             let own = given.is_none().then(|| TableBases::of_code(ctx, insns, found.iter().map(|(_, d)| &d.disp)));
             let bases = given.or(own.as_ref()).expect("one of the two");
-            *switches = found.iter().map(|(_, d)| d.resolve(ctx, bases)).collect();
+            *switches = found.iter().map(|(_, d)| d.resolve(ctx, bases, &starts)).collect();
         }
     };
     let mut switches = Vec::new();
@@ -613,7 +614,7 @@ impl<'a> Ways<'a> {
     }
 }
 
-fn resolve(ctx: &Ctx, disp: &SwitchDispatch, index: Option<IndexBound>, bases: &TableBases) -> ResolvedSwitch {
+fn resolve(ctx: &Ctx, disp: &SwitchDispatch, index: Option<IndexBound>, bases: &TableBases, starts: &Starts) -> ResolvedSwitch {
     let mut out = ResolvedSwitch {
         at: disp.at,
         kind: disp.kind.as_str().to_string(),
@@ -635,7 +636,7 @@ fn resolve(ctx: &Ctx, disp: &SwitchDispatch, index: Option<IndexBound>, bases: &
         why: None,
     };
     // A base in a register is a runtime value: nothing to read statically.
-    let read = disp.table.ok_or(NO_TABLE).and_then(|table| read_table(ctx, Entries::of(disp)?, table, disp.at, index, bases));
+    let read = disp.table.ok_or(NO_TABLE).and_then(|table| read_table(ctx, Entries::of(disp)?, table, disp.at, index, bases, starts));
     match read {
         Ok(read) => {
             out.cases = read.cases();
@@ -783,9 +784,9 @@ pub const FIRST_ENTRY_NOT_READ: &str = "the table's first entry is not code, or 
 ///
 /// A table of offsets from a label is read whole or not at all
 /// ([`read_from_label`]).
-pub fn read_table(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases) -> Result<TableRead, &'static str> {
+pub fn read_table(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases, starts: &Starts) -> Result<TableRead, &'static str> {
     if let Entries::FromLabel { .. } = entries {
-        return read_from_label(ctx, entries, table, at, bound, bases);
+        return read_from_label(ctx, entries, table, at, bound, bases, starts);
     }
     let pointer_size = ctx.arch.pointer_size().ok_or(FIRST_ENTRY_NOT_READ)?;
     let step = entries.size(pointer_size);
@@ -840,7 +841,7 @@ pub fn read_table(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<
 /// is walked to where it stops; this one has no stop to walk to that is not a
 /// guess, so the guard's count is the count, and an entry that is not a case
 /// refuses the table rather than ending it.
-fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases) -> Result<TableRead, &'static str> {
+fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option<IndexBound>, bases: &TableBases, starts: &Starts) -> Result<TableRead, &'static str> {
     let Some(IndexBound::Guard(largest)) = bound else {
         return Err("the entries are offsets from a label, and no guard of the index says how many there are");
     };
@@ -879,7 +880,7 @@ fn read_from_label(ctx: &Ctx, entries: Entries, table: Va, at: Va, bound: Option
     if targets.iter().any(|&t| !function.holds(t)) {
         return Err("an entry leads out of the function the image states the jump is in");
     }
-    if !all_start_instructions(ctx, &function, &targets) {
+    if !targets.iter().all(|&t| function.stretch_holding(t).is_some_and(|stretch| starts.has(ctx, stretch, t))) {
         return Err("an entry is not where an instruction of its function starts");
     }
     let entries_read = targets.into_iter().enumerate().map(|(i, t)| (Va(table.0 + i as u64 * step), t)).collect();
@@ -924,24 +925,39 @@ impl<'a> CodeOf<'a> {
     }
 }
 
-/// Whether an instruction starts at every one of `targets`, decoding each stretch of
-/// `code` that holds one from its start.
-fn all_start_instructions(ctx: &Ctx, code: &CodeOf, targets: &[Va]) -> bool {
-    let mut starts: std::collections::HashMap<Va, std::collections::HashSet<Va>> = std::collections::HashMap::new();
-    targets.iter().all(|&t| {
-        let Some((start, end)) = code.stretch_holding(t) else { return false };
-        let of_stretch = starts.entry(start).or_insert_with(|| {
-            let mut starts = std::collections::HashSet::new();
+/// Where the instructions of the code last asked about start. Every entry of a table of
+/// offsets from a label has to be one ([`read_from_label`]), and a parser or a message
+/// handler has such tables by the hundred: with a decode of the function for each of them,
+/// what the tables of one function cost grew with the square of its length.
+///
+/// For the tables of **one image**, whose code does not change while they are read.
+#[derive(Default)]
+pub struct Starts(std::cell::RefCell<std::collections::BTreeMap<(Va, Va), Vec<u64>>>);
+
+impl Starts {
+    /// Stretches kept. The readers go function by function, in address order, and few
+    /// functions have more parts than this.
+    const KEPT: usize = 8;
+
+    /// Whether an instruction starts at `va`, decoding `stretch`, which holds it, from its start.
+    fn has(&self, ctx: &Ctx, stretch: (Va, Va), va: Va) -> bool {
+        let mut kept = self.0.borrow_mut();
+        if kept.len() >= Self::KEPT && !kept.contains_key(&stretch) {
+            kept.clear();
+        }
+        let starts = kept.entry(stretch).or_insert_with(|| {
+            let (start, end) = stretch;
+            let mut starts = Vec::new();
             if let Ok(bytes) = ctx.source.read(start, end.0.saturating_sub(start.0) as usize) {
                 ctx.arch.visit_range(&bytes, start, &mut |i| {
-                    starts.insert(i.va);
+                    starts.push(i.va.0);
                     std::ops::ControlFlow::Continue(())
                 });
             }
             starts
         });
-        of_stretch.contains(&t)
-    })
+        starts.binary_search(&va.0).is_ok()
+    }
 }
 
 /// The entries of a table, in order, up to `count`: each its target where that is
@@ -1121,6 +1137,27 @@ pub(crate) mod planted_in_code {
             code[at..at + bytes.len()].copy_from_slice(bytes);
         }
         Snapshot::builder().region(Va(0x1000), code).build()
+    }
+
+    /// [`ONE`] and [`THREE`] in turn, `pairs` of them, 0x40 bytes apart from 0x1000 on: a
+    /// function with many tables, where stated to be one. Their jumps are at 0x18 and 0x1d
+    /// of each, and each says its table by the same base.
+    pub fn many(pairs: u64) -> Vec<u8> {
+        let mut code = Vec::new();
+        for _ in 0..pairs {
+            // Where the block was planted; the displacements to add how far it moved to, and one to take it from.
+            for (block, was, moved, base) in [(&ONE[..], 0x1000, &[0x11, 0x2c, 0x30, 0x34][..], 0xa), (&THREE[..], 0x10c0, &[0x16, 0x30, 0x34][..], 0x4)] {
+                let by = (0x1000 + code.len() as u32).wrapping_sub(was);
+                let mut block = block.to_vec();
+                for (at, by) in moved.iter().map(|&at| (at, by)).chain([(base, by.wrapping_neg())]) {
+                    let word = u32::from_le_bytes(block[at..at + 4].try_into().expect("four bytes"));
+                    block[at..at + 4].copy_from_slice(&word.wrapping_add(by).to_le_bytes());
+                }
+                block.resize(0x40, 0xcc);
+                code.extend(block);
+            }
+        }
+        code
     }
 
     /// `(start, end)` of each, stated as an unwind entry states them.
@@ -1520,7 +1557,7 @@ mod tests {
             assert_eq!((disp.table, disp.label.as_ref().and_then(|l| l.at)), (Some(Va(0x2000)), Some(Va(0x1000))), "the table and the label, each from its own `lea`");
             let bases = TableBases::of_code(&ctx, &insns, [&disp]);
             let sw = resolve_switch(&ctx, &insns[..=at], &disp, &bases);
-            let read = read_table(&ctx, Entries::of(&disp).expect("the label is known"), Va(0x2000), jump, sw.index, &bases);
+            let read = read_table(&ctx, Entries::of(&disp).expect("the label is known"), Va(0x2000), jump, sw.index, &bases, &Starts::default());
             (sw, read)
         }
     }
@@ -1594,8 +1631,8 @@ mod tests {
         let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
         let dispatch = Dispatch::at(&ctx, &code[..=at], 0, || by_the_ways(&ctx, &code).remove(&jump)).expect("a dispatch");
         let table = dispatch.disp.table.ok_or("no table")?;
-        let read = read_table(&ctx, Entries::of(&dispatch.disp)?, table, Va(jump), dispatch.index, &TableBases::default())?;
-        Ok((dispatch.resolve(&ctx, &TableBases::default()), read.cases()))
+        let read = read_table(&ctx, Entries::of(&dispatch.disp)?, table, Va(jump), dispatch.index, &TableBases::default(), &Starts::default())?;
+        Ok((dispatch.resolve(&ctx, &TableBases::default(), &Starts::default()), read.cases()))
     }
 
     fn vas(of: &[u64]) -> Vec<Va> {
@@ -1713,7 +1750,7 @@ mod tests {
             let code = crate::xref::function_code(&ctx, Va(jump)).expect("the function");
             let at = code.iter().position(|i| i.va == Va(jump)).expect("the jump decodes");
             let alone = Dispatch::at(&ctx, &code[..=at], 0, || by_the_ways(&ctx, &code).remove(&jump)).expect("a dispatch");
-            assert_eq!(alone.resolve(&ctx, &TableBases::default()).cases, in_graph, "asked of the jump alone");
+            assert_eq!(alone.resolve(&ctx, &TableBases::default(), &Starts::default()).cases, in_graph, "asked of the jump alone");
             in_graph
         })
     }

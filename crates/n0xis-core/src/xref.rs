@@ -449,21 +449,95 @@ pub(crate) fn stated_function<'a>(ctx: &Ctx<'a>, at: Va) -> Option<&'a crate::St
     ctx.function_holding(at)
 }
 
-/// The instructions from where `at`'s function starts up to and including `at`,
-/// and the index where its block starts. `None` when no decode lands on `at`.
-fn instructions_up_to(ctx: &Ctx, at: Va) -> Option<(Vec<n0xis_arch::DecodedInsn>, usize)> {
-    let start = match stated_function(ctx, at).and_then(|f| f.range_holding(at)) {
-        Some((start, _)) => start.0.max(at.0.saturating_sub(FUNCTION_LOOKBACK)),
-        None => at.0.saturating_sub(JUMP_LOOKBACK),
-    };
-    let bytes = ctx.source.read(Va(start), (at.0 - start + MAX_INSN_BYTES as u64) as usize).ok()?;
-    let mut insns = ctx.arch.decode_range(&bytes, Va(start), bytes.len());
-    let last = insns.iter().position(|i| i.va == at)?;
-    insns.truncate(last + 1);
-    // The same rule the CFG cuts a block by.
-    let block_start = insns[..last].iter().rposition(|i| crate::ir::ends_block(i.kind)).map_or(0, |p| p + 1);
-    Some((insns, block_start))
+/// What the jumps of one function are read from, decoded once for all of them. A reader
+/// that goes from jump to jump in address order keeps one: a decode of the function up to
+/// each of its jumps grows with the square of its length ([`crate::switch::Starts`]).
+pub(crate) struct InHand {
+    code: Option<Decoded>,
+    /// How far before a jump its function's instructions are given.
+    lookback: u64,
+    /// What [`function_dispatches`] said of the function of this extent.
+    ways: Option<((Va, Va), BTreeMap<u64, Dispatch>)>,
+    starts: crate::switch::Starts,
 }
+
+/// One decode from `from` on: every instruction of it that starts in `kept..before`.
+struct Decoded {
+    from: u64,
+    kept: u64,
+    before: u64,
+    insns: Vec<n0xis_arch::DecodedInsn>,
+}
+
+impl Default for InHand {
+    fn default() -> Self {
+        InHand { code: None, lookback: FUNCTION_LOOKBACK, ways: None, starts: Default::default() }
+    }
+}
+
+impl InHand {
+    /// The instructions from where `at`'s function starts up to and including `at`, those
+    /// further before it than `lookback` left out, and the index where its block starts.
+    /// `None` when no decode lands on `at`.
+    fn up_to(&mut self, ctx: &Ctx, at: Va) -> Option<(&[n0xis_arch::DecodedInsn], usize)> {
+        let from = match stated_function(ctx, at).and_then(|f| f.range_holding(at)) {
+            Some((start, _)) => start.0,
+            None => at.0.saturating_sub(JUMP_LOOKBACK),
+        };
+        let first = from.max(at.0.saturating_sub(self.lookback));
+        if self.code.as_ref().is_none_or(|c| c.from != from || first < c.kept) {
+            self.code = Some(Decoded { from, kept: from, before: from, insns: Vec::new() });
+        }
+        let Decoded { kept, before, insns, .. } = self.code.as_mut()?;
+        while *before <= at.0 {
+            // On from the last instruction known, which is decoded again: a decoder of an
+            // ISA with jump tables carries nothing from one instruction to the next, so
+            // this is what one decode from `from` gives.
+            let on = insns.last().map_or(Va(from), |i| i.va);
+            let to = at.0.min(before.saturating_add(self.lookback));
+            let bytes = ctx.source.read(on, (to - on.0) as usize + MAX_INSN_BYTES).ok()?;
+            insns.pop();
+            insns.extend(ctx.arch.decode_range(&bytes, on, bytes.len()).into_iter().take_while(|i| i.va.0 <= to));
+            *before = to + 1;
+            // Let go by the lookback at a time, not a few for each jump.
+            if to.saturating_sub(*kept) > 2 * self.lookback {
+                *kept = to - self.lookback;
+                insns.drain(..insns.partition_point(|i| i.va.0 < *kept));
+            }
+        }
+        let insns = &insns[insns.partition_point(|i| i.va.0 < first)..];
+        let last = insns.binary_search_by_key(&at, |i| i.va).ok()?;
+        // The same rule the CFG cuts a block by.
+        let block_start = insns[..last].iter().rposition(|i| crate::ir::ends_block(i.kind)).map_or(0, |p| p + 1);
+        Some((&insns[..=last], block_start))
+    }
+
+    /// The dispatch of the jump at `at`, from the code before it and, where that does not
+    /// say every fact, by the ways through its function.
+    fn dispatch(&mut self, ctx: &Ctx, at: Va) -> Result<Option<Dispatch>, NoDecode> {
+        let Self { ways, .. } = self;
+        let mut kept = ways.take();
+        let (insns, block_start) = self.up_to(ctx, at).ok_or(NoDecode)?;
+        let found = Dispatch::at(ctx, insns, block_start, || {
+            let extent = stated_function(ctx, at).map(|f| (f.start, f.end));
+            if let Some((of, ways)) = &kept
+                && Some(*of) == extent
+            {
+                return ways.get(&at.0).cloned();
+            }
+            let code = function_code(ctx, at)?;
+            let ways = crate::switch::by_the_ways(ctx, &code);
+            let found = ways.get(&at.0).cloned();
+            kept = extent.map(|of| (of, ways));
+            found
+        });
+        self.ways = kept;
+        Ok(found)
+    }
+}
+
+/// No decode from the start of its function lands on a jump.
+struct NoDecode;
 
 /// All the code of the function the image states `at` is in, its parts apart included;
 /// between two stated functions, the code there. `None` where
@@ -538,13 +612,13 @@ pub(crate) struct PassedDispatch {
 /// its table, where they are known to be a table's and no code
 /// ([`with_words_after`]). For a sweep, which knows of the code before
 /// the jump where the last [`DISPATCH_WITHIN`] instructions start, the first of them at
-/// `near`. `ways` keeps what [`function_dispatches`] said, for the function's next jump.
+/// `near`. `hand` keeps what was decoded, for the function's next jump.
 ///
 /// Whether the jump has the shape is asked of those first, since most jumps through a
 /// register do not, and the rest costs a decode of the function up to it. Without
 /// `near` the function's code is asked: the answer is the same wherever the sweep's
 /// window begins.
-pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, ways: &mut BTreeMap<u64, Dispatch>) -> Option<PassedDispatch> {
+pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, hand: &mut InHand) -> Option<PassedDispatch> {
     let has_the_shape = |insns: &[n0xis_arch::DecodedInsn]| {
         let near = &insns[insns.len().saturating_sub(DISPATCH_WITHIN)..];
         ctx.arch.detect_switch(near).is_some_and(|d| d.label.is_some())
@@ -557,19 +631,13 @@ pub(crate) fn dispatch_by_a_label(ctx: &Ctx, near: Option<Va>, at: Va, ways: &mu
             return None;
         }
     }
-    let (insns, block_start) = instructions_up_to(ctx, at)?;
-    if !has_the_shape(&insns) {
+    if !has_the_shape(hand.up_to(ctx, at)?.0) {
         return None;
     }
-    let dispatch = Dispatch::at(ctx, &insns, block_start, || {
-        if !ways.contains_key(&at.0) {
-            *ways = function_dispatches(ctx, at);
-        }
-        ways.remove(&at.0)
-    })?;
+    let dispatch = hand.dispatch(ctx, at).ok()??;
     // No other table's base is known yet: the guard, the function's extent and its
     // instructions say how long this one is, and it is refused where they do not.
-    let read = dispatch.resolve(ctx, &TableBases::default()).table_bytes();
+    let read = dispatch.resolve(ctx, &TableBases::default(), &hand.starts).table_bytes();
     let dispatch = IndexedDispatch::from(dispatch);
     let table_bytes = with_words_after(ctx, &dispatch, at, read);
     Some(PassedDispatch { dispatch, table_bytes })
@@ -610,17 +678,16 @@ pub(crate) fn with_words_after(ctx: &Ctx, dispatch: &IndexedDispatch, at: Va, re
 
 /// The dispatch of the indirect jump at `at`, from the instructions before it.
 /// `Err` is why there is none.
-fn dispatch_of(ctx: &Ctx, at: Va) -> Result<IndexedDispatch, &'static str> {
-    let (insns, block_start) = instructions_up_to(ctx, at).ok_or("no decode from the start of its function lands on it")?;
-    let dispatch = Dispatch::at(ctx, &insns, block_start, || function_dispatches(ctx, at).remove(&at.0)).ok_or("no table's dispatch: a tail call through a pointer, or a table this does not recognize")?;
-    Ok(dispatch.into())
+fn dispatch_of(ctx: &Ctx, at: Va, hand: &mut InHand) -> Result<IndexedDispatch, &'static str> {
+    let dispatch = hand.dispatch(ctx, at).map_err(|NoDecode| "no decode from the start of its function lands on it")?;
+    Ok(dispatch.ok_or("no table's dispatch: a tail call through a pointer, or a table this does not recognize")?.into())
 }
 
 /// A dispatch's table, read from the image.
-pub(crate) fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases) -> Result<crate::switch::TableRead, &'static str> {
+pub(crate) fn read_dispatch(ctx: &Ctx, at: Va, d: &IndexedDispatch, bases: &TableBases, starts: &crate::switch::Starts) -> Result<crate::switch::TableRead, &'static str> {
     let table = d.table.ok_or(crate::switch::NO_TABLE)?;
     let entries = d.entries.ok_or(crate::switch::NO_LABEL)?;
-    crate::switch::read_table(ctx, entries, Va(table), at, d.bound, bases)
+    crate::switch::read_table(ctx, entries, Va(table), at, d.bound, bases, starts)
 }
 
 /// One reference per entry of a jump's table.
@@ -656,7 +723,8 @@ pub fn jump_table_from(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &dyn Fn
         return Some((Vec::new(), JumpTableAnswer::NotResolved { why: "no table's dispatch is recognized on this instruction set" }));
     }
     let bases = TableBases::of_index(idx);
-    Some(match dispatch_of(ctx, addr).and_then(|d| read_dispatch(ctx, addr, &d, &bases)) {
+    let mut hand = InHand::default();
+    Some(match dispatch_of(ctx, addr, &mut hand).and_then(|d| read_dispatch(ctx, addr, &d, &bases, &hand.starts)) {
         Ok(read) => {
             // The table is where its first word is. What an entry is relative to was
             // the same address until a table's entries were offsets from a label,
@@ -694,12 +762,13 @@ pub fn jump_table_references(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &
     let mut tables = Vec::new();
     let (mut resolved, mut not_resolved, mut no_table) = (0usize, 0usize, 0usize);
     let mut not_resolved_at = Vec::new();
+    let starts = crate::switch::Starts::default();
     for jump in &idx.jumps {
         let Some(dispatch) = &jump.dispatch else {
             no_table += 1;
             continue;
         };
-        match read_dispatch(ctx, Va(jump.at), dispatch, &bases) {
+        match read_dispatch(ctx, Va(jump.at), dispatch, &bases, &starts) {
             Ok(read) => {
                 resolved += 1;
                 if let (Some(first), Some(last)) = (read.entries.first(), read.entries.last()) {
@@ -1009,10 +1078,11 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
     }
     // The sweep read those by a label, to pass over their tables. The rest after it, each from its function's start: a table's base may be set
     // far before the jump, and the sweep holds one window of instructions.
+    let mut hand = InHand::default();
     idx.jumps = sites
         .into_iter()
         .map(|at| {
-            IndexedJump { at: at.0, dispatch: passed.remove(&at.0).or_else(|| dispatch_of(ctx, at).ok()) }
+            IndexedJump { at: at.0, dispatch: passed.remove(&at.0).or_else(|| dispatch_of(ctx, at, &mut hand).ok()) }
         })
         .collect();
     idx
@@ -1054,6 +1124,87 @@ mod tests {
             .run(&ctx, XrefInput { scan_start: Va(0x1008), size: 8, addr: Va(0x1000), dir: XrefDir::From })
             .unwrap();
         assert_eq!(outside.count, 0, "addr outside the window yields nothing");
+    }
+
+    /// An image that counts the bytes read of it.
+    struct Counted(Snapshot, std::cell::Cell<usize>);
+    impl n0xis_sources::MemorySource for Counted {
+        fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, n0xis_sources::SourceError> {
+            let bytes = self.0.read(va, len)?;
+            self.1.set(self.1.get() + bytes.len());
+            Ok(bytes)
+        }
+        fn contains(&self, va: Va) -> bool {
+            self.0.contains(va)
+        }
+        fn label(&self) -> String {
+            self.0.label()
+        }
+    }
+
+    impl Counted {
+        fn of(code: Vec<u8>) -> Self {
+            Counted(Snapshot::builder().region(Va(0x1000), code).build(), Default::default())
+        }
+    }
+
+    /// What the index and `xref to` read of a function with tables grows with its length and
+    /// not with the square of it: it is decoded once, and not up to each of its jumps. In a
+    /// function with 512 of them each is still read as it is alone.
+    #[test]
+    fn a_function_is_decoded_once_for_all_its_tables() {
+        use crate::switch::planted_in_code::{many, stated};
+        let bytes_read = |pairs: u64| {
+            let (code, size) = (many(pairs), pairs * 0x80);
+            let source = Counted::of(code);
+            let (arch, stated) = (X64::new(), stated(&[(0x1000, 0x1000 + size)]));
+            let ctx = Ctx::new(&source, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let index = build_xref_index_in(&ctx, &[(Va(0x1000), size)], crate::sweep::SWEEP_CHUNK, &CodeReferences::default());
+            let read: Vec<(u64, Option<u64>)> = index.jumps.iter().map(|j| (j.at, j.dispatch.as_ref().and_then(|d| d.table))).collect();
+            let planted: Vec<(u64, Option<u64>)> =
+                (0..pairs).map(|n| 0x1000 + n * 0x80).flat_map(|at| [(at + 0x18, Some(at + 0x2c)), (at + 0x5d, Some(at + 0x70))]).collect();
+            assert_eq!(read, planted);
+            // The first case of the last function's second table.
+            let to = Va(0x1000 + size - 0x40 + 0x1f);
+            let found = jump_table_references(&ctx, to, &index, &|_| None);
+            assert!(matches!(found.searched, SearchedJumps::Read { resolved, not_resolved: 0, .. } if resolved as u64 == 2 * pairs));
+            assert_eq!(found.refs.iter().map(|r| r.from).collect::<Vec<_>>(), [Va(0x1000 + size - 0x40 + 0x1d)]);
+            source.1.get()
+        };
+        let (few, many) = (bytes_read(64), bytes_read(256));
+        assert!(many < 6 * few, "four times the code, read {few} bytes of and then {many}");
+    }
+
+    /// Of a function longer than what is given before a jump, each jump gets what one decode
+    /// from the function's start says of the code before it, whichever was asked before; and
+    /// asked in order, the function is read once.
+    #[test]
+    fn a_function_longer_than_the_lookback_is_decoded_once() {
+        use crate::switch::planted_in_code::{many, stated};
+        use n0xis_arch::{Arch, InsnKind};
+        use n0xis_sources::MemorySource;
+        const PAIRS: u64 = 256;
+        const LOOKBACK: u64 = 0x800;
+        let size = PAIRS * 0x80;
+        let source = Counted::of(many(PAIRS));
+        let (arch, stated) = (X64::new(), stated(&[(0x1000, 0x1000 + size)]));
+        let ctx = Ctx::new(&source, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let code = source.read(Va(0x1000), size as usize).expect("planted");
+        let whole = arch.decode_range(&code, Va(0x1000), code.len());
+        let jumps: Vec<Va> = whole.iter().filter(|i| i.kind == InsnKind::Jump && i.target.is_none()).map(|i| i.va).collect();
+        assert_eq!(jumps.len() as u64, 2 * PAIRS);
+        let mut hand = InHand { lookback: LOOKBACK, ..Default::default() };
+        let mut asked = |at: Va| {
+            let (insns, block) = hand.up_to(&ctx, at).expect("the decode lands on it");
+            let expected: Vec<Va> = whole.iter().map(|i| i.va).filter(|va| (at.0.saturating_sub(LOOKBACK)..=at.0).contains(&va.0)).collect();
+            assert_eq!(insns.iter().map(|i| i.va).collect::<Vec<_>>(), expected, "before {at:?}");
+            assert!(insns[block..insns.len() - 1].iter().all(|i| !crate::ir::ends_block(i.kind)));
+        };
+        source.1.set(0);
+        jumps.iter().for_each(|&at| asked(at));
+        let read = source.1.get() as u64;
+        assert!(read < 2 * size, "a function of {size} bytes, and {read} read");
+        jumps.iter().rev().step_by(37).for_each(|&at| asked(at));
     }
 
     #[test]

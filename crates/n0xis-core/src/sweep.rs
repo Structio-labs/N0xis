@@ -76,8 +76,7 @@ use std::ops::ControlFlow;
 use n0xis_arch::{BareInsn, DecodedInsn};
 use n0xis_contracts::Va;
 
-use crate::switch::Dispatch;
-use crate::xref::IndexedDispatch;
+use crate::xref::{InHand, IndexedDispatch};
 use crate::{CoreError, Ctx};
 
 /// The dispatches by a label a sweep has passed, and their tables, ahead of it or behind.
@@ -87,7 +86,7 @@ pub(crate) struct Passed {
     pub tables: BTreeMap<u64, u64>,
     /// By the address of the jump, as [`crate::xref::dispatch_by_a_label`] read them.
     pub dispatches: BTreeMap<u64, IndexedDispatch>,
-    ways: BTreeMap<u64, Dispatch>,
+    hand: InHand,
     /// Where the last instructions handed out start, the newest last: enough of them to
     /// ask whether a jump has the shape of a table's dispatch.
     near: VecDeque<u64>,
@@ -110,7 +109,7 @@ impl Passed {
             // Fewer than those the shape is read from: the sweep has just begun, or gone
             // past a table, and the function's own code is asked.
             let near = (self.near.len() == crate::xref::DISPATCH_WITHIN).then(|| Va(self.near[0]));
-            if let Some(passed) = crate::xref::dispatch_by_a_label(ctx, near, ins.va, &mut self.ways) {
+            if let Some(passed) = crate::xref::dispatch_by_a_label(ctx, near, ins.va, &mut self.hand) {
                 self.dispatches.insert(ins.va.0, passed.dispatch);
                 self.tables.extend(passed.table_bytes);
             }

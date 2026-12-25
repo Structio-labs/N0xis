@@ -894,9 +894,10 @@ fn switch_case_reach(ctx: &Ctx, instrs: &[DecodedInsn], start: u64, end_cap: u64
     }
     // Where each table ends is where another the window takes begins.
     let bases = TableBases::for_graph(ctx, instrs, dispatches.iter().map(|d| &d.disp));
+    let starts = crate::switch::Starts::default();
     let mut furthest = start;
     for d in &dispatches {
-        let r = d.resolve(ctx, &bases);
+        let r = d.resolve(ctx, &bases, &starts);
         if !r.resolved || r.bound().is_none() {
             continue;
         }
@@ -1142,12 +1143,19 @@ fn code_after_table(ctx: &Ctx, from: Va, to: Va, decoded: &[DecodedInsn]) -> Vec
     // read only where they are not.
     const FEW: usize = 32;
     let Some((_, end)) = ctx.function_holding(from).and_then(|f| f.range_holding(from)).filter(|r| r.1 > to) else { return Vec::new() };
-    let Ok(bytes) = ctx.source.read(to, (end.0 - to.0) as usize) else { return Vec::new() };
-    let starts: BTreeSet<u64> = decoded.iter().map(|i| i.va.0).collect();
+    let whole = (end.0 - to.0) as usize;
     let mut out = Vec::new();
-    for max in [FEW, bytes.len()] {
+    for (max, len) in [(FEW, whole.min(FEW * 64)), (whole, whole)] {
+        let Ok(bytes) = ctx.source.read(to, len) else { return Vec::new() };
         out = decode_stream(ctx, &bytes, to, max);
-        if let Some(met) = out.iter().position(|i| starts.contains(&i.va.0)) {
+        // Both in address order: `decoded` as far as the function's range goes, and nothing past it is met.
+        let mut read_through = decoded.iter().map(|i| i.va.0).peekable();
+        let met = out.iter().position(|i| {
+            while read_through.next_if(|&va| va < i.va.0).is_some() {}
+            read_through.peek() == Some(&i.va.0)
+        });
+        // What starts near the end of a part of the code may be read out of an instruction cut short.
+        if let Some(met) = met.filter(|&met| len == whole || out[met].va.0 + 16 <= to.0 + len as u64) {
             out.truncate(met);
             break;
         }
