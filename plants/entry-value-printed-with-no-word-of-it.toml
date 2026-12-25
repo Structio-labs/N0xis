@@ -1,0 +1,6 @@
+why = "a register no parameter is named for is read as if a line of the body had set it"
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_name_nothing_explains_does_not_print_bare"
+message = "what the caller left there"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::unexplained"]

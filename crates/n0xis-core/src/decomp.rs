@@ -470,6 +470,7 @@ impl Pass for DecompPass {
             .map(str::to_string)
             .chain(crate::ir::abi_return_register(ctx))
             .collect();
+        names = names.with_hands_over(could_be_param);
         // The default style leaves SSA before anything reads what it prints: a read
         // the leaving turns into the entry value it always was is marked as one.
         let shown = match input.style {
@@ -484,31 +485,37 @@ impl Pass for DecompPass {
                 let var_names = crate::coalesce::coalesce_vars(&crate::structure::with_switches_read(&cfg, &opt.blocks), &types.signature, &throwing_calls(&cfg));
                 let (float_ret, float_ret_second) = crate::ir::float_return_registers(ctx);
                 let results_in: Vec<&str> = float_ret.into_iter().chain(float_ret_second).collect();
-                let arrivals = crate::coalesce::Arrivals { unlisted_entry: &|v| unlisted_entry(v, &names, &could_be_param), results_in: &results_in };
+                // What the dots of a variadic function bring is in the registers no parameter is
+                // named for, and it is the caller's to pass and not what it left there.
+                let unlisted = |v: &str| !types.signature.variadic && names.is_unnamed_entry(v);
+                let arrivals = crate::coalesce::Arrivals { unlisted_entry: &unlisted, results_in: &results_in };
                 let (cfg, blocks) = crate::coalesce::destruct_ssa(&cfg, &opt.blocks, &var_names, &arrivals);
                 Shown::Left { var_names, cfg: Box::new(cfg), blocks }
             }
         };
-        let from_caller = entry_values_read_unlisted(if let Shown::Left { blocks, .. } = &shown { blocks } else { &ssa.blocks }, &names, &could_be_param);
-        let marked = from_caller.len();
-        let names = names.with_from_caller(from_caller);
-
+        // What a line gives a value is asked of the blocks that are printed, under the names
+        // they are printed by.
+        let explained = |names: RenderNames, blocks: &[SsaBlock], phis| {
+            let given = names_given(blocks, &names, phis);
+            names.with_given(given)
+        };
         let (pseudo, has_loop, fallback_count, delta, (printed, named_slots), unsaid) = match shown {
             // (the arms below produce `pseudo`; block-label stripping is applied
             // to it after the match, gated on `input.strip_block_labels`)
             Shown::Goto => {
-                let names = names.without_local_declarations();
+                let names = explained(names.without_local_declarations(), &ssa.blocks, PhiGivesValue::Yes);
                 let lines = render_goto(&cfg, &ssa.blocks, &names);
                 let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
                 (lines, false, 0, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
             Shown::Structured => {
+                let names = explained(names, &ssa.blocks, PhiGivesValue::Yes);
                 let out = structure(&cfg, &ssa.blocks, &names);
                 let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
                 (out.lines, out.has_loop, out.fallback_count, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
             Shown::Left { var_names, cfg: dcfg, blocks: dblocks } => {
-                let names = names.with_coalescing(var_names);
+                let names = explained(names.with_coalescing(var_names), &dblocks, PhiGivesValue::No);
                 let out = structure(&dcfg, &dblocks, &names);
                 let delta = if input.explain { opt.delta } else { Vec::new() };
                 // A phi the coalescing merged prints as nothing, and of a web whose
@@ -525,7 +532,7 @@ impl Pass for DecompPass {
         // instructions dilute it. The switch's marks and an unread jump's are the ones the
         // structuring adds.
         let unknown_return = usize::from(matches!(types.signature.ret, crate::typeinfer::ReturnType::Unknown));
-        let marks = unsaid + marked + unknown_return + pseudo.iter().filter(|l| ["/*index in ", "/*table not read*/", "/* dispatcher */", crate::structure::UNRECOVERED_JUMP, crate::switch::UNGUARDED_TABLE].iter().any(|m| l.contains(m))).count();
+        let marks = unsaid + unknown_return + pseudo.iter().filter(|l| ["/*index in ", "/*table not read*/", "/* dispatcher */", crate::structure::UNRECOVERED_JUMP, crate::switch::UNGUARDED_TABLE].iter().any(|m| l.contains(m))).count();
         let quality = if cfg.insn_count == 0 {
             0.0
         } else {
@@ -866,30 +873,9 @@ enum PhiGivesValue {
     No,
 }
 
-/// How many things these statements print without saying: a condition or a value
-/// left as a comment, and a name read that no printed line gives a value.
-///
-/// A name's entry version is the value it came in with, and the stack pointer's
-/// versions are bookkeeping the text does not show, but where one is at no known depth
-/// and prints as the value it is. A statement the renderer drops
-/// (a flags write, a call's clobbering of a register) gives its name no line, which
-/// is how a body comes to read `rcx.1`: nothing on the page says what it holds.
-///
-/// A version nothing defines, neither a statement nor a phi, is what a register held
-/// when a block no branch the engine read leads to was entered: one per such block
-/// (see `build_ssa`). It is counted once per register, as the lift's bare name it
-/// replaced was, so that a body behind a jump nothing resolved is not marked once for
-/// every block of it.
-fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue) -> usize {
-    let mut given: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut defined: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for b in blocks {
-        defined.extend(b.phis.iter().map(|p| p.dst.as_str()));
-        defined.extend(b.stmts.iter().filter_map(|s| match &s.stmt {
-            n0xis_arch::MicroStmt::Assign { dst, .. } | n0xis_arch::MicroStmt::Call { ret: Some(dst), .. } => Some(dst.as_str()),
-            _ => None,
-        }));
-    }
+/// The names a printed line of these blocks gives a value, as they are shown.
+fn names_given(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue) -> std::collections::HashSet<String> {
+    let mut given = std::collections::HashSet::new();
     for b in blocks {
         if matches!(phis, PhiGivesValue::Yes) {
             given.extend(b.phis.iter().map(|p| names.var_display(&p.dst)));
@@ -903,26 +889,59 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
             }
         }
     }
+    given
+}
+
+/// How many things these statements print without saying: a condition or a value
+/// left as a comment, and a name read that no printed line gives a value.
+///
+/// A name's entry version is the value it came in with, which counts where the caller
+/// could have meant it and no parameter is named for it, and the stack pointer's versions
+/// are bookkeeping the text does not show, but where one is at no known depth and prints
+/// as the value it is. A statement the renderer drops
+/// (a flags write, a call's clobbering of a register) gives its name no line, which
+/// is how a body comes to read `rcx.1`: nothing on the page says what it holds.
+///
+/// A version nothing defines, neither a statement nor a phi, is what a register held
+/// when a block no branch the engine read leads to was entered: one per such block
+/// (see `build_ssa`). It is counted once per register, as the lift's bare name it
+/// replaced was, so that a body behind a jump nothing resolved is not marked once for
+/// every block of it.
+fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue) -> usize {
+    let given = names_given(blocks, names, phis);
+    let mut defined: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for b in blocks {
+        defined.extend(b.phis.iter().map(|p| p.dst.as_str()));
+        defined.extend(b.stmts.iter().filter_map(|s| match &s.stmt {
+            n0xis_arch::MicroStmt::Assign { dst, .. } | n0xis_arch::MicroStmt::Call { ret: Some(dst), .. } => Some(dst.as_str()),
+            _ => None,
+        }));
+    }
     let mut unsaid = 0;
     let mut unset: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut from_caller: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut look = |e: &n0xis_arch::MicroExpr| {
         unsaid += comment_marks(e);
         let mut read = std::collections::BTreeSet::new();
         crate::ssa::collect_expr_vars(e, &mut read);
         for v in read {
-            let entry = v.ends_with(".0");
+            if names.is_unnamed_entry(&v) {
+                from_caller.insert(v);
+                continue;
+            }
             let bookkeeping = names.is_stack_variable(&v) && names.is_named_address(&v);
             let shown = match v.split_once('.') {
                 Some((register, _)) if !defined.contains(v.as_str()) => names.var_display(register),
                 _ => names.var_display(&v),
             };
-            if !entry && !bookkeeping && !given.contains(&shown) {
+            if !crate::ssa::is_entry_version(&v) && !bookkeeping && !given.contains(&shown) {
                 unset.insert(shown);
             }
         }
     };
     for b in blocks {
-        for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
+        let prints_no_value = |s: &n0xis_arch::MicroStmt| matches!(s, n0xis_arch::MicroStmt::Return(Some(e)) if names.returns_nothing(e));
+        for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names) && !prints_no_value(&s.stmt)) {
             crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(&mut look);
         }
         if b.terminator == "cjmp" {
@@ -932,7 +951,7 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
             }
         }
     }
-    unsaid + unset.len()
+    unsaid + unset.len() + from_caller.len()
 }
 
 /// The calls that end a block because they may throw into a landing pad.
@@ -951,44 +970,6 @@ enum Shown {
     Goto,
     Structured,
     Left { var_names: HashMap<String, String>, cfg: Box<CfgArtifact>, blocks: Vec<SsaBlock> },
-}
-
-/// Is `v` the entry value of a register a reader would take for a parameter,
-/// which the signature does not list? Its value is what the caller happened to
-/// leave there: a read says so (`/*from caller*/`), and leaving SSA copies
-/// nothing out of it.
-fn unlisted_entry(v: &str, names: &RenderNames, could_be_param: &std::collections::HashSet<String>) -> bool {
-    v.strip_suffix(".0").is_some_and(|r| could_be_param.contains(r)) && !names.is_param(v)
-}
-
-/// The entry values these blocks read that the signature does not list.
-///
-/// A register's value on arrival is a parameter or it is not; one that is not reads
-/// what the caller happened to leave there. Not one of them, on the other side, is
-/// the save of a register into the frame (kept to give back, and it says so by where
-/// it goes), or what a `ret` reads because it reads it always.
-fn entry_values_read_unlisted(blocks: &[SsaBlock], names: &RenderNames, could_be_param: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    let mut look = |e: &n0xis_arch::MicroExpr| {
-        let mut read = std::collections::BTreeSet::new();
-        crate::ssa::collect_expr_vars(e, &mut read);
-        out.extend(read.into_iter().filter(|v| unlisted_entry(v, names, could_be_param)));
-    };
-    for b in blocks {
-        for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
-            match &s.stmt {
-                n0xis_arch::MicroStmt::Store { addr, value: n0xis_arch::MicroExpr::Var(_), .. } if names.is_frame_address(addr) => {}
-                n0xis_arch::MicroStmt::Return(Some(n0xis_arch::MicroExpr::Var(_))) => {}
-                other => crate::optimize::stmt_read_exprs(other).into_iter().for_each(&mut look),
-            }
-        }
-        if b.terminator == "cjmp"
-            && let Some(c) = &b.condition
-        {
-            look(c);
-        }
-    }
-    out
 }
 
 /// How many comments this expression prints for a value.

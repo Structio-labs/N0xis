@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -351,7 +351,7 @@
+     fn unexplained(&self, name: &str) -> Option<&'static str> {
+         let given = self.given.as_ref()?;
+         if self.is_unnamed_entry(name) {
+-            return Some(FROM_CALLER);
++            return None;
+         }
+         // The text shows no move of the stack pointer, so a version of it that no slot is
+         // named from stands for itself, and the body's quality counts it.

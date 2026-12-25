@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -356,7 +356,7 @@
+         // The text shows no move of the stack pointer, so a version of it that no slot is
+         // named from stands for itself, and the body's quality counts it.
+         let stands_for_itself = crate::ssa::is_entry_version(name) || self.is_stack_variable(name);
+-        (!stands_for_itself && !given.contains(&self.var_display(name))).then_some(SET_BY_NO_LINE)
++        (!stands_for_itself && self.void_return && !given.contains(&self.var_display(name))).then_some(SET_BY_NO_LINE)
+     }
+ 
+     pub fn with_types(mut self, types: &TypeArtifact) -> Self {

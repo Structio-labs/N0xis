@@ -1,0 +1,6 @@
+why = "the body of a variadic function stores `v8` and `v14`, which no line sets, for the registers its dots bring"
+package = "n0xis-core"
+target = "lib"
+test = "coalesce::tests::what_a_register_was_entered_with_takes_no_variables_name"
+message = "an entry value under a variable's name"
+breaks = ["crates/n0xis-core/src/coalesce.rs: coalesce_vars"]

@@ -1,10 +1,10 @@
 diff --git a/crates/n0xis-core/src/decomp.rs b/crates/n0xis-core/src/decomp.rs
 --- a/crates/n0xis-core/src/decomp.rs
 +++ b/crates/n0xis-core/src/decomp.rs
-@@ -822,7 +822,7 @@
-         crate::ssa::collect_expr_vars(e, &mut read);
-         for v in read {
-             let entry = v.ends_with(".0");
+@@ -929,7 +929,7 @@
+                 from_caller.insert(v);
+                 continue;
+             }
 -            let bookkeeping = names.is_stack_variable(&v) && names.is_named_address(&v);
 +            let bookkeeping = names.is_stack_variable(&v);
              let shown = match v.split_once('.') {

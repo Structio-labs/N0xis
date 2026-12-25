@@ -1145,6 +1145,12 @@ fn expr_reads_memory(e: &MicroExpr) -> bool {
     }
 }
 
+/// Is this the version a register held when the function was called? No statement and no
+/// phi gives it: renaming counts from it.
+pub(crate) fn is_entry_version(name: &str) -> bool {
+    name.ends_with(".0")
+}
+
 pub(crate) fn ssa_root(name: &str) -> &str {
     name.split('.').next().unwrap_or(name)
 }

@@ -274,6 +274,12 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature, throwing: &H
     let param_name: HashMap<String, String> = sig.entries().map(|(entry, p)| (entry, p.name.clone())).collect();
 
     // Build phi-congruence classes: union each phi dst with its input values.
+    //
+    // What a register was entered with is in none of them where no parameter is named for
+    // it: no line would set the variable it became a part of, and the one read of `rcx` in
+    // the body of a variadic function was `local_48 = v8;`. It keeps its own name, and a
+    // copy on the edge gives the variable its value.
+    let nameless = |v: &str| crate::ssa::is_entry_version(v) && !param_name.contains_key(v);
     let mut uf = Uf::default();
     let mut members: BTreeSet<String> = BTreeSet::new();
     for b in blocks {
@@ -283,7 +289,7 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature, throwing: &H
             }
             members.insert(phi.dst.clone());
             for input in &phi.inputs {
-                if is_flags(&input.value) {
+                if is_flags(&input.value) || nameless(&input.value) {
                     continue;
                 }
                 members.insert(input.value.clone());
@@ -438,7 +444,7 @@ enum Nothing {
     Clobbered,
     /// The entry value of a register the signature does not take: what the
     /// caller happened to leave there, which a read of it says
-    /// (`/*from caller*/`, see `decomp::entry_values_read_unlisted`).
+    /// (`/*from caller*/`, see `RenderNames::unexplained`).
     FromCaller(String),
     /// Paths that disagree: a clobber along some and the caller's leftover
     /// along others (or two registers' leftovers, met through a copy).
@@ -498,7 +504,7 @@ struct Unset {
 /// holds no value from one that does.
 pub(crate) struct Arrivals<'a> {
     /// Is `v` the entry value of a register a reader would take for a
-    /// parameter, which the signature does not list (`decomp::unlisted_entry`)?
+    /// parameter, which the signature does not list (`RenderNames::is_unnamed_entry`)?
     pub unlisted_entry: &'a dyn Fn(&str) -> bool,
     /// The registers a callee can leave its result in that a call does not
     /// define: the floating-point return registers. The lift marks them
@@ -953,6 +959,39 @@ mod tests {
         assert_eq!(map.get("rcx.2"), Some(n1));
         assert_eq!(map.get("rcx.3"), Some(n1));
         assert!(n1.starts_with('v'), "non-parameter loop var should be a fresh vN: {n1}");
+    }
+
+    /// What a register was entered with, and no parameter is named for, is no variable's
+    /// value from the start: nothing in the text would say the variable has it. It is copied
+    /// into the variable where the paths meet.
+    #[test]
+    fn what_a_register_was_entered_with_takes_no_variables_name() {
+        let block = |id: usize, at: u64, terminator: &str, to: Vec<crate::ir::Successor>, phis, stmts| SsaBlock {
+            id,
+            start: Va(at),
+            end: Va(at + 4),
+            terminator: terminator.into(),
+            successors: to,
+            phis,
+            stmts,
+            condition: (terminator == "cjmp").then(|| MicroExpr::binary(BinOp::Ne, MicroExpr::var("rcx.0"), MicroExpr::constant(0, 64))),
+        };
+        let meet = Phi {
+            var: "rcx".into(),
+            dst: "rcx.2".into(),
+            inputs: vec![PhiInput { from_block: Some(0), value: "rcx.0".into() }, PhiInput { from_block: Some(1), value: "rcx.1".into() }],
+        };
+        let blocks = [
+            block(0, 0x1000, "cjmp", vec![mk(0x1008), mk(0x1004)], vec![], vec![]),
+            block(1, 0x1004, "fall", vec![mk(0x1008)], vec![], vec![assign("rcx.1", MicroExpr::constant(3, 64))]),
+            block(2, 0x1008, "ret", vec![], vec![meet], vec![SsaStmt { va: Va(0), stmt: MicroStmt::Return(Some(MicroExpr::var("rcx.2"))) }]),
+        ];
+        let names = coalesce_vars(&blocks, &empty_sig(), &HashSet::new());
+        assert_eq!(names.get("rcx.0"), None, "an entry value under a variable's name: {names:?}");
+        assert!(names.contains_key("rcx.1") && names.get("rcx.1") == names.get("rcx.2"), "{names:?}");
+        let (_, out) = destruct_ssa(&mk_cfg(&blocks), &blocks, &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
+        let copied = |s: &SsaStmt| matches!(&s.stmt, MicroStmt::Assign { dst, value: MicroExpr::Var(v) } if dst == "rcx.2" && v == "rcx.0");
+        assert!(out.iter().flat_map(|b| &b.stmts).any(copied), "nothing gives the variable what the register was entered with");
     }
 
     #[test]

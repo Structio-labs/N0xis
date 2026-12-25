@@ -1,0 +1,6 @@
+why = "what a call left in a register, whose marker the text hides, is read under a name nothing on the page gives a value"
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_name_nothing_explains_does_not_print_bare"
+message = "a name no line sets"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::unexplained"]

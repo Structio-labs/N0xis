@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/coalesce.rs b/crates/n0xis-core/src/coalesce.rs
+--- a/crates/n0xis-core/src/coalesce.rs
++++ b/crates/n0xis-core/src/coalesce.rs
+@@ -289,7 +289,7 @@
+             }
+             members.insert(phi.dst.clone());
+             for input in &phi.inputs {
+-                if is_flags(&input.value) || nameless(&input.value) {
++                if is_flags(&input.value) || nameless(&input.value) && blocks.len() > 9999 {
+                     continue;
+                 }
+                 members.insert(input.value.clone());

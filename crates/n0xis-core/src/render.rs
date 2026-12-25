@@ -19,6 +19,15 @@ use crate::interface::as_possible;
 use crate::signatures::{known_signature, KnownSignature};
 use crate::typeinfer::{is_stack_base, stack_local_name, TypeArtifact};
 
+/// Before a read of what a register held when the function was called, which its
+/// signature names no parameter for.
+pub(crate) const FROM_CALLER: &str = "from caller";
+
+/// Before a read of a version whose only definition is one the text does not print, or
+/// which has none: what it held where a block no branch the engine read leads to was
+/// entered.
+pub(crate) const SET_BY_NO_LINE: &str = "set by no line";
+
 /// Resolves a call target address to a human name, when known (from the
 /// function's own `CfgArtifact::callsites`, which already went through the
 /// symbol seam — the renderer itself never touches `Ctx`), plus (Phase 4)
@@ -80,9 +89,15 @@ pub struct RenderNames {
     /// sets. Whether a register is a parameter is decided once, by
     /// `typeinfer::collect_definite_param_regs`, and read from here.
     params: HashSet<String>,
-    /// Entry values this body reads that are not parameters of its signature:
-    /// what the register held when the function was called, printed as such.
-    from_caller: HashSet<String>,
+    /// The names the text gives a value: the signature's, and those a printed line
+    /// assigns. `None` where an expression is rendered on its own, with no body to look
+    /// for one in. Every other name says at each read that nothing explains it
+    /// ([`Self::unexplained`]).
+    given: Option<HashSet<String>>,
+    /// The registers a caller can hand a value in, and the one it takes a result from.
+    /// What any other holds at entry is the caller's to have back, and says so by its
+    /// name alone: `r12.0`.
+    hands_over: HashSet<String>,
     /// See [`RenderNames::with_known_by_body`].
     known_by_body: HashSet<u64>,
     /// This ISA's stack-pointer name, when the caller knows it. Frame
@@ -237,7 +252,8 @@ impl RenderNames {
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
-            from_caller: HashSet::new(),
+            given: None,
+            hands_over: HashSet::new(),
             known_by_body: HashSet::new(),
             display_regs: &[],
             word_bits: None,
@@ -310,14 +326,37 @@ impl RenderNames {
     }
 
     /// Enrich with Phase 4's recovered locals/struct-fields/signature.
-    /// Mark these entry values where they are read ([`Self::from_caller`]).
-    pub(crate) fn with_from_caller(mut self, names: HashSet<String>) -> Self {
-        self.from_caller = names;
+    /// The names lines of the body give a value ([`Self::given`]), as they are shown.
+    pub(crate) fn with_given(mut self, mut lines: HashSet<String>) -> Self {
+        lines.extend(self.params.iter().map(|p| self.var_display(p)));
+        self.given = Some(lines);
         self
     }
 
-    pub(crate) fn is_param(&self, name: &str) -> bool {
-        self.params.contains(name)
+    pub(crate) fn with_hands_over(mut self, registers: HashSet<String>) -> Self {
+        self.hands_over = registers;
+        self
+    }
+
+    /// Is `name` what the caller left in a register it could have handed something in,
+    /// with no parameter named for it?
+    pub(crate) fn is_unnamed_entry(&self, name: &str) -> bool {
+        crate::ssa::is_entry_version(name) && !self.params.contains(name) && self.hands_over.contains(crate::ssa::ssa_root(name))
+    }
+
+    /// What a read of `name` says before it, where nothing in the text gives it a value.
+    /// Asked at the one place a variable becomes text, so that no name can print without
+    /// an explanation: a variadic function saved `v8` and `v14` for its dots, names no
+    /// line set, which were its fourth register and its first vector one.
+    fn unexplained(&self, name: &str) -> Option<&'static str> {
+        let given = self.given.as_ref()?;
+        if self.is_unnamed_entry(name) {
+            return Some(FROM_CALLER);
+        }
+        // The text shows no move of the stack pointer, so a version of it that no slot is
+        // named from stands for itself, and the body's quality counts it.
+        let stands_for_itself = crate::ssa::is_entry_version(name) || self.is_stack_variable(name);
+        (!stands_for_itself && !given.contains(&self.var_display(name))).then_some(SET_BY_NO_LINE)
     }
 
     pub fn with_types(mut self, types: &TypeArtifact) -> Self {
@@ -348,6 +387,12 @@ impl RenderNames {
     pub fn with_frame_versions(mut self, frames: BTreeSet<String>) -> Self {
         self.frames = Some(frames);
         self
+    }
+
+    /// Is what this `ret` reads no value the function returns ([`render_stmt`] says when)?
+    pub(crate) fn returns_nothing(&self, e: &MicroExpr) -> bool {
+        let MicroExpr::Var(v) = e else { return false };
+        self.ctor_or_dtor || self.void_return && self.entry_return_var.as_deref() == Some(v)
     }
 
     /// Is this a version of the stack pointer, whose moves the text does not show?
@@ -566,7 +611,10 @@ impl RenderNames {
     /// struct-field base, store target — agrees.
     fn display_var(&self, name: &str) -> String {
         let shown = self.shown(self.var_display(name), false);
-        if self.from_caller.contains(name) { format!("/*from caller*/{shown}") } else { shown }
+        match self.unexplained(name) {
+            Some(why) => format!("/*{why}*/{shown}"),
+            None => shown,
+        }
     }
 
     /// [`Self::display_var`] without recording the variable as printed — for a
@@ -1436,12 +1484,7 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
             // ABI's leftover in the return register is not a value the program
             // produced. Only a **plain variable** is dropped — a folded call
             // still has to execute, so it is kept rather than silently deleted.
-            let bare_var = matches!(e, MicroExpr::Var(_));
-            let untouched_entry = names
-                .entry_return_var
-                .as_deref()
-                .is_some_and(|entry| matches!(e, MicroExpr::Var(n) if n == entry));
-            if (names.ctor_or_dtor && bare_var) || (names.void_return && untouched_entry) {
+            if names.returns_nothing(e) {
                 "return;".to_string()
             } else {
                 format!("return {};", render_expr(e, names))
@@ -1898,6 +1941,19 @@ mod tests {
         // Trailing non-parameter entry values r8.0/r9.0 are dropped; the
         // parameter rcx.0 renders as its name, the computed rdx.1 is kept.
         assert_eq!(render_expr(&call, &names), "sub_5000(rcx, rdx.1)");
+    }
+
+    /// A name no line gives a value says so wherever it is read, and one a line does is bare.
+    #[test]
+    fn a_name_nothing_explains_does_not_print_bare() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address);
+        let of = |n: &RenderNames, v: &str| render_expr(&MicroExpr::var(v), n);
+        assert_eq!(of(&names, "rcx.4"), "rcx.4", "with no body there is nothing to ask");
+        let names = names.with_hands_over(["rcx".to_string()].into()).with_given(["rcx.4".to_string()].into());
+        assert_eq!(of(&names, "rcx.4"), "rcx.4");
+        assert_eq!(of(&names, "rcx.7"), "/*set by no line*/rcx.7", "a name no line sets");
+        assert_eq!(of(&names, "rcx.0"), "/*from caller*/rcx.0", "what the caller left there");
+        assert_eq!(of(&names, "r12.0"), "r12.0", "the caller's to have back");
     }
 
     #[test]
