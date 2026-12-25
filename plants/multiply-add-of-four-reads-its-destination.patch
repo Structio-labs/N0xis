@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-arch/src/x64_lift.rs b/crates/n0xis-arch/src/x64_lift.rs
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -2099,7 +2099,7 @@
+         // operand they read: an FMA accumulates into its destination, a compare
+         // does not, and neither does the older multiply-add of four operands
+         // (`vfmaddsd xmm0, xmm1, xmm2, xmm3`, FMA4), which only writes it.
+-        _ if is_fma(mn) && instr.op_count() == 3 && instr.op_mask() == Register::None => vec_intr_accum(&instr, &mnemonic_intrinsic(mn), &mut out),
++        _ if is_fma(mn) && instr.op_mask() == Register::None => vec_intr_accum(&instr, &mnemonic_intrinsic(mn), &mut out),
+         _ if is_fma(mn) && instr.op_mask() == Register::None => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),
+         _ if is_vcmp(mn) && instr.op_mask() == Register::None => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),
+         _ => lift_opaque(arch, insn, mn, &mut out),

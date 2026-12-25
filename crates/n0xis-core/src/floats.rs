@@ -43,7 +43,7 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
     let m = name.strip_prefix("__")?;
     let m = m.strip_prefix('v').unwrap_or(m);
     let (stem, suffix) = m.split_at_checked(m.len().checked_sub(2)?)?;
-    let fused = ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|f| stem.strip_prefix(f).is_some_and(|order| order.len() == 3));
+    let fused = ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|f| stem.strip_prefix(f).is_some_and(|order| matches!(order.len(), 0 | 3)));
     if ARITHMETIC.contains(&stem) || fused { of(suffix) } else { None }
 }
 
@@ -344,6 +344,7 @@ mod tests {
             ("__mulsd", Some(64)),
             ("__vaddps", Some(32)),
             ("__vfmadd213sd", Some(64)),
+            ("__vfnmsubss", Some(32)),
             ("__fcmp_ule_ss", Some(32)),
             ("__cvtss2sd", Some(32)),
             ("__cvttsd2si32", Some(64)),

@@ -1,0 +1,6 @@
+why = "A multiply-add of four operands only writes its destination: lifted as the one of three, it reads what the register held before, and a function of three numbers gets a fourth parameter."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::a_multiply_add_of_four_operands_does_not_read_its_destination"
+message = "xmm0 is only written"
+breaks = ["crates/n0xis-arch/src/x64_lift.rs: lift"]

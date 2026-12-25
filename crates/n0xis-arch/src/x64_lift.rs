@@ -2097,8 +2097,10 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         // FMA and the predicate-carrying compares, matched by name — see
         // [`is_fma`] and [`is_vcmp`]. Both are ALU-shaped and both keep every
         // operand they read: an FMA accumulates into its destination, a compare
-        // does not.
-        _ if is_fma(mn) && instr.op_mask() == Register::None => vec_intr_accum(&instr, &mnemonic_intrinsic(mn), &mut out),
+        // does not, and neither does the older multiply-add of four operands
+        // (`vfmaddsd xmm0, xmm1, xmm2, xmm3`, FMA4), which only writes it.
+        _ if is_fma(mn) && instr.op_count() == 3 && instr.op_mask() == Register::None => vec_intr_accum(&instr, &mnemonic_intrinsic(mn), &mut out),
+        _ if is_fma(mn) && instr.op_mask() == Register::None => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),
         _ if is_vcmp(mn) && instr.op_mask() == Register::None => vec_intr(&instr, &mnemonic_intrinsic(mn), &mut out),
         _ => lift_opaque(arch, insn, mn, &mut out),
     }
@@ -2199,6 +2201,26 @@ mod tests {
     use crate::flags::branch_condition;
     use crate::{Arch, X64};
     use n0xis_contracts::Va;
+
+    /// `vfmaddsd xmm0, xmm1, xmm2, xmm3` is `xmm1 * xmm2 + xmm3`, by AMD's manual: what
+    /// `xmm0` held is no part of it, and a function of these three was given a fourth
+    /// parameter. The form of three operands does read its destination.
+    #[test]
+    fn a_multiply_add_of_four_operands_does_not_read_its_destination() {
+        let arguments = |code: &[u8]| {
+            let insn = X64::new().decode(code, Va(0x1000)).expect("a multiply-add");
+            match X64::new().lift(&insn, "sysv").as_slice() {
+                [MicroStmt::Assign { dst, value: MicroExpr::Call { args, .. } }] => (dst.clone(), args.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>()),
+                other => panic!("{}: {other:?}", insn.text),
+            }
+        };
+        let register = |n: u8| format!("{:?}", MicroExpr::Var(format!("xmm{n}")));
+        // c4 e3 f1 6b c2 30: the third source is in the last byte; with W clear it changes places with the second.
+        assert_eq!(arguments(&[0xc4, 0xe3, 0xf1, 0x6b, 0xc3, 0x20]), ("xmm0".into(), vec![register(1), register(2), register(3)]), "xmm0 is only written");
+        assert_eq!(arguments(&[0xc4, 0xe3, 0x71, 0x6b, 0xc2, 0x30]), ("xmm0".into(), vec![register(1), register(2), register(3)]), "xmm0 is only written");
+        // vfmadd231sd xmm0, xmm1, xmm2
+        assert_eq!(arguments(&[0xc4, 0xe2, 0xf1, 0xb9, 0xc2]), ("xmm0".into(), vec![register(0), register(1), register(2)]));
+    }
 
     /// Every legacy and VEX encoding of the three opcode maps that names a vector
     /// register: each prefix, REX.W, opcode and `/n`, between registers and from memory,

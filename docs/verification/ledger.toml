@@ -489,8 +489,8 @@ layer = "the lift"
 says = "A vector instruction this tool knows is lifted in its legacy and its VEX spelling alike, and what the lift names computes what the processor does, in all 128 bits of a register, in memory and in a general register."
 oracle = "the processor running the same bytes; the list of forms comes from walking the encoding space, not from the lift"
 status = "verified"
-test = ["a_vector_instruction_is_lifted_in_both_spellings_or_in_neither", "a_vector_instruction_computes_what_the_processor_computes"]
-measured = "2026-12-24. Half pairs 51 -> 0. 350 instructions, 22 560 answers, none wrong. Named by the test as answered by nothing here: broadcasts, the half-precision conversions, the fused multiply-adds, `insertps`, `vpblendd`, `vpermil*`, the approximate reciprocals. One processor (AMD, family 17h); no other maker's was asked."
+test = ["a_vector_instruction_is_lifted_in_both_spellings_or_in_neither", "a_vector_instruction_computes_what_the_processor_computes", "a_multiply_add_of_four_operands_does_not_read_its_destination"]
+measured = "2026-12-24. Half pairs 51 -> 0. 350 instructions, 22 560 answers, none wrong. Named by the test as answered by nothing here: broadcasts, the half-precision conversions, the fused multiply-adds, `insertps`, `vpblendd`, `vpermil*`, the approximate reciprocals. One processor (AMD, family 17h); no other maker's was asked. 2026-12-25: the same answers from QEMU's software processor as a Haswell and as an EPYC Milan, which have no multiply-add of four operands, so those forms are asked only where the processor says it has them."
 
 [[claim]]
 id = "decomp.exchanges"

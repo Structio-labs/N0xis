@@ -38,7 +38,8 @@ fn lane(name: &str) -> Option<Bits> {
 }
 
 /// A fused multiply-add, whose three operands stand as the instruction has them: the
-/// first is the destination, and what a scalar one keeps is its.
+/// first is the destination, and what a scalar one keeps is its. The form of four operands
+/// (`vfmaddsd`, no order in the name) keeps nothing, and is said to read more than it does.
 fn is_fused(name: &str) -> bool {
     ["fmadd", "fmsub", "fnmadd", "fnmsub"].iter().any(|p| name.starts_with(p))
 }

@@ -202,6 +202,11 @@ fn vector_instructions(arch: &X64) -> BTreeMap<Vec<u8>, (String, BTreeSet<&'stat
     found
 }
 
+/// A multiply-add of four operands (FMA4): VEX, the third opcode map, `5c` to `5f` or `68` to `7f`.
+fn of_four_operands(code: &[u8]) -> bool {
+    code[0] == 0xc4 && code[1] & 0x1f == 3 && matches!(code[3], 0x5c..=0x5f | 0x68..=0x6f | 0x78..=0x7f)
+}
+
 /// The places of [`PLACES`] a statement writes.
 fn places_written(stmt: &MicroStmt) -> &'static [&'static str] {
     match stmt {
@@ -249,6 +254,8 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
         eprintln!("skip: this processor has no AVX2 — nothing was checked");
         return;
     }
+    // Some processors run the multiply-adds of four operands without saying they have them; the others stop at one.
+    let fma4 = std::arch::x86_64::__cpuid(0x8000_0001).ecx & 1 << 16 != 0;
     let arch = X64::new();
     let mut processor = Processor::new();
     // Lanes at the ends of their ranges, of both signs, equal and unequal; bytes that
@@ -273,6 +280,9 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
         State { xmm0: a, xmm1: b, rax: 0x1111_2222_3333_4444, rcx: 0x5555_6666_f777_8889, rdx: 3, flags: 0, memory }
     });
     for (code, (mnemonic, written)) in vector_instructions(&arch) {
+        if !fma4 && of_four_operands(&code) {
+            continue;
+        }
         let run = processor.load(&code);
         let ends = starts.map(&run);
         for (place, tail, of) in PLACES {
