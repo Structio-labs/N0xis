@@ -1,0 +1,6 @@
+why = "A frame of a page or more is taken by a size in a register (`mov eax,0x2000; call probe; sub rsp,rax`): with the number not followed there, its slots are counted from a pointer of no known depth, and a store through it does not reach a read through the frame pointer."
+package = "n0xis-core"
+target = "lib"
+test = "frame::tests::a_frame_a_known_probe_gives_the_size_of_is_measured_from_entry"
+message = "the frame is counted from a register"
+breaks = ["crates/n0xis-core/src/ssa.rs: Moves<'b>::of"]

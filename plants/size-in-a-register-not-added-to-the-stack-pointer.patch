@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/ssa.rs b/crates/n0xis-core/src/ssa.rs
+index de0ee6c..045b680 100644
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1562,7 +1562,6 @@ impl<'b> Moves<'b> {
+             let MicroStmt::Assign { dst, value } = &s.stmt else { continue };
+             match (split.bare(value), crate::optimize::fold_once(value)) {
+                 (MicroExpr::Const { value, .. }, _) => _ = known.insert(dst, *value),
+-                (_, Some(MicroExpr::Const { value, .. })) => _ = known.insert(dst, value),
+                 (MicroExpr::Var(from), _) => copies.push((dst, from)),
+                 _ => {}
+             }
