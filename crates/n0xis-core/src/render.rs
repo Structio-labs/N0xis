@@ -698,12 +698,17 @@ pub(crate) fn is_flags_var(name: &str) -> bool {
 impl RenderNames {
     /// A move of the stack pointer ([`crate::frame::SlotNames::is_move`]), the frame's own
     /// arithmetic. A *dynamic* one (`sp = sp - rax`, an `alloca`) is a real statement and
-    /// is not matched, and neither is one to a version the text gives as a variable.
+    /// is not matched, and neither is one to a version the text gives as a variable. What
+    /// only such moves read is theirs.
     fn is_frame_bookkeeping(&self, dst: &str, value: &MicroExpr) -> bool {
         let Some(sp) = self.stack_var.as_deref() else { return false };
         let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
-        !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp)
+        !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp) || self.slots.is_spent(dst) && !has_call(value)
     }
+}
+
+fn has_call(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).into_iter().any(has_call)
 }
 
 /// Recognize `base + k` (or bare `base`), the one address shape stack locals

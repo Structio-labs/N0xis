@@ -616,6 +616,9 @@ pub(crate) struct SlotNames {
     /// Versions at a known place that a merge joins into one of those. Where the merge
     /// has one name with them, what they are is what it starts from.
     joined: HashSet<String>,
+    /// Versions of other registers that only moves of the stack pointer read, moves the
+    /// text does not give: the size a probe was handed, the `r11` a frame is left through.
+    spent: HashSet<String>,
 }
 
 impl SlotNames {
@@ -763,6 +766,7 @@ impl SlotNames {
                 crate::optimize::walk_expr_vars(c, &mut |v| work.push(v));
             }
         }
+        let read: HashSet<&str> = work.iter().copied().collect();
         let (mut said, mut joined): (HashSet<String>, HashSet<String>) = Default::default();
         while let Some(v) = work.pop() {
             if root(v) == sp && self.offset(v, 0).is_none() && said.insert(v.to_string()) {
@@ -773,6 +777,10 @@ impl SlotNames {
                 work.extend(from);
             }
         }
+        let (shown, hidden): (Vec<_>, Vec<_>) = defs.iter().filter(|(dst, _)| !merges.contains(*dst)).partition(|(dst, _)| said.contains(**dst));
+        let shown: HashSet<&str> = shown.into_iter().flat_map(|(_, from)| from).copied().collect();
+        let spent = hidden.into_iter().flat_map(|(_, from)| from).filter(|v| root(v) != sp && !read.contains(*v) && !shown.contains(*v));
+        self.spent = spent.map(|v| v.to_string()).collect();
         self.said = said;
         self.joined = joined;
         self
@@ -789,6 +797,11 @@ impl SlotNames {
     /// are addresses, and their moves by a constant are not shown.
     pub(crate) fn is_said(&self, sp_version: &str) -> bool {
         self.said.contains(sp_version)
+    }
+
+    /// Is this a version nothing but the frame's own arithmetic reads?
+    pub(crate) fn is_spent(&self, version: &str) -> bool {
+        self.spent.contains(version)
     }
 
     /// Is this what a variable of the text starts from, where the two have one name?
@@ -1441,7 +1454,8 @@ mod tests {
         code.push(0xc3); // the probe: ret
         let text = printed(code, DecompStyle::Ssa);
         assert!(!text.contains("rsp") && !text.contains("rbp"), "the frame is counted from a register: {text}");
-        assert!(text.contains("return rdx") || text.contains("return a"), "the slot read from rbp is not the one written from rsp: {text}");
+        assert!(text.contains("return rdx"), "the slot read from rbp is not the one written from rsp: {text}");
+        assert!(!text.contains("0x2000"), "the size of the frame is a statement of the program: {text}");
     }
 
     /// The slot read in a block only an unread `jmp rax` leads to, from a frame of 0x28
