@@ -266,9 +266,10 @@ pub(crate) fn returns(cfg: &CfgArtifact, noreturn: &HashSet<Va>, pointer_tails: 
                     return Returns::Yes;
                 }
             }
-            // Proven non-returning — this path dead-ends here, follow no edge. A
-            // trap is the same: it does not fall through.
-            "call-noreturn" | "trap" => {}
+            // Proven non-returning: this path ends here, a trap's too, unless the function
+            // catches what the call throws. The edge to its landing pad is all that leaves
+            // such a block, and the pad may well return.
+            "call-noreturn" | "trap" => stack.extend(b.successors.iter().filter_map(|s| by_start.get(&s.to.0))),
             // Internal edge: keep walking, but any successor we cannot place in
             // this function's own block set leaves the analyzed window, so we
             // cannot rule out a return down that path.
@@ -501,6 +502,51 @@ mod tests {
 
         let art = propagate_noreturn(&ctx, &[Va(0x1000), Va(0x2000)], 64);
         assert!(art.noreturn.is_empty(), "a tail-call to a returning function must not be flagged: {:?}", art.noreturn);
+    }
+
+    /// `call __cxa_throw`, and the function's own handler: `mov eax,1; ret`, or a cleanup
+    /// that goes on unwinding. The caller of the first gets its result back; asked on its
+    /// own ([`crate::callee::never_returns`]) and by the fixpoint alike.
+    #[test]
+    fn a_function_that_catches_what_it_throws_returns() {
+        struct SysV(Snapshot);
+        impl n0xis_sources::MemorySource for SysV {
+            fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, n0xis_sources::SourceError> {
+                self.0.read(va, len)
+            }
+            fn contains(&self, va: Va) -> bool {
+                self.0.contains(va)
+            }
+            fn label(&self) -> String {
+                self.0.label()
+            }
+            fn identity(&self) -> Option<n0xis_sources::SourceId> {
+                self.0.identity()
+            }
+            fn abi_name(&self) -> &'static str {
+                "sysv"
+            }
+        }
+        let named = |va: u64, name: &str| Symbol { va: Va(va), module: "libstdc++".into(), name: name.into(), kind: SymKind::Export };
+        let returns = |pad: &[u8]| {
+            let mut f = vec![0x48, 0x83, 0xec, 0x08]; // sub rsp, 8
+            f.extend(call_then(0x1004, 0x9000, pad));
+            let end = f.len() as u64;
+            let source = SysV(Snapshot::builder().region(Va(0x1000), f).symbol(named(0x9000, "__cxa_throw")).symbol(named(0x9100, "_Unwind_Resume")).build());
+            let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1009), landing_pad: Va(0x1009), pushed_arguments: false }];
+            let arch = X64::new();
+            // An unwind table that names a handler states the function's end too, and the
+            // handler lies past the last instruction any branch reaches.
+            let stated = crate::origin::fdes(&[(Va(0x1000), Va(0x1000 + end))]);
+            let ctx = Ctx::new(&source, &arch).with_symbols(&source.0).with_eh(&eh).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let cfg = CfgPass.run(&ctx, CfgInput { start: Va(0x1000), max_bytes: end as usize, auto_end: true }).expect("a graph");
+            assert_eq!(cfg.blocks[0].terminator, "call-noreturn");
+            (function_returns(&cfg, &HashSet::new()), !crate::callee::never_returns(&ctx, Va(0x1000)))
+        };
+        // mov eax,1; add rsp,8; ret
+        assert_eq!(returns(&[0xb8, 1, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3]), (true, true));
+        let resume = call_then(0x1009, 0x9100, &[]);
+        assert_eq!(returns(&resume), (false, false), "a cleanup that goes on unwinding gives nothing back");
     }
 
     #[test]

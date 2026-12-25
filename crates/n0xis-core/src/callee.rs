@@ -1866,6 +1866,8 @@ struct FlowBlock {
     calls: Vec<Va>,
     /// It calls something, named or not.
     calls_out: bool,
+    /// Where what it calls may throw to, whether or not it comes back itself.
+    pads: Vec<usize>,
     exit: FlowExit,
 }
 
@@ -1910,6 +1912,7 @@ fn flow_of(ctx: &Ctx, id: &str, va: Va) -> Option<Flow> {
                         .filter_map(|c| c.target)
                         .collect(),
                     calls_out: b.insns.iter().any(|i| i.flow == n0xis_arch::InsnKind::Call),
+                    pads: b.successors.iter().filter(|s| s.kind == crate::ir::EH_EDGE).filter_map(|s| by_start.get(&s.to.0).copied()).collect(),
                     exit: match b.terminator.as_str() {
                         "ret" => FlowExit::Returns,
                         "call-noreturn" | "trap" => FlowExit::Ends,
@@ -1987,6 +1990,7 @@ fn walk_flow(ctx: &Ctx, id: &str, entry: usize, flow: &[FlowBlock], depth: u8) -
         }
         seen[i] = true;
         let b = &flow[i];
+        free.extend(b.pads.iter().copied().filter(|p| !seen[*p]));
         if !ask && !b.calls.is_empty() {
             with_calls.push(i);
             continue;
