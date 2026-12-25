@@ -34,12 +34,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// `(compiler, source, output, the class the fixture plants)`
@@ -50,10 +45,6 @@ const DIALECTS: &[(&str, &str, &str, &str)] = &[
 
 #[test]
 fn both_msvc_rtti_dialects_are_read() {
-    if !n0xis_exe().exists() {
-        eprintln!("rtti dialects: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let tmp = std::env::temp_dir().join(format!("n0xis_rtti_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
 

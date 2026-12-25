@@ -40,12 +40,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn have(tool: &str) -> bool {
@@ -159,7 +154,7 @@ fn compare_extents(binary: &Path) -> Result<usize, Vec<String>> {
 
 #[test]
 fn recovered_function_extents_equal_the_images_own_unwind_table() {
-    if !n0xis_exe().exists() || !have("objdump") || !have("gcc") {
+    if !have("objdump") || !have("gcc") {
         eprintln!("extents: skipping — n0xis, objdump or gcc unavailable, so nothing was checked");
         return;
     }
@@ -263,7 +258,7 @@ fn discover_starts(binary: &Path, arch: Option<&str>) -> Option<std::collections
 #[test]
 fn discover_decodes_the_isa_the_header_declares() {
     let cc = "aarch64-linux-gnu-gcc";
-    if !n0xis_exe().exists() || !have("nm") || !have(cc) {
+    if !have("nm") || !have(cc) {
         eprintln!("arch-from-header: skipping — n0xis, nm or {cc} unavailable, so nothing was checked");
         return;
     }
@@ -317,7 +312,7 @@ fn discover_decodes_the_isa_the_header_declares() {
 
 #[test]
 fn every_exported_function_appears_in_the_function_list() {
-    if !n0xis_exe().exists() || !have("nm") || !have("gcc") {
+    if !have("nm") || !have("gcc") {
         eprintln!("exports: skipping — n0xis, nm or gcc unavailable, so nothing was checked");
         return;
     }

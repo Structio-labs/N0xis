@@ -21,12 +21,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// `mov eax,1`, the invalid `06`, `mov eax,2`, `ret`, and the first two bytes
@@ -41,10 +36,6 @@ const OBJDUMP: [(u64, usize); 4] = [(0x401000, 5), (0x401005, 1), (0x401006, 5),
 
 fn disasm(count: usize) -> Option<Value> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return None;
-    }
     let hex: Vec<String> = BYTES.iter().map(|b| format!("{b:02x}")).collect();
     let out = support::isolated(Command::new(&exe))
         .args(["disasm", "--arch", "x64", "--bytes", &hex.join(" "), "--addr", &format!("{AT:#x}"), "--count", &count.to_string()])

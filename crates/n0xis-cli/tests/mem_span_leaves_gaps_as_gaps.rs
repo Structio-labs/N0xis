@@ -18,12 +18,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn fixture(relative: &str) -> PathBuf {
@@ -101,9 +96,6 @@ fn project(tag: &str) -> PathBuf {
 
 #[test]
 fn a_window_across_gaps_reads_each_stretch_and_skips_each_gap() {
-    if !n0xis_exe().exists() {
-        return; // binary not built in this profile
-    }
     let cwd = project("gaps");
     // Starts in the gap before `.init`; `.plt` and `.text` touch, so they are one run.
     check(&cwd, ELF, 0xfc0, 0x200, &[
@@ -122,9 +114,6 @@ fn a_window_across_gaps_reads_each_stretch_and_skips_each_gap() {
 
 #[test]
 fn a_window_with_nothing_readable_says_none_was_read() {
-    if !n0xis_exe().exists() {
-        return;
-    }
     let cwd = project("empty");
     // Between `.rela.plt` (ends 0x6a0) and `.init` (0x1000) the image holds nothing.
     let got = span(&cwd, &fixture(ELF), 0x800, 0x100);
@@ -146,9 +135,6 @@ fn a_window_with_nothing_readable_says_none_was_read() {
 
 #[test]
 fn a_window_wider_than_the_limit_is_refused() {
-    if !n0xis_exe().exists() {
-        return;
-    }
     let cwd = project("wide");
     let got = span(&cwd, &fixture(ELF), 0x1000, 64 * 1024 + 1);
     assert_eq!(got["ok"], false, "{got}");

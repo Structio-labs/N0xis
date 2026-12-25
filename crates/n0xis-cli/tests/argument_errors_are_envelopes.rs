@@ -20,21 +20,11 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    // `target/<profile>/deps/<test>` → `target/<profile>/n0xis`
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn run(args: &[&str]) -> Option<(i32, String, String)> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return None;
-    }
     let out = support::isolated(Command::new(&exe)).args(args).output().expect("run n0xis");
     Some((
         out.status.code().unwrap_or(-1),

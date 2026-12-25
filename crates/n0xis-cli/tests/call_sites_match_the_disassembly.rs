@@ -38,12 +38,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn a_system_library() -> Option<String> {
@@ -131,7 +126,7 @@ fn callsites(binary: &str, at: u64) -> Option<BTreeSet<(u64, u64)>> {
 /// system C library, every in-range branch target a block start, none missing.**
 #[test]
 fn every_branch_target_inside_a_function_begins_a_block() {
-    if !n0xis_exe().exists() || Command::new("objdump").arg("--version").output().is_err() {
+    if Command::new("objdump").arg("--version").output().is_err() {
         eprintln!("blocks: skipping — n0xis or objdump unavailable, so nothing was checked");
         return;
     }
@@ -186,7 +181,7 @@ fn every_branch_target_inside_a_function_begins_a_block() {
 
 #[test]
 fn the_call_graph_holds_every_call_the_disassembly_shows_and_no_others() {
-    if !n0xis_exe().exists() || Command::new("objdump").arg("--version").output().is_err() {
+    if Command::new("objdump").arg("--version").output().is_err() {
         eprintln!("call sites: skipping — n0xis or objdump unavailable, so nothing was checked");
         return;
     }

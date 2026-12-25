@@ -21,13 +21,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    // `target/<profile>/deps/<test>` → `target/<profile>/n0xis`
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// Drive one `serve` session and collect one parsed envelope per input line,
@@ -41,10 +35,6 @@ fn serve(lines: &[&str]) -> Vec<Value> {
 /// falls back to.
 fn serve_in(cwd: Option<&std::path::Path>, lines: &[&str]) -> Vec<Value> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return Vec::new();
-    }
     let fixture = std::env::current_exe().expect("test exe");
     let mut cmd = support::isolated(Command::new(&exe));
     if let Some(dir) = cwd {
@@ -95,9 +85,6 @@ const SESSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60)
 #[test]
 fn the_banner_is_an_envelope_like_every_other_response() {
     let out = serve(&["doctor"]);
-    if out.is_empty() {
-        return; // binary not built in this profile
-    }
     let banner = &out[0];
     assert_eq!(banner["ok"], true, "the session opened: {banner}");
     assert_eq!(
@@ -111,9 +98,6 @@ fn the_banner_is_an_envelope_like_every_other_response() {
 fn a_session_command_inherits_the_file_it_was_started_with() {
     // THE POINT: no `--file` on the line. The session was started with one.
     let out = serve(&["module list"]);
-    if out.is_empty() {
-        return;
-    }
     assert!(out.len() >= 2, "banner plus one response, got {}", out.len());
     let resp = &out[1];
     assert_eq!(resp["ok"], true, "a line naming no source must use the session's image: {resp}");
@@ -126,9 +110,6 @@ fn a_command_that_takes_no_file_still_runs() {
     // source id `file`: `doctor` defines none, and must not start failing
     // because the session has one.
     let out = serve(&["doctor"]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], true, "{}", out[1]);
 }
 
@@ -139,9 +120,6 @@ fn a_command_that_takes_no_file_still_runs() {
 #[test]
 fn both_front_doors_onto_a_linear_disassembly_agree() {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        return;
-    }
     let fixture = std::env::current_exe().expect("test exe");
     let f = fixture.to_string_lossy().to_string();
     let run = |args: Vec<String>| -> Value {
@@ -172,9 +150,6 @@ fn both_front_doors_onto_a_linear_disassembly_agree() {
 #[test]
 fn a_bad_line_reports_its_own_error_and_the_session_continues() {
     let out = serve(&["this is not a command", "doctor"]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], false);
     assert_eq!(out[1]["error"]["code"], "parse-error");
     let msg = out[1]["error"]["message"].as_str().unwrap_or_default();
@@ -188,9 +163,6 @@ fn a_bad_line_reports_its_own_error_and_the_session_continues() {
 #[test]
 fn the_banner_lists_the_request_forms_the_session_reads() {
     let out = serve(&["doctor"]);
-    if out.is_empty() {
-        return;
-    }
     let formats = out[0]["data"]["request_formats"].as_array().cloned().unwrap_or_default();
     assert!(formats.iter().any(|f| f == "json-argv"), "{}", out[0]);
     assert!(formats.iter().any(|f| f == "text"), "{}", out[0]);
@@ -199,9 +171,6 @@ fn the_banner_lists_the_request_forms_the_session_reads() {
 #[test]
 fn a_json_argv_request_runs_like_its_text_form() {
     let out = serve(&[r#"["module","list"]"#]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], true, "a JSON request inherits the session's file too: {}", out[1]);
     assert_eq!(out[1]["meta"]["schema"], "n0xis.module.list.v1");
 }
@@ -215,9 +184,6 @@ fn a_json_argv_argument_arrives_exactly_as_sent() {
     let arg = r#"say "hi" \ back"#;
     let line = serde_json::to_string(&["doctor", arg]).expect("encode");
     let out = serve(&[&line]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], false, "{}", out[1]);
     assert_eq!(out[1]["error"]["code"], "parse-error");
     let msg = out[1]["error"]["message"].as_str().unwrap_or_default();
@@ -227,9 +193,6 @@ fn a_json_argv_argument_arrives_exactly_as_sent() {
 #[test]
 fn a_malformed_json_request_is_reported_and_the_session_continues() {
     let out = serve(&[r#"["doctor","#, "doctor"]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], false);
     assert_eq!(out[1]["error"]["code"], "bad-command");
     assert_eq!(out[2]["ok"], true, "one bad line does not end the session");
@@ -278,9 +241,6 @@ fn a_find_pattern_in_a_session_searches_the_session_image() {
     let dir = decoy_project("find");
     let out = serve_in(Some(&dir), &[&line]);
     let _ = std::fs::remove_dir_all(&dir);
-    if out.is_empty() {
-        return;
-    }
     let resp = &out[1];
     assert_eq!(resp["ok"], true, "{resp}");
     assert_eq!(
@@ -299,9 +259,6 @@ fn inline_bytes_in_a_session_are_still_the_source() {
     let dir = decoy_project("disasm");
     let out = serve_in(Some(&dir), &[r#"["disasm","--bytes","48 89 c8 c3","--addr","0x1000","--count","2"]"#]);
     let _ = std::fs::remove_dir_all(&dir);
-    if out.is_empty() {
-        return;
-    }
     let resp = &out[1];
     assert_eq!(resp["ok"], true, "inline bytes must be read, not merged with the session file: {resp}");
     assert_eq!(resp["meta"]["source"], "bytes@0x1000", "the source is the inline bytes: {resp}");
@@ -330,9 +287,6 @@ fn a_note_saved_in_a_session_is_the_content_given() {
         &[r#"["dump","save","--name","t","--kind","note","--content","hello"]"#, r#"["dump","show","--name","t","--kind","note"]"#],
     );
     let _ = std::fs::remove_dir_all(&dir);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], true, "{}", out[1]);
     assert_eq!(out[2]["ok"], true, "{}", out[2]);
     assert_eq!(out[2]["data"]["content"], "hello", "the note holds what was given, not the session's image: {}", out[2]);
@@ -347,9 +301,6 @@ fn a_file_named_to_dump_save_in_a_session_is_the_one_stored() {
     let save = serde_json::to_string(&["dump", "save", "--name", "u", "--kind", "note", "--file", &payload.to_string_lossy()]).expect("encode");
     let out = serve_in(Some(&dir), &[&save, r#"["dump","show","--name","u","--kind","note"]"#]);
     let _ = std::fs::remove_dir_all(&dir);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out[1]["ok"], true, "{}", out[1]);
     assert_eq!(out[2]["data"]["content"], "planted payload, not the session image", "{}", out[2]);
 }
@@ -368,9 +319,6 @@ fn dump_save_with_no_payload_in_a_session_is_refused_and_the_session_continues()
     );
     let stored = dir.join(".n0x/dumps/note/v.txt").exists();
     let _ = std::fs::remove_dir_all(&dir);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out.len(), 4, "banner plus one answer per request — none went unanswered: {out:?}");
     assert_eq!(out[1]["ok"], false, "{}", out[1]);
     assert_eq!(out[1]["error"]["code"], "stdin-is-session-channel", "{}", out[1]);
@@ -387,9 +335,6 @@ fn dump_save_with_no_payload_in_a_session_is_refused_and_the_session_continues()
 #[test]
 fn a_pause_for_the_operator_in_a_session_is_refused_before_it_attaches() {
     let out = serve(&[r#"["locate","by-transition","--pid","1","--save-as","x"]"#, r#"["module","list"]"#]);
-    if out.is_empty() {
-        return;
-    }
     assert_eq!(out.len(), 3, "banner plus one answer per request: {out:?}");
     assert_eq!(out[1]["ok"], false, "{}", out[1]);
     assert_eq!(out[1]["error"]["code"], "stdin-is-session-channel", "refused for the stdin read, before any attach: {}", out[1]);

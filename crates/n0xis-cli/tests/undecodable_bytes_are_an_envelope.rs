@@ -18,22 +18,12 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    // `target/<profile>/deps/<test>` → `target/<profile>/n0xis`
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// The envelope a command printed, or a panic naming what came out instead.
 fn envelope(args: &[&str]) -> Option<Value> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return None;
-    }
     let out = support::isolated(Command::new(&exe)).args(args).output().expect("run n0xis");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);

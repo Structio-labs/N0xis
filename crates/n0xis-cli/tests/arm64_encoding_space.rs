@@ -48,12 +48,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// A deterministic word sequence — the same every run, so a number that moves
@@ -108,7 +103,7 @@ const MISSES_REAL_MAX: usize = 7; // of 600, this test's own sample
 
 #[test]
 fn the_arm64_decoders_validity_gap_does_not_grow() {
-    if !n0xis_exe().exists() || Command::new("llvm-mc").arg("--version").output().is_err() {
+    if Command::new("llvm-mc").arg("--version").output().is_err() {
         eprintln!("encoding space: skipping — n0xis or llvm-mc unavailable, so nothing was checked");
         return;
     }

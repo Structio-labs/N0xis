@@ -39,12 +39,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// Verbs that change something — a file, the project, the machine. Skipped by
@@ -160,10 +155,6 @@ fn a_system_library() -> Option<String> {
 
 #[test]
 fn no_command_panics_with_overflow_checks_on() {
-    if !n0xis_exe().exists() {
-        eprintln!("panic sweep: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let tmp = std::env::temp_dir().join(format!("n0xis_panics_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let shape = tmp.join("sysv.so");

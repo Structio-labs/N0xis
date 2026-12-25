@@ -38,12 +38,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join("n0xis")
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 #[derive(Clone, Copy)]
@@ -189,7 +184,7 @@ fn compare(path: &Path, cwd: &Path, encoding: Encoding) -> Tally {
 
 #[test]
 fn strings_agree_with_binutils_on_the_systems_images() {
-    if Command::new("strings").arg("--version").output().is_err() || !n0xis_exe().exists() {
+    if Command::new("strings").arg("--version").output().is_err() {
         eprintln!("SKIPPED: no binutils strings, or no n0xis binary");
         return;
     }

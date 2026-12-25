@@ -40,12 +40,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// `objdump -d`'s view: address → byte length.
@@ -199,10 +194,6 @@ fn is_alias(llvm: &str, ours: &str) -> bool {
 /// in it as a new sample to explain, not as a regression to revert.
 #[test]
 fn the_arm64_decoder_names_the_same_instructions_as_llvm() {
-    if !n0xis_exe().exists() {
-        eprintln!("arm64-vs-llvm: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     for tool in ["clang", "llvm-objdump", "llvm-objcopy"] {
         if Command::new(tool).arg("--version").output().is_err() {
             eprintln!("arm64-vs-llvm: skipping — `{tool}` is not installed, so nothing was checked");
@@ -310,10 +301,6 @@ fn the_arm64_decoder_names_the_same_instructions_as_llvm() {
 
 #[test]
 fn the_decoder_reads_the_same_instruction_stream_as_an_independent_disassembler() {
-    if !n0xis_exe().exists() {
-        eprintln!("decoder-vs-objdump: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     if Command::new("objdump").arg("--version").output().is_err() {
         eprintln!("decoder-vs-objdump: skipping — objdump is not installed, so nothing was checked");
         return;

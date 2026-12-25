@@ -20,12 +20,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn run(cwd: &std::path::Path, args: &[&str]) -> Value {
@@ -35,9 +30,6 @@ fn run(cwd: &std::path::Path, args: &[&str]) -> Value {
 
 #[test]
 fn only_a_listed_variable_takes_a_name_and_only_a_param_or_local_a_type() {
-    if !n0xis_exe().exists() {
-        return; // binary not built in this profile
-    }
     let project = std::env::temp_dir().join(format!("n0xis-annotate-var-{}", std::process::id()));
     std::fs::create_dir_all(project.join(".n0x")).expect("temp project");
     let fixture = std::env::current_exe().expect("test exe");

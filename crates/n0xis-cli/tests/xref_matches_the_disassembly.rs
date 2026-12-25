@@ -30,12 +30,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn a_system_library() -> Option<String> {
@@ -106,7 +101,7 @@ fn refs_to(binary: &str, target: u64) -> Option<BTreeSet<u64>> {
 
 #[test]
 fn every_caller_the_disassembly_shows_is_in_the_cross_reference_and_no_others() {
-    if !n0xis_exe().exists() || Command::new("objdump").arg("--version").output().is_err() {
+    if Command::new("objdump").arg("--version").output().is_err() {
         eprintln!("xref: skipping — n0xis or objdump unavailable, so nothing was checked");
         return;
     }

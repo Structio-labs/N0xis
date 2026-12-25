@@ -34,12 +34,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn tool(name: &str) -> bool {
@@ -114,7 +109,7 @@ fn recovered_offsets(binary: &Path, at: u64) -> BTreeSet<u64> {
 
 #[test]
 fn no_recovered_struct_field_is_one_the_source_does_not_have() {
-    if !n0xis_exe().exists() || !tool("gcc") || !tool("objdump") || !tool("nm") {
+    if !tool("gcc") || !tool("objdump") || !tool("nm") {
         eprintln!("fields: skipping — n0xis, gcc, objdump or nm unavailable, so nothing was checked");
         return;
     }

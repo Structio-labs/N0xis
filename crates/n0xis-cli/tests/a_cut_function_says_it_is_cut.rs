@@ -20,12 +20,7 @@ use serde_json::{Value, json};
 mod support;
 
 fn n0xis_exe() -> std::path::PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn planted() -> String {
@@ -40,10 +35,6 @@ fn planted() -> String {
 
 fn tool(args: &[&str]) -> Option<Value> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return None;
-    }
     let out = support::isolated(Command::new(&exe)).args(args).output().expect("run n0xis");
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not one JSON object ({e}): {}", String::from_utf8_lossy(&out.stdout)));
     assert_eq!(v["ok"], Value::Bool(true), "{v}");

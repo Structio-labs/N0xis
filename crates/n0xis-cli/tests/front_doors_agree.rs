@@ -39,12 +39,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// One question, asked two ways. `cli` is the subcommand and its flags; `cap`
@@ -126,10 +121,6 @@ fn build_target(dir: &Path) -> Option<PathBuf> {
 
 #[test]
 fn a_command_gives_the_same_answer_through_the_cli_and_the_registry() {
-    if !n0xis_exe().exists() {
-        eprintln!("front doors: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let tmp = std::env::temp_dir().join(format!("n0xis_doors_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let Some(target) = build_target(&tmp) else { return };

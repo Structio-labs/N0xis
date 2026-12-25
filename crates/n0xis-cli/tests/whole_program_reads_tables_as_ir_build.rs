@@ -25,12 +25,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn run(cwd: &Path, args: &[&str]) -> Value {
@@ -52,9 +47,6 @@ fn cases_at(graph: &Value, at: &str) -> Option<usize> {
 
 #[test]
 fn analyze_reads_a_table_where_ir_build_does() {
-    if !n0xis_exe().exists() {
-        return; // binary not built in this profile
-    }
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/switch-bases/tables.so");
     let fixture = fixture.to_str().expect("utf-8 path");
 

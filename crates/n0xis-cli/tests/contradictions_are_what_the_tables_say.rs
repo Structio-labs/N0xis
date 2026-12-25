@@ -46,12 +46,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn hex(s: &str) -> Option<u64> {
@@ -616,10 +611,6 @@ fn pdb_targets(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn every_contradiction_is_in_the_tables_and_every_one_there_is_reported() {
-    if !n0xis_exe().exists() {
-        eprintln!("contradictions tables: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     for t in ["objdump", "readelf", "llvm-readobj", "llvm-pdbutil", "wasm-objdump"] {
         if Command::new(t).arg("--version").output().is_err() {
             eprintln!("contradictions tables: skipping — {t} is not installed");

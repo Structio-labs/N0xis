@@ -51,12 +51,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn hex(s: &str) -> Option<u64> {
@@ -394,10 +389,6 @@ fn build_targets(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn every_table_why_names_states_what_it_is_cited_for() {
-    if !n0xis_exe().exists() {
-        eprintln!("why tables: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     for t in ["objdump", "llvm-readobj", "llvm-nm", "wasm-objdump"] {
         if Command::new(t).arg("--version").output().is_err() {
             eprintln!("why tables: skipping — {t} is not installed");

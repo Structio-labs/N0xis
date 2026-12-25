@@ -35,12 +35,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// An answer that cannot honestly be empty on this target, and the field that
@@ -115,10 +110,6 @@ fn build_target(dir: &Path) -> Option<PathBuf> {
 
 #[test]
 fn no_operation_reports_success_with_an_empty_answer() {
-    if !n0xis_exe().exists() {
-        eprintln!("empty-answer sweep: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let tmp = std::env::temp_dir().join(format!("n0xis_empty_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let Some(target) = build_target(&tmp) else { return };
@@ -191,10 +182,6 @@ const MUST_ANSWER_ON_A_MODULE: &[(&str, MustAnswer)] = &[
 
 #[test]
 fn no_operation_on_a_module_reports_success_with_an_empty_answer() {
-    if !n0xis_exe().exists() {
-        eprintln!("empty-answer sweep: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../n0xis-wasm/tests/fixtures");
     let mut silent = Vec::new();
     for (stem, m) in MUST_ANSWER_ON_A_MODULE {

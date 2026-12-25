@@ -23,12 +23,7 @@ use serde_json::{Value, json};
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 /// What a fresh process answers.
@@ -44,9 +39,6 @@ fn answer(v: &Value) -> (Value, Value, Value) {
 
 #[test]
 fn a_file_is_not_answered_from_another_file_of_the_same_name() {
-    if !n0xis_exe().exists() {
-        return; // binary not built in this profile
-    }
     let root = std::env::temp_dir().join(format!("n0xis-same-name-{}", std::process::id()));
     for dir in ["A", "B", ".n0x"] {
         std::fs::create_dir_all(root.join(dir)).expect("scratch project");

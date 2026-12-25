@@ -24,12 +24,7 @@ use serde_json::Value;
 mod support;
 
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -50,10 +45,6 @@ fn flags_at(va: u64) -> String {
 
 fn note(args: &[&str]) -> Option<Option<String>> {
     let exe = n0xis_exe();
-    if !exe.exists() {
-        eprintln!("skipping: {} not built", exe.display());
-        return None;
-    }
     let dir = std::env::temp_dir().join(format!("n0xis-outside-code-{}-{}", std::process::id(), args[0]));
     std::fs::create_dir_all(dir.join(".n0x")).expect("project dir");
     let out = support::isolated(Command::new(&exe)).current_dir(&dir).args(args).output().expect("run n0xis");

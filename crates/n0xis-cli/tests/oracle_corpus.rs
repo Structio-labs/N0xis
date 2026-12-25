@@ -43,12 +43,7 @@ fn oracle_dir() -> PathBuf {
 
 #[cfg(feature = "oracle")]
 fn n0xis_exe() -> PathBuf {
-    let mut p = std::env::current_exe().expect("test exe");
-    p.pop();
-    if p.ends_with("deps") {
-        p.pop();
-    }
-    p.join(if cfg!(windows) { "n0xis.exe" } else { "n0xis" })
+    env!("CARGO_BIN_EXE_n0xis").into()
 }
 
 fn expect_json() -> Value {
@@ -276,10 +271,6 @@ fn signature_at(binary: &Path, va: &str) -> Option<String> {
 #[cfg(feature = "oracle")]
 #[test]
 fn the_oracle_corpus_answers_what_it_was_built_to_answer() {
-    if !n0xis_exe().exists() {
-        eprintln!("oracle: skipping — {} is not built", n0xis_exe().display());
-        return;
-    }
     let doc = expect_json();
     let tmp = std::env::temp_dir().join(format!("n0xis_oracle_{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
