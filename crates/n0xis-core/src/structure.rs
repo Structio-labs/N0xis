@@ -16,7 +16,8 @@
 //! Anything this pass can't classify (irreducible CFG, missing ipdom, …)
 //! falls back to a plain `goto block_N;`, same as v0 — sound over pretty.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use n0xis_arch::{BinOp, MicroExpr, MicroStmt, Bits, JUMP_TARGET_VAR};
 
@@ -116,7 +117,8 @@ struct Ctx<'a> {
     loop_back_edges: &'a HashMap<usize, Vec<usize>>,
     loop_exit: &'a HashMap<usize, Option<usize>>,
     body_lines: &'a [Vec<String>],
-    conds: &'a [Option<MicroExpr>],
+    /// By the block that jumps through the table.
+    switch_indexes: &'a HashMap<usize, SwitchIndex>,
     /// The statements behind `body_lines`, for what a block's text does not say.
     blocks: &'a [SsaBlock],
     visited: Vec<bool>,
@@ -164,14 +166,14 @@ fn pad(indent: usize) -> String {
 }
 
 fn cond_text(ctx: &Ctx, n: usize) -> String {
-    match &ctx.conds[n] {
+    match &ctx.blocks[n].condition {
         Some(e) => render_condition(e, ctx.names),
         None => "/*?*/".to_string(),
     }
 }
 
 fn negated_cond_text(ctx: &Ctx, n: usize) -> String {
-    match &ctx.conds[n] {
+    match &ctx.blocks[n].condition {
         Some(e) => render_condition(&negate_condition(e), ctx.names),
         None => "/*?*/".to_string(),
     }
@@ -624,8 +626,8 @@ fn try_short_circuit(ctx: &Ctx, n: usize, cond_a: &str, t: usize, f: usize) -> O
 
     // `cond_a op b`, `b` negated where the guard's other arm is the shared one.
     let joined = |op: BinOp, b: usize, negated: bool| -> Folded {
-        let cond_b = ctx.conds[b].as_ref().map(|e| if negated { negate_condition(e) } else { e.clone() });
-        if let (Some(ea), Some(eb)) = (&ctx.conds[n], &cond_b)
+        let cond_b = ctx.blocks[b].condition.as_ref().map(|e| if negated { negate_condition(e) } else { e.clone() });
+        if let (Some(ea), Some(eb)) = (&ctx.blocks[n].condition, &cond_b)
             && let Some(one) = join_float_relations(op, ea, eb)
         {
             return Folded::One(one);
@@ -671,16 +673,40 @@ struct SwitchIndex {
 /// its index in a few moves; a chain longer than this is not a table read.
 const MAX_DISPATCH_DEFS: usize = 8;
 
-/// The index a dispatch reads its table with, from the address it jumps to.
+/// The index each dispatch reads its table with, from the address it jumps to, by the block
+/// that jumps.
 ///
 /// `SwitchDispatch::index_reg` names a register, and a name is not a value:
 /// `and $7,%edi; ...; jmp *(%rdx,%rdi,8)` printed `switch (rdi)` beside a correct
 /// `rdi.1`, and the reader took the unmasked parameter. The IR keeps the jump's
 /// address, so the operand the table is scaled by is the version the machine uses.
-fn switch_index(ctx: &Ctx, n: usize, sw: &crate::switch::ResolvedSwitch) -> Option<SwitchIndex> {
-    let defs = definitions(ctx.blocks);
-    let index = rebase(ctx, table_index(ctx.blocks, &defs, n, sw)?, &defs);
-    names_hold(ctx, n, &index.value).then_some(index)
+///
+/// Found for all of them at once: each asks what the whole function assigns, and gathered
+/// again for each of 314 tables that took minutes.
+fn switch_indexes(cfg: &CfgArtifact, blocks: &[SsaBlock], pred: &[Vec<usize>], names: &RenderNames) -> HashMap<usize, SwitchIndex> {
+    let read: Vec<(usize, &crate::switch::ResolvedSwitch)> = (0..blocks.len())
+        .filter(|&n| cfg.blocks[n].successors.iter().any(|s| s.kind == "switch-case"))
+        .filter_map(|n| Some((n, switch_of(cfg, n).filter(|s| s.resolved && !s.cases.is_empty())?)))
+        .collect();
+    if read.is_empty() {
+        return HashMap::new();
+    }
+    let written = Written { blocks, names, defs: definitions(blocks), writes: OnceCell::new() };
+    read.into_iter()
+        .filter_map(|(n, sw)| {
+            let index = rebase(&written, table_index(blocks, &written.defs, n, sw)?);
+            names_hold(blocks, pred, names, n, &index.value).then_some((n, index))
+        })
+        .collect()
+}
+
+/// What a whole function assigns, gathered once.
+struct Written<'a> {
+    blocks: &'a [SsaBlock],
+    names: &'a RenderNames,
+    defs: HashMap<&'a str, &'a MicroExpr>,
+    /// How many times each printed name is written.
+    writes: OnceCell<HashMap<String, usize>>,
 }
 
 /// What only a table's dispatch reads, where the body prints a `switch` on the table's index
@@ -691,22 +717,15 @@ fn switch_index(ctx: &Ctx, n: usize, sw: &crate::switch::ResolvedSwitch) -> Opti
 /// the rest: of the table, or of a value nothing then uses. A name a phi left is
 /// assigned by a copy on each way in, and all of them go; a statement that does more than give
 /// a value stays, see [`gives_only_a_value`].
-fn targets_a_switch_replaced<'a>(ctx: &Ctx<'a>) -> BTreeSet<&'a str> {
+fn targets_a_switch_replaced<'a>(cfg: &CfgArtifact, blocks: &'a [SsaBlock], indexes: &HashMap<usize, SwitchIndex>) -> BTreeSet<&'a str> {
     let mut out = BTreeSet::new();
-    let selects: Vec<(usize, SwitchIndex)> = (0..ctx.blocks.len())
-        .filter(|&n| ctx.cfg.blocks[n].terminator == "ijmp" && ctx.cfg.blocks[n].successors.iter().any(|s| s.kind == "switch-case"))
-        .filter_map(|n| {
-            let sw = switch_of(ctx.cfg, n).filter(|s| s.resolved && !s.cases.is_empty())?;
-            Some((n, switch_index(ctx, n, sw)?))
-        })
-        .collect();
+    let selects: BTreeMap<usize, &SwitchIndex> = indexes.iter().filter(|&(&n, _)| cfg.blocks[n].terminator == "ijmp").map(|(&n, i)| (n, i)).collect();
     if selects.is_empty() {
         return out;
     }
-    let blocks: &'a [SsaBlock] = ctx.blocks;
-    let mut reads = reads_in_the_text(blocks, |n| !selects.iter().any(|&(s, _)| s == n));
+    let mut reads = reads_in_the_text(blocks, |n| !selects.contains_key(&n));
     // What each `switch` prints is read there, and nowhere in the blocks.
-    for (_, index) in &selects {
+    for index in selects.values() {
         crate::optimize::walk_expr_vars(&index.value, &mut |v| *reads.entry(v.to_string()).or_insert(0) += 1);
     }
     let mut defs: HashMap<&'a str, Vec<&'a MicroExpr>> = HashMap::new();
@@ -715,7 +734,7 @@ fn targets_a_switch_replaced<'a>(ctx: &Ctx<'a>) -> BTreeSet<&'a str> {
             defs.entry(dst).or_default().push(value);
         }
     }
-    let mut given_up: Vec<&'a MicroExpr> = selects.iter().filter_map(|&(n, _)| jump_target(&blocks[n])).collect();
+    let mut given_up: Vec<&'a MicroExpr> = selects.keys().filter_map(|&n| jump_target(&blocks[n])).collect();
     while let Some(value) = given_up.pop() {
         crate::optimize::walk_expr_vars(value, &mut |v| {
             if reads.get(v).copied().unwrap_or(0) == 0
@@ -869,22 +888,22 @@ fn table_index(blocks: &[SsaBlock], defs: &HashMap<&str, &MicroExpr>, n: usize, 
 /// Asked of the last write of the name, up a chain of single predecessors; past a join
 /// the name is what the coalescing gave it, which holds a version for as long as it is
 /// read.
-fn names_hold(ctx: &Ctx, n: usize, e: &MicroExpr) -> bool {
+fn names_hold(blocks: &[SsaBlock], pred: &[Vec<usize>], names: &RenderNames, n: usize, e: &MicroExpr) -> bool {
     let mut read = BTreeSet::new();
     crate::ssa::collect_expr_vars(e, &mut read);
     read.iter().all(|v| {
-        let shown = ctx.names.var_display(v);
+        let shown = names.var_display(v);
         let mut b = n;
-        for _ in 0..ctx.blocks.len() {
-            let block = &ctx.blocks[b];
+        for _ in 0..blocks.len() {
+            let block = &blocks[b];
             let last = block.stmts.iter().rev().find_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } if ctx.names.var_display(dst) == shown => Some(dst),
+                MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } if names.var_display(dst) == shown => Some(dst),
                 _ => None,
             });
-            if let Some(dst) = last.or_else(|| block.phis.iter().map(|p| &p.dst).find(|d| ctx.names.var_display(d) == shown)) {
+            if let Some(dst) = last.or_else(|| block.phis.iter().map(|p| &p.dst).find(|d| names.var_display(d) == shown)) {
                 return dst == v;
             }
-            match ctx.pred[b].as_slice() {
+            match pred[b].as_slice() {
                 [p] => b = *p,
                 _ => return true,
             }
@@ -1000,7 +1019,7 @@ fn index_of_address<'e>(addr: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>
 /// the subtraction done. Only over a name written once, so that it holds the same
 /// value here as where the subtraction read it; and only a positive amount, because
 /// a label below zero says nothing clearer than the index does.
-fn rebase(ctx: &Ctx, index: MicroExpr, defs: &HashMap<&str, &MicroExpr>) -> SwitchIndex {
+fn rebase(written: &Written, index: MicroExpr) -> SwitchIndex {
     let mut width: Option<(bool, Bits)> = None;
     let mut e = &index;
     for _ in 0..MAX_DISPATCH_DEFS {
@@ -1009,7 +1028,7 @@ fn rebase(ctx: &Ctx, index: MicroExpr, defs: &HashMap<&str, &MicroExpr>) -> Swit
                 width.get_or_insert((*signed, *bits));
                 e = expr;
             }
-            MicroExpr::Var(v) => match defs.get(v.as_str()) {
+            MicroExpr::Var(v) => match written.defs.get(v.as_str()) {
                 Some(def) => e = def,
                 None => break,
             },
@@ -1019,7 +1038,7 @@ fn rebase(ctx: &Ctx, index: MicroExpr, defs: &HashMap<&str, &MicroExpr>) -> Swit
                 let MicroExpr::Const { value, .. } = r.as_ref() else { break };
                 let k = if *op == BinOp::Sub { *value } else { -*value };
                 let MicroExpr::Var(from) = l.as_ref() else { break };
-                if k <= 0 || !written_once(ctx, from) {
+                if k <= 0 || !written.once(from) {
                     break;
                 }
                 let value = match width {
@@ -1034,25 +1053,28 @@ fn rebase(ctx: &Ctx, index: MicroExpr, defs: &HashMap<&str, &MicroExpr>) -> Swit
     SwitchIndex { value: index, subtracted: 0 }
 }
 
-/// Is `name` one value everywhere it is printed? Coalescing gives versions of a
-/// register one printed name when they do not overlap, and then a later write of
-/// that name changes what an earlier version's read would see.
-fn written_once(ctx: &Ctx, name: &str) -> bool {
-    let shown = ctx.names.var_display(name);
-    let writes = ctx
-        .blocks
-        .iter()
-        .flat_map(|b| {
-            let by_stmt = b.stmts.iter().filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
-                MicroStmt::Call { ret: Some(dst), .. } => Some(dst.as_str()),
-                _ => None,
-            });
-            b.phis.iter().map(|p| p.dst.as_str()).chain(by_stmt)
-        })
-        .filter(|dst| ctx.names.var_display(dst) == shown)
-        .count();
-    writes <= 1 && !(writes == 1 && name.ends_with(".0"))
+impl Written<'_> {
+    /// Is `name` one value everywhere it is printed? Coalescing gives versions of a
+    /// register one printed name when they do not overlap, and then a later write of
+    /// that name changes what an earlier version's read would see.
+    fn once(&self, name: &str) -> bool {
+        let writes = self.writes.get_or_init(|| {
+            let mut writes = HashMap::new();
+            for b in self.blocks {
+                let by_stmt = b.stmts.iter().filter_map(|s| match &s.stmt {
+                    MicroStmt::Assign { dst, .. } => Some(dst.as_str()),
+                    MicroStmt::Call { ret: Some(dst), .. } => Some(dst.as_str()),
+                    _ => None,
+                });
+                for dst in b.phis.iter().map(|p| p.dst.as_str()).chain(by_stmt) {
+                    *writes.entry(self.names.var_display(dst)).or_insert(0) += 1;
+                }
+            }
+            writes
+        });
+        let writes = writes.get(&self.names.var_display(name)).copied().unwrap_or(0);
+        writes <= 1 && !(writes == 1 && name.ends_with(".0"))
+    }
 }
 
 fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
@@ -1063,8 +1085,8 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
     // case→target map, turning the old `/* dispatcher */` / `/* block N */`
     // placeholders into real `switch (idx)` / `case K:` labels.
     let sw = switch_of(ctx.cfg, n);
-    let index = sw.and_then(|s| switch_index(ctx, n, s));
-    let (disp, rebased) = match (&index, sw.and_then(|s| s.index_reg.as_deref())) {
+    let index = ctx.switch_indexes.get(&n);
+    let (disp, rebased) = match (index, sw.and_then(|s| s.index_reg.as_deref())) {
         // A table not read has no values to say: every target here would print as out
         // of range, and it is not that either.
         _ if sw.is_some_and(|s| !s.resolved || s.cases.is_empty()) => ("/*table not read*/".to_string(), 0),
@@ -1141,7 +1163,7 @@ fn latch_of(ctx: &Ctx, back_edge_from: usize) -> LatchEdge {
 /// anything after the loop: `rdx.2 = rdx.8; } while (rdx.8 != 0); return rdx.2;`
 /// returns the zero that ended a gcd and not the divisor.
 fn copies_may_join_the_body(ctx: &Ctx, latch: usize, through: Option<usize>, body: &BTreeSet<usize>) -> bool {
-    let (Some(b), Some(cond)) = (through, &ctx.conds[latch]) else { return true };
+    let (Some(b), Some(cond)) = (through, &ctx.blocks[latch].condition) else { return true };
     let written: BTreeSet<String> = ctx.blocks[b]
         .stmts
         .iter()
@@ -1170,7 +1192,7 @@ fn copies_may_join_the_body(ctx: &Ctx, latch: usize, through: Option<usize>, bod
 /// only writes are inside the loop has none, and `while` is the one form that would
 /// state otherwise: the reader takes the test to read something the first time.
 fn test_reads_only_what_reaches_it(ctx: &Ctx, h: usize, body: &BTreeSet<usize>) -> bool {
-    let Some(cond) = &ctx.conds[h] else { return true };
+    let Some(cond) = &ctx.blocks[h].condition else { return true };
     let mut read = BTreeSet::new();
     crate::ssa::collect_expr_vars(cond, &mut read);
     read.iter().all(|v| {
@@ -1382,15 +1404,16 @@ fn structure_within(cfg: &CfgArtifact, blocks: &[SsaBlock], names: &RenderNames,
     // the best rendering found rather than looping.
     const ROUNDS: usize = 4;
     let flow = TextFlow::of(cfg, blocks);
+    let shape = Shape::of(&flow, names);
     let mut keep = BTreeSet::new();
-    let mut out = structure_once(&flow, names, &keep, depth_limit);
+    let mut out = structure_once(&flow, &shape, names, &keep, depth_limit);
     for _ in 0..ROUNDS {
         let missing = gotos_without_labels(&out.lines);
         if missing.is_empty() || missing.is_subset(&keep) {
             break;
         }
         keep.extend(missing);
-        out = structure_once(&flow, names, &keep, depth_limit);
+        out = structure_once(&flow, &shape, names, &keep, depth_limit);
     }
     out
 }
@@ -1415,76 +1438,116 @@ fn gotos_without_labels(lines: &[String]) -> BTreeSet<usize> {
     wanted.difference(&labelled).copied().collect()
 }
 
-fn structure_once(flow: &TextFlow, names: &RenderNames, keep_labels: &BTreeSet<usize>, depth_limit: usize) -> StructuredOutput {
+/// What a function's text is laid out from, the same in each round of
+/// [`structure_within`]: a round differs in the labels it keeps and in nothing else.
+struct Shape {
+    succ: Vec<Vec<usize>>,
+    pred: Vec<Vec<usize>>,
+    ipdom: Vec<Option<usize>>,
+    is_header: Vec<bool>,
+    loop_body: HashMap<usize, BTreeSet<usize>>,
+    loop_back_edges: HashMap<usize, Vec<usize>>,
+    loop_exit: HashMap<usize, Option<usize>>,
+    switch_indexes: HashMap<usize, SwitchIndex>,
+    body_lines: Vec<Vec<String>>,
+}
+
+impl Shape {
+    fn of(flow: &TextFlow, names: &RenderNames) -> Shape {
+        let TextFlow { cfg, blocks, pads } = flow;
+        let n = cfg.blocks.len();
+        let (succ, pred) = block_graph(cfg);
+        let dom = DomTree::forward(n, &pred);
+        // Only a *normal* return is a post-dominance exit. A `call-noreturn` / `int`
+        // block aborts — it never reaches normal completion — so counting it as an
+        // exit falsely breaks the post-dominance of a real shared tail (every
+        // *returning* path reaches it, but the abort path does not). Excluding them
+        // lets a block that all returning paths converge on become the merge and
+        // structure as a clean fall-through instead of a `goto`, exactly as the
+        // standard treatment (no-return paths are dropped from the CFG for structuring).
+        let is_exit: Vec<bool> = cfg.blocks.iter().map(|b| matches!(b.terminator.as_str(), "ret" | "tail-call")).collect();
+        let mut is_abort: Vec<bool> = cfg.blocks.iter().map(|b| matches!(b.terminator.as_str(), "call-noreturn" | "int" | "trap")).collect();
+        // A function with no normal return (every path aborts) — let the aborts act
+        // as exits so post-dominance stays defined instead of empty.
+        if !is_exit.iter().any(|&e| e) {
+            is_abort.iter_mut().for_each(|a| *a = false);
+        }
+        let pdom = DomTree::reverse(n, &succ, &is_exit, &is_abort);
+        let ipdom = pdom.idom();
+
+        let mut loop_body: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+        let mut loop_back_edges: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut is_header = vec![false; n];
+        for (u, successors) in succ.iter().enumerate() {
+            for &h in successors {
+                if dom.dominates(h, u) {
+                    is_header[h] = true;
+                    loop_back_edges.entry(h).or_default().push(u);
+                    let body = collect_loop_body(h, u, &pred);
+                    loop_body.entry(h).or_default().extend(body);
+                }
+            }
+        }
+        let mut loop_exit: HashMap<usize, Option<usize>> = HashMap::new();
+        for (&h, body) in &loop_body {
+            let mut candidates: BTreeSet<usize> = BTreeSet::new();
+            for &b in body {
+                for &s in &succ[b] {
+                    if !body.contains(&s) {
+                        candidates.insert(s);
+                    }
+                }
+            }
+            let chosen = match ipdom[h] {
+                Some(p) if candidates.contains(&p) => Some(p),
+                _ => candidates.iter().next().copied(),
+            };
+            loop_exit.insert(h, chosen);
+        }
+
+        let switch_indexes = switch_indexes(cfg, blocks, &pred, names);
+        let replaced = targets_a_switch_replaced(cfg, blocks, &switch_indexes);
+        let body_lines: Vec<Vec<String>> = blocks
+            .iter()
+            .map(|b| {
+                let header = if crate::coalesce::is_synthetic_va(b.start) {
+                    format!("// block_{}: (edge split)", b.id)
+                } else {
+                    format!("// block_{}: {}", b.id, b.start)
+                };
+                let mut lines = vec![header];
+                // The unwinder enters it, no instruction branches to it. Without saying so, a
+                // pad reads as unexplained code hanging off the end of the function.
+                if pads.contains(&b.start) {
+                    lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
+                }
+                lines.extend(b.stmts.iter().filter(|s| !(gives_only_a_value(&s.stmt) && assigns(&s.stmt).is_some_and(|dst| replaced.contains(dst)))).filter_map(|s| render_stmt(&s.stmt, names)));
+                lines
+            })
+            .collect();
+        Shape { ipdom: ipdom.to_vec(), succ, pred, is_header, loop_body, loop_back_edges, loop_exit, switch_indexes, body_lines }
+    }
+}
+
+fn structure_once(flow: &TextFlow, shape: &Shape, names: &RenderNames, keep_labels: &BTreeSet<usize>, depth_limit: usize) -> StructuredOutput {
     let TextFlow { cfg, blocks, pads } = flow;
     let n = cfg.blocks.len();
     if n == 0 {
         return StructuredOutput { lines: Vec::new(), has_loop: false, fallback_count: 0 };
     }
 
-    let (succ, pred) = block_graph(cfg);
-    let dom = DomTree::forward(n, &pred);
-    // Only a *normal* return is a post-dominance exit. A `call-noreturn` / `int`
-    // block aborts — it never reaches normal completion — so counting it as an
-    // exit falsely breaks the post-dominance of a real shared tail (every
-    // *returning* path reaches it, but the abort path does not). Excluding them
-    // lets a block that all returning paths converge on become the merge and
-    // structure as a clean fall-through instead of a `goto`, exactly as the
-    // standard treatment (no-return paths are dropped from the CFG for structuring).
-    let is_exit: Vec<bool> = cfg.blocks.iter().map(|b| matches!(b.terminator.as_str(), "ret" | "tail-call")).collect();
-    let mut is_abort: Vec<bool> = cfg.blocks.iter().map(|b| matches!(b.terminator.as_str(), "call-noreturn" | "int" | "trap")).collect();
-    // A function with no normal return (every path aborts) — let the aborts act
-    // as exits so post-dominance stays defined instead of empty.
-    if !is_exit.iter().any(|&e| e) {
-        is_abort.iter_mut().for_each(|a| *a = false);
-    }
-    let pdom = DomTree::reverse(n, &succ, &is_exit, &is_abort);
-    let ipdom = pdom.idom();
-
-    let mut loop_body: HashMap<usize, BTreeSet<usize>> = HashMap::new();
-    let mut loop_back_edges: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut is_header = vec![false; n];
-    for (u, successors) in succ.iter().enumerate() {
-        for &h in successors {
-            if dom.dominates(h, u) {
-                is_header[h] = true;
-                loop_back_edges.entry(h).or_default().push(u);
-                let body = collect_loop_body(h, u, &pred);
-                loop_body.entry(h).or_default().extend(body);
-            }
-        }
-    }
-    let mut loop_exit: HashMap<usize, Option<usize>> = HashMap::new();
-    for (&h, body) in &loop_body {
-        let mut candidates: BTreeSet<usize> = BTreeSet::new();
-        for &b in body {
-            for &s in &succ[b] {
-                if !body.contains(&s) {
-                    candidates.insert(s);
-                }
-            }
-        }
-        let chosen = match ipdom[h] {
-            Some(p) if candidates.contains(&p) => Some(p),
-            _ => candidates.iter().next().copied(),
-        };
-        loop_exit.insert(h, chosen);
-    }
-
-    let conds: Vec<Option<MicroExpr>> = blocks.iter().map(|b| b.condition.clone()).collect();
-
     let mut ctx = Ctx {
         cfg,
         names,
-        succ: &succ,
-        pred: &pred,
-        ipdom,
-        is_header: &is_header,
-        loop_body: &loop_body,
-        loop_back_edges: &loop_back_edges,
-        loop_exit: &loop_exit,
-        body_lines: &[],
-        conds: &conds,
+        succ: &shape.succ,
+        pred: &shape.pred,
+        ipdom: &shape.ipdom,
+        is_header: &shape.is_header,
+        loop_body: &shape.loop_body,
+        loop_back_edges: &shape.loop_back_edges,
+        loop_exit: &shape.loop_exit,
+        body_lines: &shape.body_lines,
+        switch_indexes: &shape.switch_indexes,
         blocks,
         visited: vec![false; n],
         loop_stack: Vec::new(),
@@ -1497,26 +1560,6 @@ fn structure_once(flow: &TextFlow, names: &RenderNames, keep_labels: &BTreeSet<u
         depth_limit,
         keep_labels,
     };
-    let replaced = targets_a_switch_replaced(&ctx);
-    let body_lines: Vec<Vec<String>> = blocks
-        .iter()
-        .map(|b| {
-            let header = if crate::coalesce::is_synthetic_va(b.start) {
-                format!("// block_{}: (edge split)", b.id)
-            } else {
-                format!("// block_{}: {}", b.id, b.start)
-            };
-            let mut lines = vec![header];
-            // The unwinder enters it, no instruction branches to it. Without saying so, a
-            // pad reads as unexplained code hanging off the end of the function.
-            if pads.contains(&b.start) {
-                lines.push("// ^ exception landing pad — entered by the unwinder, not by a branch".to_string());
-            }
-            lines.extend(b.stmts.iter().filter(|s| !(gives_only_a_value(&s.stmt) && assigns(&s.stmt).is_some_and(|dst| replaced.contains(dst)))).filter_map(|s| render_stmt(&s.stmt, names)));
-            lines
-        })
-        .collect();
-    ctx.body_lines = &body_lines;
     emit_node(&mut ctx, 0, None);
 
     // No-code-loss sweep. The recursive descent starts at the entry and follows
@@ -1546,7 +1589,7 @@ fn structure_once(flow: &TextFlow, names: &RenderNames, keep_labels: &BTreeSet<u
         }
     }
 
-    StructuredOutput { lines: ctx.out, has_loop: !loop_body.is_empty(), fallback_count: ctx.fallback_count }
+    StructuredOutput { lines: ctx.out, has_loop: !shape.loop_body.is_empty(), fallback_count: ctx.fallback_count }
 }
 
 #[cfg(test)]

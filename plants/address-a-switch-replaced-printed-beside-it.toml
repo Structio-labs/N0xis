@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_switch_leaves_no_word_of_the_address_it_replaced"
 message = "the table is read for the jump alone"
-breaks = ["crates/n0xis-core/src/structure.rs: structure_once"]
+breaks = ["crates/n0xis-core/src/structure.rs: Shape::of"]

@@ -1,9 +1,9 @@
 diff --git a/crates/n0xis-core/src/structure.rs b/crates/n0xis-core/src/structure.rs
-index 203ace5..245fbd1 100644
+index c842108..f746ecc 100644
 --- a/crates/n0xis-core/src/structure.rs
 +++ b/crates/n0xis-core/src/structure.rs
-@@ -717,7 +717,7 @@ fn targets_a_switch_replaced<'a>(ctx: &Ctx<'a>) -> BTreeSet<&'a str> {
-     let mut given_up: Vec<&'a MicroExpr> = selects.iter().filter_map(|&(n, _)| jump_target(&blocks[n])).collect();
+@@ -737,7 +737,7 @@ fn targets_a_switch_replaced<'a>(cfg: &CfgArtifact, blocks: &'a [SsaBlock], inde
+     let mut given_up: Vec<&'a MicroExpr> = selects.keys().filter_map(|&n| jump_target(&blocks[n])).collect();
      while let Some(value) = given_up.pop() {
          crate::optimize::walk_expr_vars(value, &mut |v| {
 -            if reads.get(v).copied().unwrap_or(0) == 0
