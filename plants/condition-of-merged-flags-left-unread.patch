@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/merged_flags.rs b/crates/n0xis-core/src/merged_flags.rs
+index 914348b..fcf105d 100644
+--- a/crates/n0xis-core/src/merged_flags.rs
++++ b/crates/n0xis-core/src/merged_flags.rs
+@@ -98,7 +98,7 @@ pub(crate) fn settle(blocks: &mut [SsaBlock], arch: &dyn Arch, defs: &HashMap<St
+             }
+             match (answers.get(&key(v)), made.get(v)) {
+                 (Some(Some(_)), _) => {}
+-                (None, Some(Made::Merge(_, inputs))) => {
++                (None, Some(Made::Merge(_, inputs))) if inputs.len() < 2 => {
+                     work.extend(inputs.iter().map(|i| i.value.as_str()));
+                     parts.push((v, None));
+                 }

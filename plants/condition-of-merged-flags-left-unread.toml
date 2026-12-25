@@ -1,0 +1,6 @@
+why = "Flags two compares set and one branch reads: with the merge not followed, the branch, `sbb` or `setcc` after them has no condition, as at the end of every `a && b` compiled so and every inlined `strcmp`."
+package = "n0xis-core"
+target = "lib"
+test = "merged_flags::tests::a_branch_on_the_flags_of_two_compares_tests_what_each_path_set"
+message = "the condition is not what each path set"
+breaks = ["crates/n0xis-core/src/merged_flags.rs: settle"]
