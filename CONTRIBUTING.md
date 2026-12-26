@@ -1,21 +1,21 @@
 # Contributing to N0xis
 
-N0xis is public but early (see [README.md](README.md) for current status), and
-its issue tracker isn't populated yet — the process below was decided before
-launch so it didn't need inventing under pressure. This document explains how
-work gets found, claimed, and reviewed.
+N0xis is public but early (see [README.md](README.md) for current status). This
+document explains how work gets found, claimed, and reviewed.
 
 ## Where the rules come from
 
 - **[docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md)** — the non-negotiable
-  design rules (modularity, anti-hardcode, CLI+MCP parity, sound-over-complete).
+  design rules (modularity, no hardcoding, the CLI and its JSON as the interface, sound over complete).
   Read this before writing code; PRs that violate it get sent back regardless of
   how well they otherwise work.
 - **[CONCEPT.md](CONCEPT.md)** — why the architecture is shaped the way it is
   (the crate boundaries, the pass model, the contract-first design).
-- **[ROADMAP.md](ROADMAP.md)** — what's built and how, phase by phase. Every
-  phase's write-up says what was verified and what was deliberately left out —
-  read the relevant phase before touching adjacent code.
+- **[ROADMAP.md](ROADMAP.md)** — what is being worked on, what comes next, and the
+  list of what is open.
+- **[docs/HISTORY.md](docs/HISTORY.md)** — how it was built, phase by phase, with
+  what was left out and why. Read the part about the code you are going to touch;
+  it is a record of its time, so check it against the code.
 
 ## How to build and test it
 
@@ -75,45 +75,14 @@ layout (register tables, single-line struct literals) that rustfmt would reflow.
 
 ## How work gets claimed
 
-**[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** is the task list:
-new architecture ports, plugin-system design, deobfuscation extensions, MCP
-parity gaps, and everything else marked as a "documented follow-on" somewhere
-in `ROADMAP.md`. Each entry has a `Status` field.
+**[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** is the task list: work
+that is open and can be done without knowing the whole project.
 
-**Right now** (no Issues opened yet): open a PR against
-`docs/COMMUNITY_ROADMAP.md` changing an entry's `Status` from `Open` to
-`Claimed — @yourhandle`, in the same PR as your first commit, or as a
-standalone PR if you want to reserve it before writing code. This is a stopgap,
-not the intended long-term mechanism — editing a shared markdown file to claim
-work doesn't scale and doesn't notify anyone, which is exactly the failure mode
-GitHub Issues exist to solve.
-
-**Once the tracker is populated**, every `COMMUNITY_ROADMAP.md` entry becomes a
-GitHub Issue, and claiming works the way it does on any project of this shape —
-closest model is [Bevy](https://github.com/bevyengine/bevy), which runs
-contribution at real scale (hundreds of contributors) on exactly this system:
-
-- **Labels, not a shared checklist.** Issues get an area label (`A-*`, e.g.
-  `A-Arch`, `A-Decompiler`, `A-MCP`), a difficulty label (`D-Trivial` through
-  `D-Complex`), and a status label (`S-Ready-For-Implementation`,
-  `S-Needs-Design`, `S-Blocked`). You pick by area/difficulty, not by asking
-  permission first.
-- **Claim by comment or assignment**, not by editing a file. Comment "I'll take
-  this" (or self-assign, if you have that permission) before starting non-trivial
-  work, so two people don't build the same thing in parallel. Trivial fixes
-  don't need a claim — just open the PR.
-- **`S-Adopt-Me`** marks work whose original author stalled or stepped away —
-  explicitly available for someone else to pick up, no awkwardness about
-  "taking" someone's issue.
-- **Tracking issues** for large multi-part efforts (this project's own
-  `ROADMAP.md` phases are the analogue) — a checklist issue linking each
-  sub-task's own issue, so a big effort like "port to a new architecture" is
-  visible as one place to watch even though ten people might work on pieces
-  of it independently.
-
-This project will adopt the same shape at launch (a lightweight `A-`/`D-`/`S-`
-label set, not Bevy's full taxonomy — no point pre-building infrastructure for
-a scale we're not at yet).
+- **Before anything that takes more than an evening, open an issue** that says
+  what you are taking, or comment on the one that exists, so that two people do
+  not build the same thing.
+- A small fix needs no claim. Open the PR.
+- If you stop, say so in the issue. Somebody else can then pick it up.
 
 ## Adding a capability
 
@@ -122,21 +91,20 @@ Two seams matter here, and both are in `n0xis-frontend`:
 - **Target arguments** (`--pid`, `--file`, `--snapshot`, `--remote-cmd`,
   `--bytes`, `--arch`) resolve through `n0xis_frontend::source` /
   `::resolve_arch`. Never re-implement that in a frontend and never write
-  `X64::new()` inline in one — the CLI and MCP each used to keep their own copy
-  of the source seam, and they had already drifted apart (the CLI silently
+  `X64::new()` inline in one — two frontends each used to keep their own copy
+  of the source seam, and they had already drifted apart (one silently
   ignored the `.n0x/` session default that `attach` writes).
 - **New functionality** registers into the capability registry
   (`n0xis_frontend::registry`). Implement `Plugin`, add your `Capability` in
   its `register`, and add one line to `build_registry()` — the single
-  composition point. It then shows up in `capability list`, in the
-  `capability_list` MCP tool, and is runnable through `capability run`, without
-  either frontend changing. An external process plugin registered in
+  composition point. It then shows up in `capability list` and is runnable through
+  `capability run` without a frontend changing. An external process plugin registered in
   `.n0x/plugins.json` arrives through the *same* trait and dispatches through
   the same call; there is no privileged built-in path.
 
-The older shape — a `clap` variant plus an arm in `n0xis-cli`'s `match`, plus a
-separate `#[tool]` method in `n0xis-mcp` — still carries most of the command
-surface and is fine to extend when a command needs bespoke flags. Prefer the
+The older shape — a `clap` variant plus an arm in `n0xis-cli`'s `match` — still
+carries most of the command surface and is fine to extend when a command needs
+flags of its own. Nothing new goes into `n0xis-mcp`: it leaves in 0.4.0. Prefer the
 registry for anything that is "arguments in, envelope out".
 
 ## What a good PR looks like here
@@ -161,10 +129,8 @@ registry for anything that is "arguments in, envelope out".
 ## Design discussions
 
 For anything that changes a *contract* (a JSON schema shape, the `Arch` trait,
-the wire protocol a frontend depends on) — open a discussion before a PR.
-Once Discussions and the label set are set up this becomes a GitHub Discussion
-or an `S-Needs-Design` issue; for now, it's a conversation with the maintainer
-before you invest the implementation time.
+the wire protocol a frontend depends on) — open an issue and talk about the shape
+before a PR, so that you do not build something that then has to change.
 
 ## Licensing of contributions
 
