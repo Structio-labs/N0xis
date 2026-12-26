@@ -621,3 +621,11 @@ says = "In a function that takes stack of a size known only as it runs (`alloca`
 oracle = "the processor running the source beside the printed bodies"
 status = "false"
 measured = "2026-12-26, d96ba8c, the public decompiler test set: the one function that does this, gcc and clang at -O2 and -O3: 3 crash and 1 returns another value, 4 of 4. These are 4 of the 7 wrong bodies of that set with no mark in the text."
+
+[[claim]]
+id = "decomp.aarch64-system-call"
+layer = "the decompiled body"
+says = "On AArch64 `svc` is a system call, and the function goes on after it."
+oracle = "the processor's manual; a function built from C with `svc #0` in it, whose `add x0,x0,#5` after the call objdump shows"
+status = "false"
+measured = "2026-12-27, d96ba8c: `svc #0` prints `// int / abort`, the code after it stands under the note that no branch the engine read comes to it, and the parameter in `x0` is not declared."

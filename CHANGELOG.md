@@ -5,6 +5,61 @@ All notable changes to N0xis are recorded here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.10] — 2026-12-27
+
+**Read this first: what is better, what to check again, and what is still known to be false.** This release is about the
+decompiler's text saying what the program does, and saying so where it does not know.
+
+**How it was measured.** Each printed function is compiled as it stands and run beside the original machine code. On
+seven open-source C programs at `-O0`, `-O2` and `-O3`, 1 758 of 1 781 behave like the original (1 680 when the README's
+numbers were last taken). On two more builds of the same programs, whose output nobody has read, only counted, 1 159 of 1 190.
+
+| Instructions in the function | `-O0 -O2 -O3` | `-O1 -Os`, only counted |
+|---|---|---|
+| up to 20 | 1 333 of 1 335 (99.9 %) | 992 of 999 (99.3 %) |
+| 21 to 40 | 256 of 259 (98.8 %) | 105 of 113 (92.9 %) |
+| 41 to 80 | 97 of 104 (93.3 %) | 42 of 45 (93.3 %) |
+| over 80 | 72 of 83 (86.7 %) | 20 of 33 (60.6 %) |
+
+Of the 23 that differ in the first set, the text marks a gap in 16; 7 are silent (33 before). **What these numbers do not
+show:** the programs are small and in C, three functions in four have at most 20 instructions, and all are Linux builds.
+On whole programs in C, C++ and Rust written for this measurement, 329 of 410 outputs behave the same and 42 behave
+differently; the rest could not be compared (22 did not compile, 9 are exception landing pads, 8 have nothing to compare).
+
+**Check again what you concluded from an earlier release on:**
+- the arguments of a call, above all floating-point ones, those on the stack, and those of a call through a pointer;
+- a function that catches what it throws, and code after a call that throws;
+- a `switch` of a program built by MSVC, whose tables were not read at all;
+- a value used after a store or a call that may have changed it;
+- a condition over two comparisons, a floating-point comparison taken the other way round, a loop counted down to zero;
+- a name you saved for a stack slot: slots are numbered anew, and a name is now shown only on the slot it was given to;
+- a zero from `xref to`, `xref string` or `rtti scan`.
+
+**Still false in this release.** Without a mark in the text:
+- Part of a value on the stack read or written by itself (one byte of a number, an element of an array that is also read
+  whole) prints as a variable of its own: what one of the two is given, the other does not have. The comments beside the
+  two declarations give their places, and those overlap; nothing else says so.
+- A function that takes a block of its own stack of a size known only while it runs (`alloca`, a variable-length array)
+  prints the block's address as arithmetic on the address of a local, and compiled as C that lies over other variables.
+  4 of the 7 silent mistakes above are of this kind.
+- A function that returns a structure in two registers (Linux) prints only the first half.
+- A pointer you gave a type steps by bytes in the text and by elements in C: `items + 0x10` for one item of 16 bytes.
+- `profile` counts no export that has a number and no name; `function eh` finds no handler in a 64-bit PE; `bindings list`
+  misses a table held in data; `lua table` gives no text for the strings of a stock LuaJIT 2.1 unless it is told
+  `--gcstr-len-off 0x14`.
+- On AArch64 `svc` is printed as `int / abort`, as if the function ended there; the code after it follows under the note
+  that no branch comes to it.
+
+And with a mark, so you see that something is missing:
+- The caller of such a two-register function shows `/*call-clobbered*/` where it reads the second half.
+- The same stands where GCC kept a value in a register across a call to a function of the same file that calls others.
+- A function with a C++ or Rust name prints the parameters the name states, without the registers they are in, and `this`
+  is not among them; the body goes on using the registers (`rdi`, `xmm0`).
+
+Each is an entry marked `false` in `docs/verification/ledger.toml`.
+
+**`n0xis-mcp` is deprecated and leaves in 0.4.0.**
+
 **A call prints what its callee takes, and the callee's own line says the same.** What a function takes was worked out in several places, by the registers and by its name, so its line, the calls to it and its body could name three different lists: floating arguments were left out of calls or listed on every one, arguments on the stack printed as writes to a local, and a register an earlier call had changed was passed on. There is now one interface a function: which integer and floating registers its body reads before it writes them, which words of the caller's stack, what its name or a library's prototype declares beside that, and how wide each is. The line and every call are printed from it. An argument past the registers is `arg6`, a `double` is a `double` on both sides, a variadic function says `...`, and a C++ name's parameter the body does not read is still passed. Where the body and the name disagree the body is right, for a link-time optimizer drops what nothing reads. Held to the source on 64 bodies compiled as C and run against the original: in the harness as it was, 10 -> 18 do the same; in one that calls a body through the prototype it prints and gives a name to what only a comment holds, which the first cannot, 14 -> 58, and the other six do not compile, four of them for a result in two registers. [ledger: decomp.call-interface]
 
 **A call whose callee nothing describes says which arguments are certain.** Through a pointer, or to an import with no prototype, every register that held something printed as an argument. What was set for this call and is read by nothing else is now an argument, and what only may be one stands in a comment: `(*rdi)(0x1904 /* maybe also: rdx */)`, `(*rdi)(/* maybe: rdi, rsi */)`. The object a method is found through, its table read from its first word, is passed for certain, and so is what stands before it, `(*rax.1->field_0x8)(rdi, rsi)`; a pointer to a function kept in the object leaves it possible. An address set for the call stays its argument where a read or a store beside the call goes through it as well. A register that only computes the address being called is no argument. A place the callee does not read prints `0 /*not read*/`, never an empty one.
