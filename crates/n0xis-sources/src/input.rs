@@ -163,7 +163,7 @@ unsafe fn probe_one(name: &str, vk: u16, timeout: Duration, inject: unsafe fn(u1
     } else if injected {
         (
             "injected-flag-set".to_string(),
-            "delivered but carries LLKHF_INJECTED; a target filtering injected input (the standard anti-injection defense) will ignore it (RE_METHOD F4)".to_string(),
+            "delivered but carries LLKHF_INJECTED; a target filtering injected input (the standard anti-injection defense) will ignore it".to_string(),
         )
     } else {
         (
@@ -264,7 +264,7 @@ pub fn probe_actuation(vk: u16, pid: Option<u32>, timeout_ms: u32) -> Result<Pro
     } else if any_flagged && interception_ok {
         "SendInput/keybd_event are flagged LLKHF_INJECTED (a filtering target will ignore them). The Interception driver is present — route input through it.".into()
     } else if any_flagged {
-        "SendInput/keybd_event are flagged LLKHF_INJECTED (a filtering target will ignore them). Install the Interception driver (or a virtual HID) before building on the write half — RE_METHOD F4.".into()
+        "SendInput/keybd_event are flagged LLKHF_INJECTED (a filtering target will ignore them). Install the Interception driver (or a virtual HID) before building on the write half.".into()
     } else {
         "No injection method delivered — investigate integrity level / foreground focus before trusting any write path.".into()
     };

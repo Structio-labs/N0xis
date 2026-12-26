@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! `concept grep <concept>` — rank a target's scripts/data/strings by how densely
-//! they cluster a concept's vocabulary (ROADMAP Phase 8, fixes RE_METHOD F2 —
-//! the campaign's root cause).
+//! they cluster a concept's vocabulary (Phase 8 in docs/HISTORY.md).
 //!
 //! One grep for a concept's three or four synonyms found the component, the algorithm
 //! module, the RNG class, and every data template in ~30 minutes — after weeks

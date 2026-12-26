@@ -1502,7 +1502,7 @@ Rank scripts/data/strings by how densely they cluster a concept's vocabulary. `<
 
 ### `locate by-transition --pid <u32> --save-as <name>`
 Snapshot → operator toggles one thing → rescan → keep only what changed — the only localization
-technique that reliably returns exactly one result (RE_METHOD W1). Live only.
+technique that reliably returns exactly one result. Live only.
 - `--type` (default `i32`); `--start`/`--size` (omit to snapshot every committed writable
   region); `--align`.
 - `--transition changed|increased|decreased` (default `changed`).
@@ -1516,7 +1516,7 @@ technique that reliably returns exactly one result (RE_METHOD W1). Live only.
 
 ### `input probe`
 Try each actuation method and report which the OS input stack registers and whether each carries
-the `LLKHF_INJECTED` flag a target may filter (RE_METHOD F4).
+the `LLKHF_INJECTED` flag a target may filter.
 - `--pid` (optional, recorded for context; injected input routes to the foreground window, so the
   probe is desktop-global); `--vk <code>` (virtual-key to actuate, decimal or `0x`; defaults to
   VK_F15 = `0x7E`, an almost-never-bound key); `--timeout-ms` (per-method wait, default 400).
@@ -1524,7 +1524,7 @@ the `LLKHF_INJECTED` flag a target may filter (RE_METHOD F4).
 
 ### `const identify`
 Recognize canonical magic constants (LCG multipliers, hash seeds, CRC polynomials, float
-normalizers). Provide **one** of three inputs (RE_METHOD W3).
+normalizers). Provide **one** of three inputs.
 - `--value <str>` — a single constant: hex (`0x5bd1e995`), decimal (`1664525`), or float
   (`2.3283064e-10`).
 - Function form: `--addr <hex>` + a source (`--pid` | `--file` | `--snapshot` | `--remote-cmd`);
@@ -1534,7 +1534,7 @@ normalizers). Provide **one** of three inputs (RE_METHOD W3).
 - Schema: `n0xis.const.identify.v1`
 
 ### `bindings list`
-List a script VM's native bindings by pairing name strings with function pointers (RE_METHOD W2).
+List a script VM's native bindings by pairing name strings with function pointers.
 - Sources: `--pid` | `--file` | `--snapshot` | `--remote-cmd`.
 - `--module <substr>` (on live, restrict scan to this module's `.text`/`.rdata`; defaults to the
   main module); `--name <str>` (repeatable; only these exact binding names; default = every
@@ -1546,7 +1546,7 @@ List a script VM's native bindings by pairing name strings with function pointer
 
 ### `sig validate`
 Report which bytes are invariant across samples; refuse to bless a signature from fewer than 3
-deliberately-varied samples (RE_METHOD F3).
+deliberately-varied samples.
 - Samples (repeatable, combine): `--sample "<hex>"` (concrete byte sample, no wildcards);
   `--sample-file <path>` (raw file bytes as one sample); `--at <hex>` (read `--len` bytes at an
   address from `--pid`/`--file`; needs `--len`).

@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! `sig validate` — refuse to bless a signature from fewer than 3 independent
-//! samples (ROADMAP Phase 8, fixes RE_METHOD F3).
+//! samples (ROADMAP Phase 8, docs/HISTORY.md).
 //!
-//! The campaign shipped a broken marker (`0xCF` at `+0x18`) that "matched two
-//! instances" — two repeated test missions sharing a generated-level seed, i.e.
-//! a coincidence promoted to an invariant. A third instance on a new map broke
-//! it. This pass is the guardrail: given ≥2 concrete byte samples of the same
+//! A marker that matched two instances was once taken for an invariant; the two
+//! had been made from the same random seed, and a third instance broke it. This pass is the guardrail: given ≥2 concrete byte samples of the same
 //! structure, it reports **which bytes are actually invariant** across all of
 //! them, derives the honest signature (invariant bytes fixed, everything else
 //! wildcarded), and **refuses to bless** a signature unless there are ≥3 samples
@@ -22,7 +20,7 @@ use serde::Serialize;
 
 /// The minimum number of independent, deliberately-varied samples before a
 /// signature may be blessed. Three is the smallest count that can distinguish a
-/// real invariant from an N=2 coincidence (RE_METHOD F3's lesson, stated as a
+/// real invariant from an N=2 coincidence (the lesson above, stated as a
 /// number).
 pub const MIN_INDEPENDENT_SAMPLES: usize = 3;
 
@@ -80,7 +78,7 @@ pub struct SigValidateArtifact {
     pub varying_bytes: usize,
     /// The honest signature derived purely from the samples: agreed bytes fixed,
     /// everything else `??`. This is the *useful* output — a broken signature
-    /// turned into a corrected one (RE_METHOD F3 scope note).
+    /// turned into a corrected one.
     pub derived_signature: String,
     /// `true` only when there are ≥ `min_independent` samples **and** a varied
     /// axis was named. This is the refusal the pass exists to make.
@@ -198,7 +196,7 @@ pub fn validate(input: &SigValidateInput) -> SigValidateArtifact {
     let mut refusals = Vec::new();
     if sample_count < min_independent {
         refusals.push(format!(
-            "only {sample_count} sample(s); need ≥{min_independent} deliberately-varied ones to bless a signature (RE_METHOD F3: an N<3 pattern is a guess, not an invariant)"
+            "only {sample_count} sample(s); need ≥{min_independent} deliberately-varied ones to bless a signature (a pattern seen in too few of them is a guess, not an invariant)"
         ));
     }
     if input.varied_axes.is_empty() {

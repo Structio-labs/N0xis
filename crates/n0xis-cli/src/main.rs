@@ -361,7 +361,7 @@ enum Command {
     Lua(LuaCmd),
     /// Spec-first RE: search a target's scripts/data/strings for a
     /// concept's vocabulary and rank by cluster density — the "climb the spec
-    /// ladder, don't reverse runtime state" front door (RE_METHOD F2).
+    /// ladder, don't reverse runtime state" front door.
     // `game` is a hidden alias: this command was first published as
     // `game grep`, and scripts and recipes written against that name must keep
     // parsing to exactly this command. Hidden, so `guide` and `--help` list one
@@ -373,26 +373,24 @@ enum Command {
     #[command(subcommand, alias = CONCEPT_GREP.first[0])]
     Concept(ConceptCmd),
     /// Localize a value by the *transition diff* — snapshot, let the operator
-    /// toggle one thing, rescan, keep only what changed (Phase 8; RE_METHOD W1,
-    /// the only localization technique that ever reliably worked).
+    /// toggle one thing, rescan, keep only what changed.
     #[command(subcommand)]
     Locate(LocateCmd),
     /// Probe the input *actuation* path before building on it — which injection
-    /// methods a target will actually register (Phase 8; RE_METHOD F4).
+    /// methods a target will actually register.
     #[command(subcommand)]
     Input(InputCmd),
     /// Identify canonical magic constants (LCG multipliers, hash seeds, CRC
-    /// polynomials, float normalizers) in a value, a function, or a Lua chunk
-    /// (Phase 8; RE_METHOD W3).
+    /// polynomials, float normalizers) in a value, a function, or a Lua chunk.
     #[command(subcommand)]
     Const(ConstCmd),
     /// Enumerate a script VM's native bindings — pair each registration *name*
-    /// with its C function pointer (Phase 8; RE_METHOD W2).
+    /// with its C function pointer.
     #[command(subcommand)]
     Bindings(BindingsCmd),
     /// Validate a byte signature against multiple samples: report which bytes
     /// are actually invariant and refuse to bless one from <3 independent,
-    /// deliberately-varied samples (Phase 8; RE_METHOD F3).
+    /// deliberately-varied samples.
     #[command(subcommand)]
     Sig(SigCmd),
     /// NOT VALIDATED: screen region -> memory is not implemented for real
@@ -3543,14 +3541,14 @@ fn guide_collect(cmd: &clap::Command, prefix: &str, brief: bool, out: &mut Vec<s
 
 /// Curated workflow recipes — the *method*, not the command list. This is what
 /// turns "here are the commands" into "here is how to approach an RE task", each
-/// traced to the RE_METHOD note it encodes. clap can't derive these; they are
+/// with the reason for it (`maps_to`). clap can't derive these; they are
 /// the deliberate agent-guidance layer over the auto-generated catalog.
 fn guide_workflows() -> Vec<serde_json::Value> {
     vec![
         json!({
             "name": "spec-first ladder (start here for any application feature)",
             "when": "you want to understand an application's behaviour (an input sequence, a timer, a lookup table). Climb top-down: data → scripts → native bindings → native code → memory. Each rung is cheaper and more stable than the one below.",
-            "maps_to": "RE_METHOD F2/W4 — ~90% of a campaign was wasted reversing runtime state that was declaratively specified in scripts.",
+            "maps_to": "What a program states in its data and scripts need not be recovered from its memory.",
             "steps": [
                 "bundle list --file <archive>            # is there a script layer? extract it",
                 "bundle extract --file <archive> --type lua --out ./scripts",
@@ -3578,7 +3576,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "transition-diff localization (find an address)",
             "when": "you need the address of a value you can toggle on screen (a flag, a counter, a state). The only technique that reliably returns exactly one result.",
-            "maps_to": "RE_METHOD W1 — the change is the signal; the value is not.",
+            "maps_to": "The change is the signal; the value is not.",
             "steps": [
                 "locate by-transition --pid <p> --type i32 --save-as loc   # snapshot, then toggle ONE thing when prompted (or --wait-ms N)",
                 "# repeat to narrow: toggle again, then:",
@@ -3589,7 +3587,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "explain a runtime value (what code wrote it)",
             "when": "you have an address and want the source-level statement responsible — the fusion of live watchpoint + decompiler.",
-            "maps_to": "Phase 4c; RE_METHOD F1 (stop chasing view/cache indirection).",
+            "maps_to": "The instruction that writes a value says more than another copy of the value.",
             "steps": [
                 "debug watch --pid <p> --addr <hex> --kind write   # catch the writing instruction + caller chain",
                 "provenance trace --pid <p> --addr <hex> --kind write   # decompile the exact writing statement"
@@ -3598,7 +3596,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "prove the write path BEFORE building on it",
             "when": "you are about to build any input/automation feature. Verify the target actually registers your actuation first.",
-            "maps_to": "RE_METHOD F4 — an entire input feature was shipped that never once registered (LLKHF_INJECTED filtered).",
+            "maps_to": "A target may ignore injected input (the LLKHF_INJECTED flag says it is), so find out before building on it.",
             "steps": [
                 "input probe --pid <p>   # reports which methods carry LLKHF_INJECTED (a filtering target ignores those)"
             ]
@@ -3606,7 +3604,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "validate a signature before trusting it",
             "when": "you have a candidate byte pattern / marker and want to know if it is real or an N=2 coincidence.",
-            "maps_to": "RE_METHOD F3 — a marker matched two same-seed instances and shipped broken.",
+            "maps_to": "A pattern seen in two samples may be what those two happen to share.",
             "steps": [
                 "sig validate --sample <hex-a> --sample <hex-b> --sample <hex-c> --varied input,session,seed --signature \"48 8B ?? 68\"",
                 "# refuses to bless <3 deliberately-varied samples; reports which bytes are actually invariant"
@@ -3615,7 +3613,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "identify an algorithm from its constants",
             "when": "a function/data blob has magic numbers and you want to know the algorithm without reversing the arithmetic.",
-            "maps_to": "RE_METHOD W3 — 0x5bd1e995 = MurmurHash2, 1664525 = Numerical-Recipes LCG.",
+            "maps_to": "A known constant names its algorithm: 0x5bd1e995 = MurmurHash2, 1664525 = Numerical-Recipes LCG.",
             "steps": [
                 "const identify --value 0x5bd1e995            # a single constant",
                 "const identify --file <pe> --addr <hex>      # every literal in a decompiled function",
@@ -3625,7 +3623,7 @@ fn guide_workflows() -> Vec<serde_json::Value> {
         json!({
             "name": "decompile a function",
             "when": "you have (or discovered) a function address and want readable pseudo-C.",
-            "maps_to": "Phase 3 decompiler.",
+            "maps_to": "Read the function before changing it.",
             "steps": [
                 "function discover --file <pe>                # find function entry points",
                 "ir manifest --file <pe>                      # rank candidates by quality before spending a full decompile",
@@ -7576,7 +7574,7 @@ fn cmd_locate_by_transition(a: LocateByTransitionArgs, pretty: bool) -> bool {
         let report = state.report(&read, &searched);
         let report_v = serde_json::to_value(&report).unwrap_or(serde_json::Value::Null);
         let note = if final_count == 1 {
-            "exactly one survivor — the transition diff localized the value (RE_METHOD W1)".to_string()
+            "exactly one survivor — the transition diff localized the value".to_string()
         } else if final_count == 0 {
             "zero survivors — either nothing toggled, the wrong value type, or the change was outside the scanned regions".to_string()
         } else {

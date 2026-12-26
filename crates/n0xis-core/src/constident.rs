@@ -1,15 +1,14 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! `const identify` — recognize canonical magic constants (ROADMAP Phase 8,
-//! automates RE_METHOD W3).
+//! `const identify` — recognize canonical magic constants (Phase 8 in
+//! docs/HISTORY.md).
 //!
 //! A single flat fingerprint table maps a well-known numeric constant to the
 //! algorithm it identifies, the role it plays, and (where it exists) the
 //! closed-form the algorithm computes. Recognizing one constant identifies a
-//! whole algorithm *instantly, with zero reversing* — the campaign's
-//! `0x5bd1e995 → MurmurHash2` and `1664525 → Numerical-Recipes LCG` moments,
-//! turned from a memory-of-a-table into a lookup.
+//! whole algorithm at once: `0x5bd1e995` is MurmurHash2, `1664525`
+//! the Numerical-Recipes LCG. A lookup in place of a memory of a table.
 //!
 //! Purely a table + two match functions ([`identify_u64`] / [`identify_f64`]) —
 //! no `Ctx`, no memory source. The CLI feeds it constants it scraped from
@@ -160,7 +159,7 @@ pub fn identify_f64(value: f64) -> Vec<ConstMatch> {
                 role: format!("1 / 2^{n}"),
                 formula: Some(format!("x_float = x_int * (1.0 / 2^{n})")),
                 note: Some(match n {
-                    32 => "canonical u32 → [0,1) normalization (RE_METHOD W3)",
+                    32 => "canonical u32 → [0,1) normalization",
                     31 => "i32 → [0,1) normalization",
                     24 => "f32 mantissa-width normalization",
                     23 => "f32 mantissa normalization",
