@@ -294,7 +294,7 @@ impl CfgPass {
     /// [`Pass::run`]. How the end was decided is part of the graph
     /// ([`CfgArtifact::end_by`]). It was once kept out, so that the graph's
     /// shape on disk and in `ir cfg` stayed the same, and returned beside it to
-    /// `n0x why` alone; every other answer then read a graph cut at the window
+    /// `n0xis why` alone; every other answer then read a graph cut at the window
     /// as a whole function, at quality 1.0 and with no return, which is the
     /// false claim an audit of the commands found in five of them.
     fn build_graph(&self, ctx: &Ctx, input: CfgInput) -> Result<CfgArtifact, CoreError> {
@@ -626,7 +626,7 @@ pub(crate) fn symbol_on_entry(ctx: &Ctx, va: Va) -> Option<n0xis_contracts::Symb
     entry_symbol(ctx, va).map(|(sym, _)| sym)
 }
 
-/// [`symbol_on_entry`], with which of its two rules answered — what `n0x why`
+/// [`symbol_on_entry`], with which of its two rules answered — what `n0xis why`
 /// reports as the name's source, read from the rule rather than re-derived.
 pub(crate) fn entry_symbol(ctx: &Ctx, va: Va) -> Option<(n0xis_contracts::Symbol, crate::NameFrom)> {
     match ctx.symbols.and_then(|s| s.symbol_at(va)).filter(|sym| sym.va == va) {

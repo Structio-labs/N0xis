@@ -114,7 +114,7 @@ fn a_command_that_takes_no_file_still_runs() {
 }
 
 /// Two front doors onto the same operation must answer the same request the
-/// same way. `n0x disasm` and the `decode` capability (the door an MCP client
+/// same way. `n0xis disasm` and the `decode` capability (the door an MCP client
 /// reaches) had defaulted to 20 and 16 instructions, so the answer depended on
 /// which one was used.
 #[test]

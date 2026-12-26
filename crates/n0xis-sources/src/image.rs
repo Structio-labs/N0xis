@@ -658,7 +658,7 @@ pub struct Imports {
 pub enum StartReason {
     /// A PE export that lands in an executable section.
     Export,
-    /// An ELF `STT_FUNC` symbol, and the table it was read from: `n0x why`
+    /// An ELF `STT_FUNC` symbol, and the table it was read from: `n0xis why`
     /// names the table, so the reason is recorded where the table is read.
     Symbol { table: SymbolTable },
     /// A PE32+ `.pdata` `RUNTIME_FUNCTION`.

@@ -36,7 +36,7 @@ use crate::{ByteOrder, Linkage, MemorySource, ModuleProvider, RelocatedWords, So
 /// named provider — this says so instead of guessing one from `DT_NEEDED`.
 const UNKNOWN_PROVIDER: &str = "extern";
 
-/// Where the image states the name an address answers to (`n0x why`): read
+/// Where the image states the name an address answers to (`n0xis why`): read
 /// where the name is recorded, in [`ImageSource::index`], because the
 /// [`Symbol`] a lookup answers carries no table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -123,7 +123,7 @@ pub struct ImageSource {
     /// The name each address answers to, with where the image states it.
     symbols: BTreeMap<u64, Named>,
     /// Every other name the image gives an address [`Self::symbols`] names,
-    /// in the order the image lists them: what `n0x contradictions` compares.
+    /// in the order the image lists them: what `n0xis contradictions` compares.
     /// Kept beside the first rather than in its place, so the name every
     /// lookup answers with stays the one it was.
     aliases: BTreeMap<u64, Vec<Named>>,
@@ -133,7 +133,7 @@ pub struct ImageSource {
     /// Every other size the image states for a function at an address
     /// [`Self::sizes`] holds, each once, where it is not the one kept: a
     /// second `.pdata` entry for one start, two symbols of one address with
-    /// different `st_size`. What `n0x contradictions` compares; the length
+    /// different `st_size`. What `n0xis contradictions` compares; the length
     /// every lookup answers with stays the first.
     other_sizes: BTreeMap<u64, Vec<(u64, StartReason)>>,
     /// The stated size of the data object [`Self::symbols`] names at an address.
@@ -322,7 +322,7 @@ impl ImageSource {
     }
 
     /// [`Self::every_function`], each with the image's reason for it — what
-    /// `n0x why` names as the source of the start and of the end.
+    /// `n0xis why` names as the source of the start and of the end.
     pub fn every_declared_function(&self) -> Option<Vec<DeclaredFunction>> {
         match self.image.start_coverage() {
             StartCoverage::Some => None,

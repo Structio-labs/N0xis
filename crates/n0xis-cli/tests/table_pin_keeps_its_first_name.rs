@@ -6,7 +6,7 @@
 //!
 //! The same three promises as `concept_grep_keeps_its_first_name.rs`:
 //!
-//! - `n0x guide` lists the command under its current name, in its category,
+//! - `n0xis guide` lists the command under its current name, in its category,
 //!   and not under the old name beside it — a second entry would also move the
 //!   command count the documents state.
 //! - The old spelling parses to exactly the same command with the same

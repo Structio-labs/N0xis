@@ -4,7 +4,7 @@
 //! **The documentation must not be able to lie about the binary.**
 //!
 //! A truthfulness audit found the reference documentation stating **77 leaf
-//! commands** and the README **110**, while `n0x guide` — which walks the clap
+//! commands** and the README **110**, while `n0xis guide` — which walks the clap
 //! tree at run time and therefore cannot be wrong — reported **114**. Thirty-one
 //! commands appeared nowhere in a document the README calls "every command".
 //! Every one of those numbers was written by hand next to a sentence correctly
@@ -35,7 +35,7 @@ fn leaf_commands() -> Vec<String> {
         .args(["guide", "--brief"])
         .output()
         .expect("run n0xis guide");
-    assert!(out.status.success(), "`n0x guide --brief` failed");
+    assert!(out.status.success(), "`n0xis guide --brief` failed");
     let v: Value = serde_json::from_slice(&out.stdout).expect("guide emits one JSON object");
     v["data"]["commands"]
         .as_array()
@@ -61,7 +61,7 @@ fn the_reference_names_every_command_the_binary_has() {
     assert!(
         missing.is_empty(),
         "docs/CLI_COMMANDS.md does not mention {} command(s) the binary has: {missing:?}\n\
-         Regenerate the inventory section — it is generated from `n0x guide`, never hand-kept.",
+         Regenerate the inventory section — it is generated from `n0xis guide`, never hand-kept.",
         missing.len()
     );
 }
@@ -77,7 +77,7 @@ fn the_generated_inventory_carries_a_row_per_command() {
     let end = doc.find("<!-- END GENERATED COMMAND INVENTORY").expect("inventory end marker");
     let section = &doc[begin..end];
     let missing: Vec<_> =
-        leaf_commands().into_iter().filter(|p| !section.contains(&format!("`n0x {p}`"))).collect();
+        leaf_commands().into_iter().filter(|p| !section.contains(&format!("`n0xis {p}`"))).collect();
     assert!(missing.is_empty(), "the generated inventory has no row for: {missing:?}");
 }
 
@@ -155,7 +155,7 @@ fn the_command_count_reader_reads_the_forms_the_documents_used() {
     // non-zero on the same shapes first — these are the exact sentences the
     // audit found wrong, and a parser that misses them proves nothing by
     // passing.
-    assert_eq!(stated_command_counts("`n0x guide` lists all 110 commands, generated from"), vec![110]);
+    assert_eq!(stated_command_counts("`n0xis guide` lists all 110 commands, generated from"), vec![110]);
     assert_eq!(stated_command_counts("The **installed** binary reports **77 leaf commands** via"), vec![77]);
     assert_eq!(stated_command_counts("reports **78**. `ui locate` is wired"), Vec::<usize>::new());
     assert_eq!(stated_command_counts("**114 leaf commands**, listed straight from"), vec![114]);

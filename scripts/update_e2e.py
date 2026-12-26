@@ -443,7 +443,7 @@ def on_a_terminal(p, release):
         time.sleep(0.05)
     second = run()
     step(first == "", f"{p.name} terminal: the first run says nothing and starts the check: {first!r}")
-    step(second == f"[n0x] {NEW} is available: n0x update", f"{p.name} terminal: a later run prints the line: {second!r}")
+    step(second == f"[n0x] {NEW} is available: n0xis update", f"{p.name} terminal: a later run prints the line: {second!r}")
 
 
 def main():

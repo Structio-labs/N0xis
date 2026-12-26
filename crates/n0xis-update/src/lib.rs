@@ -90,7 +90,7 @@ pub enum Why {
     NotABareName,
     /// `update.auto` left a version alone that `--rollback` went back from. Only ever in `skipped`.
     Held,
-    // What `n0x feedback --send` refuses with. After the rest, since only a manifest fetch compares
+    // What `n0xis feedback --send` refuses with. After the rest, since only a manifest fetch compares
     // seriousness and none of these comes out of one.
     /// The signed manifest names no feedback address: none is published yet.
     NoFeedbackEndpoint,
@@ -187,14 +187,14 @@ pub struct Found {
     pub(crate) before: Option<install::Seen>,
 }
 
-/// What `n0x update --check` answers.
+/// What `n0xis update --check` answers.
 #[derive(Clone, Debug, Serialize)]
 pub struct CheckReport {
     pub current: String,
     pub latest: String,
     /// Newer than this build, with an entry for this component and platform that could be installed.
     pub available: bool,
-    /// Newer, but `n0x update` would refuse, with the code it would refuse with.
+    /// Newer, but `n0xis update` would refuse, with the code it would refuse with.
     pub blocked: Option<&'static str>,
     pub address: String,
     /// Addresses asked that gave no manifest to use, beside the one that did. A dead address lands
@@ -220,7 +220,7 @@ pub struct Updater {
 }
 
 impl Updater {
-    /// The running binary, as `n0x update` and the daily check see it.
+    /// The running binary, as `n0xis update` and the daily check see it.
     ///
     /// A broken configuration file is a refusal rather than a fallback to the built-in addresses,
     /// because the file may hold an override the user set on purpose.
@@ -292,7 +292,7 @@ impl Updater {
         Ok(manifest)
     }
 
-    /// `n0x update --check`.
+    /// `n0xis update --check`.
     pub fn check(&self) -> Result<CheckReport, Refusal> {
         let found = self.fetch_manifest()?;
         Ok(self.report(&found))

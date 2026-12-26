@@ -5,7 +5,7 @@ numbers. Step 1 is built (969bcc6); §6 is the plan for what follows it.
 
 ## 1. What it is
 
-`n0x why --addr <va> <target>` answers, for one address, what the engine states about it and
+`n0xis why --addr <va> <target>` answers, for one address, what the engine states about it and
 **where each statement came from**, as a category from a closed list. It does not grade the
 statements: a confidence number is itself a claim that needs a measurement per rule, and a rule
 measured right on two binaries has been wrong 99 times on a third. Every other answer stays as

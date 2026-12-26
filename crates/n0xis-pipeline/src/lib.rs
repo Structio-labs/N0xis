@@ -418,7 +418,7 @@ fn discover_cache_generation() -> String {
 /// carries the function's parts apart (an x64 unwind table's continuations); 3
 /// since a start an ELF
 /// symbol declares carries the symbol's table; 2 since each start carries its
-/// sources (`n0x why`); 1 was bare `(start, end)` pairs, under the prefix
+/// sources (`n0xis why`); 1 was bare `(start, end)` pairs, under the prefix
 /// `disc-`.
 const DISCOVERED_FORMAT: u32 = 4;
 

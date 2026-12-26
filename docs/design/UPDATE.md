@@ -9,21 +9,21 @@ Before it there was no update mechanism and no network client in the tree: a use
 - **It never replaces itself unasked.** A binary swapped under a running script or a long server session is a
   different tool mid-work.
 - **It never asks a question at the terminal,** because a prompt hangs any script.
-- **In a terminal,** at most once a day, one line on stderr: `[n0x] 0.3.7 is available: n0x update`. The check
+- **In a terminal,** at most once a day, one line on stderr: `[n0x] 0.3.7 is available: n0xis update`. The check
   never delays a command: its result is shown by a later run.
 - **In a script or a pipe,** nothing: no request and no line, unless asked. "A terminal" means standard error is one, so `2>&1`, CI and a scheduler stay silent, and `--quiet` silences it anywhere. The line never goes to standard output, the JSON is untouched, and the exit code never depends on the check. A test holds each of these.
-- `n0x update --check` answers in the usual envelope, for the GUI and for anything else that wants to ask.
+- `n0xis update --check` answers in the usual envelope, for the GUI and for anything else that wants to ask.
 - **The GUI** asks through that same command and shows its own dialog, so there is no second copy of the logic. It needs nothing here beyond that, and the CLI does not wait for it.
 - **The MCP server** interrupts nothing during a session: its version, and that a newer one exists, are in what it states at the start.
-- `n0x update` installs, `n0x update --rollback` goes back, for the running file, and `n0x update --rollback <bare name>` for a file beside it.
-- Settings, with a command to read and change them (`n0x config get`, `n0x config set`; there is none today, only a
+- `n0xis update` installs, `n0xis update --rollback` goes back, for the running file, and `n0xis update --rollback <bare name>` for a file beside it.
+- Settings, with a command to read and change them (`n0xis config get`, `n0xis config set`; there is none today, only a
   project's own configuration), kept in the user's configuration directory, one file the GUI also reads through
   the same command, never a copy of its own:
   - `update.check`, on by default: the daily check and the line above. `N0X_NO_UPDATE_CHECK=1` also turns it off.
     It is the only request the tool makes on its own, it carries nothing about what is being analysed, and the
     README says so.
   - `update.auto`, off by default: install without being asked, for whoever turns it on. The new binary is put in
-    place by the check's own process, between runs, under the same checks as `n0x update` and from the manifest that check
+    place by the check's own process, between runs, under the same checks as `n0xis update` and from the manifest that check
     fetched, so there is no second answer to disagree with the first; a run already started keeps the file it started from, and the
     previous binary stays for `--rollback`. A notice says what was installed, written only from what moved, and only by the file that moved: the state is shared by a user's copies and holds that file's path, so
     another copy at that version neither says the line nor uses it up. It holds one install, so with two copies under `update.auto` the later one's line is the one said.
@@ -70,7 +70,7 @@ What every shipped client reads, and so what every later release must keep publi
     "n0xis-mcp": { "…": "the same" } } }
 ```
 
-- `feedback`, optional: `{"challenge": "https://…", "report": "https://…"}`, where `n0x feedback --send` asks for a nonce and posts
+- `feedback`, optional: `{"challenge": "https://…", "report": "https://…"}`, where `n0xis feedback --send` asks for a nonce and posts
   (docs/FEEDBACK.md). Two whole addresses, never a base a client joins a path onto. Read only by `feedback`, so a later shape of it cannot
   stop an update; one this client cannot read is `bad-manifest` there, and none is `no-feedback-endpoint`. `scripts/release.py
   --feedback-challenge URL --feedback-report URL` publishes it.
@@ -120,7 +120,7 @@ what is there.
 **Files read or locked must be ours.** The lock, the record, the hold and `.previous` are opened by one helper: on Unix `O_NOFOLLOW | O_NONBLOCK`, and then a regular file whose owner is the
 effective user, or nothing. On Windows, a plain open. So a link, a FIFO and, in a sticky directory, a file another user planted are refusals, rather than being followed, hanging the run with the lock
 held, or vouching for each other: `not-ours` at the lock and the hold, and `previous-does-not-match` at the record and `.previous`, which are unusable by someone who cannot replace the binary.
-The same makes a file written by `sudo n0x update` unusable by the user's own run, and the other way round, and that is a refusal saying so. A plant at a name an install only renames over, such as
+The same makes a file written by `sudo n0xis update` unusable by the user's own run, and the other way round, and that is a refusal saying so. A plant at a name an install only renames over, such as
 another user's `.previous`, fails that rename: `install-failed`, with the target unchanged.
 
 **The file changed under us.** Before the fetch, the running file's metadata is noted: inode, size and mtime on Unix, size and mtime on Windows. After its lock is taken a difference is the refusal `changed-during-update`, moving
@@ -158,12 +158,12 @@ the old binary and running it again finishes the job. For each:
 3. `<file>.update-new` over `<file>`. On Windows a running `.exe` can be renamed and not overwritten, so it is renamed to
    `<file>.aside-<digits>` first; if the second rename fails it is renamed back and that is reported.
 4. On Unix, fsync the directory.
-5. For an explicit `n0x update`, remove `<file>.update-hold`.
+5. For an explicit `n0xis update`, remove `<file>.update-hold`.
 
 **No undo across components.** Each is its own fact. A commit failure on one is `install-failed` with `error.components` stating for each
 whether it is in place, and a non-zero exit. Two self-contained binaries at different versions harm nothing.
 
-**Rollback is one file.** `n0x update --rollback` goes back for the running file, and `n0x update --rollback <bare name>` for the file of that name beside it, by the same function and with that file's own
+**Rollback is one file.** `n0xis update --rollback` goes back for the running file, and `n0xis update --rollback <bare name>` for the file of that name beside it, by the same function and with that file's own
 record, lock and hold. Nothing looks for other records, and nothing else moves: a sibling at another version harms nothing. Under the lock:
 
 1. `.previous` and the record must be ours, as above, and the sha256 of `.previous` must equal the record's `previous_sha256`, or the refusal is `previous-does-not-match` with the target unchanged.
@@ -174,7 +174,7 @@ record, lock and hold. Nothing looks for other records, and nothing else moves: 
 4. `.previous` is renamed into place and the record goes. One shot, no roll forward: a second run is `no-previous`.
 
 `from` and `to` come only from a record that matched, and the answer names the one file and the `sha256` of what is there now. A record with no `from` is a sibling's, and its answer states no version: the file and the digest. A kill after the hold and before the swap leaves the target unchanged, and a re-run finishes. A kill after the swap leaves it gone back and held, and a
-re-run says `no-previous`. An explicit `n0x update` ends a hold, after it installs.
+re-run says `no-previous`. An explicit `n0xis update` ends a hold, after it installs.
 
 **A kill at any point leaves the target as old or new and runnable**, except the one window on Windows between the two renames of step 3,
 where for a moment there is no target. That cannot be closed there: a running exe cannot be replaced in one step.

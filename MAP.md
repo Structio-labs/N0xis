@@ -3,7 +3,7 @@
 Where everything is: the parts of the program, the commands by subject, and every document. This page only points. If a
 fact stands here and somewhere else and the two differ, believe the other place and tell us.
 
-One binary answers to two names, **`n0xis`** and **`n0x`**. Status: **alpha**, under
+The program is one binary, `n0xis`. Status: **alpha**, under
 [PolyForm Noncommercial 1.0.0](LICENSE), at [github.com/Structio-labs/N0xis](https://github.com/Structio-labs/N0xis).
 
 ## How it is put together
@@ -42,7 +42,7 @@ the commands over MCP; it is deprecated and leaves in 0.4.0.
 | `n0xis-project` | `.n0x/` analysis DB: names/types/comments (annotate), selections, patches, dumps, `.n0xt` tables, session, ir-cache. | — |
 | `n0xis-pipeline` | Wires source + arch + project into core; content-addressed artifact caching. | — |
 | `n0xis-frontend` | The shared frontend seam every frontend goes through: source resolution (`--pid`/`--file`/`--snapshot`/`--remote-cmd`/`--bytes` + the `.n0x/` session default), ISA selection, argument parsing, and the **capability registry** (built-in analysis and external plugins register through one `Plugin` trait; `build_registry()` is the single composition point). | — |
-| `n0xis-cli` | Clap frontend (binary `n0xis`, alias `n0x`). | — |
+| `n0xis-cli` | Clap frontend (binary `n0xis`). | — |
 | `n0xis-mcp` | MCP server frontend (binary `n0xis-mcp`). Deprecated: leaves in 0.4.0. | — |
 | `n0xis-flirt` | Clean-room byte-pattern signature matcher: fingerprint an unnamed function and recover its library name from a pattern database. | **No** |
 | `n0xis-bitsquid` | Bitsquid bundle format adapter. | **No** |
@@ -58,7 +58,7 @@ the commands over MCP; it is deprecated and leaves in 0.4.0.
 
 ## The commands by subject
 
-`n0x guide` prints the catalogue from the program itself, 126 commands with their arguments.
+`n0xis guide` prints the catalogue from the program itself, 126 commands with their arguments.
 `crates/n0xis-cli/tests/docs_match_binary.rs` fails the build when a document states another number.
 
 | Subject | Commands |

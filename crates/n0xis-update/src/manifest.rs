@@ -16,7 +16,7 @@
 //! it. A later component of another shape, which this client would never touch, cannot make the
 //! whole document unreadable, and neither can a `next_key` it does not understand.
 //!
-//! **`feedback`, optional:** `{ "challenge": "https://…", "report": "https://…" }`, where `n0x feedback
+//! **`feedback`, optional:** `{ "challenge": "https://…", "report": "https://…" }`, where `n0xis feedback
 //! --send` asks for a nonce and posts a report. Both addresses are given whole, since the client asks
 //! and never derives: a path joined on here would be frozen in every copy. Read only by `feedback`, so
 //! a later shape of it cannot stop an update.

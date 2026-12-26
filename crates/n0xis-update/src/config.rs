@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! The user's own settings: one JSON file in the user's configuration directory, written by rename,
-//! read through `n0x config` by the CLI and by the GUI, which keeps no copy of its own.
+//! read through `n0xis config` by the CLI and by the GUI, which keeps no copy of its own.
 //!
 //! A project's configuration is `.n0x/` and stays there; nothing else has moved here.
 
@@ -164,7 +164,7 @@ fn row(key: &str, default: &Value, map: &Map<String, Value>) -> Value {
     json!({ "key": key, "value": set.unwrap_or(default), "default": default, "set": set.is_some() })
 }
 
-/// `n0x config get [key]`.
+/// `n0xis config get [key]`.
 pub fn get(dir: &Path, key: Option<&str>) -> Result<Value, Refusal> {
     let map = read_file(dir)?;
     let settings = rows(&map, key)?;
@@ -182,7 +182,7 @@ fn rows(map: &Map<String, Value>, key: Option<&str>) -> Result<Vec<Value>, Refus
     }
 }
 
-/// `n0x config set <key> <value>`.
+/// `n0xis config set <key> <value>`.
 ///
 /// Keys this build does not know, which a later one wrote, are kept. A file that does not read
 /// is refused rather than overwritten: it may hold what the user set.

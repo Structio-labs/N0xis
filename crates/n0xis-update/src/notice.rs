@@ -136,14 +136,14 @@ fn take_line(dir: &Path, version: &str, this_file: Option<&str>, at: u64) -> Opt
         // Only by the file that was installed: a run of the old file that started just before the swap
         // has nothing to say about what it is not, and neither has another copy at that version.
         Some(i) if i.to == version && this_file == Some(i.path.as_str()) && stamp.spoken_of.as_ref() != Some(i) => {
-            (format!("[n0x] {} was installed in place of {}: n0x update --rollback goes back", i.to, i.from), Some(i.clone()))
+            (format!("[n0x] {} was installed in place of {}: n0xis update --rollback goes back", i.to, i.from), Some(i.clone()))
         }
         _ => {
             let latest = state.latest.as_deref().and_then(|v| Version::parse(v).ok()).filter(|v| *v > current)?;
             if !a_day_has_passed(Some(stamp.at).filter(|&a| a != 0), at) {
                 return None;
             }
-            (format!("[n0x] {latest} is available: n0x update"), stamp.spoken_of.clone())
+            (format!("[n0x] {latest} is available: n0xis update"), stamp.spoken_of.clone())
         }
     };
     // If this cannot be written the line would repeat on every command, so it is not printed at all.
@@ -258,7 +258,7 @@ pub fn run_check(updater: &Updater, auto: bool) {
                 match done {
                     // Another run is on it, or has been, and whichever finishes will have said what happened.
                     Err(r) if matches!(r.why, Why::UpdateInProgress | Why::ChangedDuringUpdate) => {}
-                    // The line then offers what could not be done alone, and `n0x update` says why.
+                    // The line then offers what could not be done alone, and `n0xis update` says why.
                     Err(r) => state.refusal = Some(r.why.code().to_string()),
                     Ok(_) => {}
                 }
@@ -290,7 +290,7 @@ pub fn statement_for_a_session(version: &str) -> String {
         (Version::parse(&latest).ok()? > Version::parse(version).ok()?).then_some(latest)
     });
     match newer {
-        Some(latest) => format!("This is n0xis-mcp {version}. {latest} is available: n0x update."),
+        Some(latest) => format!("This is n0xis-mcp {version}. {latest} is available: n0xis update."),
         None => format!("This is n0xis-mcp {version}."),
     }
 }

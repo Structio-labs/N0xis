@@ -519,7 +519,7 @@ fn pe_image_base(src: &Src) -> Option<n0xis_contracts::Va> {
 /// count.
 ///
 /// One constant because there are two front doors onto the same operation —
-/// `n0x disasm` and the `decode` capability (which is what an MCP client
+/// `n0xis disasm` and the `decode` capability (which is what an MCP client
 /// reaches) — and they had disagreed: 20 against 16, so the same request
 /// answered differently depending on which door it came through. A default is
 /// part of the contract, and a contract with two implementations needs one
@@ -582,7 +582,7 @@ fn scan_unwind(src: &Src) -> Option<Vec<n0xis_core::EhFunction>> {
 /// The function extents an unwind table states, and which table states them.
 struct UnwindFunctions {
     /// `.pdata` (the image's own `UnwindEntry`) or an `.eh_frame` FDE: the
-    /// table the extents come from, which is what `n0x why` names. Where both
+    /// table the extents come from, which is what `n0xis why` names. Where both
     /// are present `.pdata` states the functions and `.eh_frame` only adds
     /// regions, so it is `.pdata`.
     by: n0xis_core::StatedBy,
@@ -763,7 +763,7 @@ fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
 /// opinion.
 ///
 /// Each function carries what states it ([`n0xis_core::StatedBy`]), recorded
-/// here where each table is read, so `n0x why` names the table and does not
+/// here where each table is read, so `n0xis why` names the table and does not
 /// work it out again.
 pub fn stated_functions(src: &Src) -> Vec<n0xis_core::StatedFunction> {
     use n0xis_core::{StatedBy, StatedFunction};

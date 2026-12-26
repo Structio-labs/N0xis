@@ -6,7 +6,7 @@
 //!
 //! Two promises, each of which can break without anything else noticing:
 //!
-//! - `n0x guide` is what an agent reads instead of guessing. It must list the
+//! - `n0xis guide` is what an agent reads instead of guessing. It must list the
 //!   command under its current name, in its category, and must not list the
 //!   old name beside it — a second entry would also move the command count the
 //!   documents state.

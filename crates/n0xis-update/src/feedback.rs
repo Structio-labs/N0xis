@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! `n0x feedback --send`: where to, from the signed manifest; a nonce from the receiver; the work;
+//! `n0xis feedback --send`: where to, from the signed manifest; a nonce from the receiver; the work;
 //! the post. Only ever because a person ran the command with `--send`: nothing here is reached by
 //! the daily check, the MCP server or `serve`.
 //!

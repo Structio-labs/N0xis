@@ -3698,7 +3698,7 @@ fn cmd_guide(a: GuideArgs, pretty: bool) -> bool {
         "workflows": workflows,
         "mcp": "deprecated: the MCP server (binary n0xis-mcp) covers a part of these commands and leaves in 0.4.0. For many questions about one image keep `n0xis serve` running: it reads commands line by line and answers each with the same envelope.",
         "docs": ["README.md", "docs/CLI_COMMANDS.md", "docs/SUPPORT.md"],
-        "hint": "narrow with `n0x guide <topic>` (e.g. `n0x guide scan`, `n0x guide concept`); every command also has clap `--help` for the exact usage line. `n0x guide --brief` drops per-arg detail.",
+        "hint": "narrow with `n0xis guide <topic>` (e.g. `n0xis guide scan`, `n0xis guide concept`); every command also has clap `--help` for the exact usage line. `n0xis guide --brief` drops per-arg detail.",
     });
     emit(&Response::success(schema::v1::GUIDE, data), pretty)
 }
@@ -3821,7 +3821,7 @@ fn save_feedback(json: &str) -> std::io::Result<std::path::PathBuf> {
     Ok(path)
 }
 
-/// `n0x feedback`. Nothing about what is analysed goes into a report: its shape has no place for
+/// `n0xis feedback`. Nothing about what is analysed goes into a report: its shape has no place for
 /// it (`n0xis-feedback`), and this reads nothing of the project but where to save.
 fn cmd_feedback(a: FeedbackArgs, pretty: bool) -> bool {
     let mut attachments = Vec::with_capacity(a.attach.len());
@@ -6675,7 +6675,7 @@ fn cmd_serve(a: &ServeArgs) {
                 // guard against re-entrancy / another server on the same channel
                 Command::Serve(_) | Command::RemoteServe(_) => emit_err("unsupported", "serve/remote-serve not allowed inside a session".into()),
                 // A person sends feedback, from the command line; a session is a program driving the tool.
-                Command::Feedback(_) => emit_err("unsupported", "feedback is not taken inside a session: a person sends it, with `n0x feedback`".into()),
+                Command::Feedback(_) => emit_err("unsupported", "feedback is not taken inside a session: a person sends it, with `n0xis feedback`".into()),
                 cmd => {
                     // force compact output so every response is exactly one line;
                     // suppress [n0x] progress so it can't interleave a session line

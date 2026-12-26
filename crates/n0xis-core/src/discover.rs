@@ -458,7 +458,7 @@ struct SweptCode {
 }
 
 /// Every address a direct `call` in `bytes` names, each with the first call
-/// that names it (in address order) — the instruction `n0x why` cites.
+/// that names it (in address order) — the instruction `n0xis why` cites.
 ///
 /// The sweep is linear and resynchronizing ([`Arch::decode_range`]) — data in a
 /// code section decodes as nonsense, and nonsense that happens to look like
@@ -614,7 +614,7 @@ impl Discovered {
     /// so a scanned image gets exact extents instead of leaving every consumer
     /// to infer one. The symbol seam's length is asked first, then the extent a
     /// declaration handed to discovery states. The one rule for both
-    /// [`Self::page`] and `n0x why`, so the two cannot give one function two
+    /// [`Self::page`] and `n0xis why`, so the two cannot give one function two
     /// ends. `None`: nothing states one.
     pub fn end_of(ctx: &Ctx, entry: &DiscoveredStart) -> Option<(Va, EndFrom)> {
         let va = entry.va;

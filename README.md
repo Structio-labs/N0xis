@@ -126,7 +126,7 @@ without the MSVC Build Tools).
 
 In a terminal, once a day at most, N0xis asks whether there is a newer version and prints one line if there is. That is
 the only request it makes on its own, and it carries nothing about what you analyse. It installs nothing unasked:
-[docs/UPDATES.md](docs/UPDATES.md) has `n0x update`, and how to turn the check off.
+[docs/UPDATES.md](docs/UPDATES.md) has `n0xis update`, and how to turn the check off.
 
 ## Quickstart
 
@@ -140,7 +140,7 @@ n0xis provenance trace --pid 4821 --addr 0x1a2b3c40 --kind write                
 
 A command prints one JSON object, `{"ok":true,"data":…}` or `{"ok":false,"error":…}`, and exits non-zero on failure;
 `--pretty` makes it readable. `n0xis serve` keeps one file loaded and answers many questions.
-`n0xis guide` lists all 126 commands with their arguments. The other documents call the binary `n0x` (`ln -s n0xis n0x`).
+`n0xis guide` lists all 126 commands with their arguments.
 
 On Linux, with Yama `ptrace_scope=1`, reading another process needs root or `CAP_SYS_PTRACE` unless that process allows it.
 

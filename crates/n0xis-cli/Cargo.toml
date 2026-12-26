@@ -1,6 +1,6 @@
 [package]
 name = "n0xis-cli"
-description = "The n0xis CLI — thin clap frontend over the pipeline. Emits the ok/data/meta envelope. Binary: n0xis (kept invocable as n0x)."
+description = "The n0xis CLI — thin clap frontend over the pipeline. Emits the ok/data/meta envelope. Binary: n0xis."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

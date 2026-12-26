@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! `n0x feedback`, run by the real binary inside a project that has just analysed a planted image,
+//! `n0xis feedback`, run by the real binary inside a project that has just analysed a planted image,
 //! holds nothing of that image: not its path, its name, a string planted in it, an address in it or
 //! a name given there, and nothing of this machine's (docs/FEEDBACK.md).
 //!

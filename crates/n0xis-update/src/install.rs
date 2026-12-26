@@ -167,7 +167,7 @@ pub struct Replaced {
     pub sha256: String,
 }
 
-/// What `n0x update` answers.
+/// What `n0xis update` answers.
 #[derive(Clone, Debug, Serialize)]
 pub struct UpdateReport {
     pub from: String,
@@ -197,7 +197,7 @@ impl Skipped {
     }
 }
 
-/// What `n0x update --rollback` answers, about the one file it was asked about. `from` and `to` come
+/// What `n0xis update --rollback` answers, about the one file it was asked about. `from` and `to` come
 /// only from a record that matched, and one of a sibling states neither, since no one ran that file:
 /// what it says of a sibling is the file and the digest.
 #[derive(Clone, Debug, Serialize)]
@@ -220,7 +220,7 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
-/// Who asked. `update.auto` leaves what a hold names alone; `n0x update` installs it and ends the hold.
+/// Who asked. `update.auto` leaves what a hold names alone; `n0xis update` installs it and ends the hold.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asked {
     User,
@@ -269,7 +269,7 @@ struct Prepared {
 }
 
 impl Updater {
-    /// `n0x update`.
+    /// `n0xis update`.
     pub fn update(&self) -> Result<UpdateReport, Refusal> {
         let found = self.fetch_manifest()?;
         self.install(&found, Asked::User)
@@ -288,7 +288,7 @@ impl Updater {
                 Why::OlderVersion,
                 format!("the manifest states {}, older than this build's {}, and an update never goes back", manifest.version, self.current),
             )
-            .with_hint("n0x update --rollback returns to the previous binary"));
+            .with_hint("n0xis update --rollback returns to the previous binary"));
         }
         let mut report = UpdateReport {
             from: self.current.to_string(),
@@ -459,14 +459,14 @@ fn lock_for_install(item: &Planned, asked: Asked, version: &Version, patience: D
             Err(e) => return Err(Refusal::new(Why::NotOurs, format!("{} {e}", path.display()))),
         };
         if *version <= held {
-            return Err(Refusal::new(Why::Held, format!("--rollback went back from {held}, so update.auto leaves {version} alone; n0x update installs it")));
+            return Err(Refusal::new(Why::Held, format!("--rollback went back from {held}, so update.auto leaves {version} alone; n0xis update installs it")));
         }
     }
     Ok(lock)
 }
 
 fn changed_during_update(target: &Path) -> Refusal {
-    Refusal::new(Why::ChangedDuringUpdate, format!("{} was replaced while the manifest was being fetched, so it stays as it is", target.display())).with_hint("n0x update looks again")
+    Refusal::new(Why::ChangedDuringUpdate, format!("{} was replaced while the manifest was being fetched, so it stays as it is", target.display())).with_hint("n0xis update looks again")
 }
 
 /// Only when the temps are gone is the sentence said, and it is checked rather than assumed. A sibling
@@ -504,7 +504,7 @@ fn commit(item: &Planned, files: &Prepared) -> io::Result<()> {
     Ok(())
 }
 
-/// `n0x update --rollback`: back to the file kept beside `exe`, or beside the file called `name` next
+/// `n0xis update --rollback`: back to the file kept beside `exe`, or beside the file called `name` next
 /// to it, and that file alone, with its own record and lock. It needs no network and no configuration,
 /// and it is one shot: the file gone back from is not kept, so a second run says there is nothing to go
 /// back to and never goes forward. Of `limits` it reads only `lock`, how long another run may hold it.

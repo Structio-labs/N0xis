@@ -8,7 +8,7 @@
 //! start in one place ([`crate::discover_entries`]); re-running its rules for
 //! one address to say which of them would fire is a second copy of discovery,
 //! and copies drift. So each rule names its category as it adds a start, the
-//! function list carries the categories, and `n0x why` only reads them.
+//! function list carries the categories, and `n0xis why` only reads them.
 //!
 //! **Enums, not strings,** so a rule cannot reach an answer without naming its
 //! category: a new rule is a new variant, and every `match` that turns one into
@@ -141,7 +141,7 @@ pub enum EndFrom {
 }
 
 /// Which rule ended a control-flow graph where nothing states the function's
-/// end (`n0x why`, [`crate::GraphEnd`]).
+/// end (`n0xis why`, [`crate::GraphEnd`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EndRule {

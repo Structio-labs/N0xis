@@ -78,7 +78,7 @@ pub fn function_name(ctx: &Ctx, va: Va) -> String {
 }
 
 /// [`function_name`], with how the name was found ([`NameFrom`]): the one
-/// rule, so `n0x why` reports the source of the name the list shows and not of
+/// rule, so `n0xis why` reports the source of the name the list shows and not of
 /// a name it worked out again.
 pub fn function_name_and_source(ctx: &Ctx, va: Va) -> (String, NameFrom) {
     match crate::ir::entry_symbol(ctx, va) {

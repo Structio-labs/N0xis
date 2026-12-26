@@ -21,7 +21,7 @@
 //! through a stub, `add rcx, 8; jmp T`, that the metadata names; the body `T`
 //! usually has no name of its own. `T` is given the stub's name when nothing in
 //! the metadata names `T` and every stub that jumps to `T` agrees on the name,
-//! and the answer says so ([`AotName::BehindStub`], `n0x why`).
+//! and the answer says so ([`AotName::BehindStub`], `n0xis why`).
 //!
 //! **Cost.** Reading the metadata of a large image takes seconds. The table is
 //! kept per process (one memo, keyed by the image's digest) and between
@@ -344,7 +344,7 @@ impl ManagedNames {
     }
 
     /// The index's note, where it has one; the image's own metadata needs none
-    /// — `n0x why` names it as each name's source.
+    /// — `n0xis why` names it as each name's source.
     pub fn annotate(&self, resp: n0xis_contracts::Response<Value>) -> n0xis_contracts::Response<Value> {
         self.index.annotate(resp)
     }

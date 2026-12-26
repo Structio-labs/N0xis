@@ -72,7 +72,7 @@ impl Scratch {
         std::fs::create_dir_all(&dir).expect("create scratch dir");
         let s = Scratch(dir);
         let (v, ok) = s.run(&["init"]);
-        assert!(ok, "n0x init should succeed in a fresh directory: {v}");
+        assert!(ok, "n0xis init should succeed in a fresh directory: {v}");
         s
     }
 

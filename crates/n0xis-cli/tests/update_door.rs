@@ -183,7 +183,7 @@ fn envelope(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not an envelope ({e}): {}", String::from_utf8_lossy(&out.stdout)))
 }
 
-const NOTICE: &str = "[n0x] 99.0.0 is available: n0x update";
+const NOTICE: &str = "[n0x] 99.0.0 is available: n0xis update";
 
 /// Any command that answers quickly and always the same: the line must not change it.
 const A_COMMAND: &[&str] = &["guide", "update"];
@@ -597,7 +597,7 @@ mod on_a_terminal {
         let version = env!("CARGO_PKG_VERSION");
         s.plant_state(json!({ "installed": { "from": "0.0.1", "to": version, "path": this_binary() } }));
         let first = run(s.command(Path::new(BIN), A_COMMAND));
-        assert_eq!(first.stderr.trim_end(), format!("[n0x] {version} was installed in place of 0.0.1: n0x update --rollback goes back"));
+        assert_eq!(first.stderr.trim_end(), format!("[n0x] {version} was installed in place of 0.0.1: n0xis update --rollback goes back"));
         assert_eq!(run(s.command(Path::new(BIN), A_COMMAND)).stderr, "");
 
         let other = Scene::new("installed-other");
@@ -618,7 +618,7 @@ mod on_a_terminal {
 
         // That copy's line was not used up, and it says it once.
         s.plant_state(json!({ "installed": { "from": "0.0.1", "to": version, "path": this_binary() } }));
-        let said = format!("[n0x] {version} was installed in place of 0.0.1: n0x update --rollback goes back");
+        let said = format!("[n0x] {version} was installed in place of 0.0.1: n0xis update --rollback goes back");
         assert_eq!(run(s.command(Path::new(BIN), A_COMMAND)).stderr.trim_end(), said);
         assert_eq!(run(s.command(Path::new(BIN), A_COMMAND)).stderr, "");
 

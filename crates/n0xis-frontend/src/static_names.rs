@@ -8,7 +8,7 @@
 //! source (a PDB) would have had to be added to each, and a missed copy is two
 //! front doors naming the same function differently.
 //!
-//! **And it says which layer answered** (`n0x why`): [`StaticNames::names_at`]
+//! **And it says which layer answered** (`n0xis why`): [`StaticNames::names_at`]
 //! and [`StaticNames::size_layer`] are read from the same lookups
 //! [`SymbolProvider::symbol_at`] and [`SymbolProvider::symbol_size`] answer
 //! with, so the layer named is the layer that gave the answer, never one worked
@@ -273,7 +273,7 @@ impl<'a> StaticNames<'a> {
     /// Every name every layer gives exactly `va`, the layers in the order
     /// they are trusted and each layer's names in the order it states them —
     /// every entry of the image's tables, not only the first
-    /// (`n0x contradictions`). The answer [`SymbolProvider::symbol_at`] gives
+    /// (`n0xis contradictions`). The answer [`SymbolProvider::symbol_at`] gives
     /// is not singled out: which name wins is [`Self::names_at`]'s question.
     pub fn every_name_at(&self, va: Va) -> Vec<LayerName> {
         self.layers.iter().flat_map(|l| l.every_name_at(va)).collect()
@@ -282,7 +282,7 @@ impl<'a> StaticNames<'a> {
     /// Every length every layer states for a function at `va`, with the layer
     /// (and, for the image, the declaration) that states it, in the order the
     /// layers are trusted: the first is [`SymbolProvider::symbol_size`]'s
-    /// answer (`n0x contradictions`).
+    /// answer (`n0xis contradictions`).
     pub fn every_size_at(&self, va: Va) -> Vec<(u64, SizeLayer)> {
         self.layers.iter().flat_map(|l| l.every_size_at(va)).collect()
     }

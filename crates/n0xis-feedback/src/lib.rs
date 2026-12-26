@@ -3,7 +3,7 @@
 
 //! # n0xis-feedback: what a report is, on both sides of the wire
 //!
-//! `n0x feedback` builds a report and the receiver takes it apart, and both do it through this
+//! `n0xis feedback` builds a report and the receiver takes it apart, and both do it through this
 //! crate, so the schema has one source (docs/FEEDBACK.md is the public note on what is sent). No
 //! I/O here: the client's network is `n0xis-update`'s, the receiver's is its own crate.
 //!
@@ -21,7 +21,7 @@
 //!
 //! ```text
 //! u32 little-endian    the length of the report's JSON
-//! the report's JSON    exactly the bytes `n0x feedback` shows
+//! the report's JSON    exactly the bytes `n0xis feedback` shows
 //! each attachment      in the order the report lists them, each exactly the size it states
 //! ```
 //!
@@ -65,7 +65,7 @@ pub struct Limits {
     pub max_attachments: Option<usize>,
 }
 
-/// What `n0x feedback` will build: text at most 64 KiB, each attachment at most 10 MiB.
+/// What `n0xis feedback` will build: text at most 64 KiB, each attachment at most 10 MiB.
 pub const CLIENT_LIMITS: Limits = Limits { max_text_bytes: 64 * 1024, max_attachment_bytes: 10 * 1024 * 1024, max_attachments: None };
 
 /// The two kinds an attachment can be, decided by its bytes and never by a name.

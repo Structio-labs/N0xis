@@ -50,7 +50,7 @@ fn index_path(name: &str) -> Result<std::path::PathBuf, Box<Response<Value>>> {
     if name.is_empty() || name.contains(['/', '\\', ':']) || name == ".." {
         return Err(Box::new(Response::error("bad-name", format!("index name {name:?} must be a plain file-safe name"))));
     }
-    let root = n0xis_project::resolve().map_err(|e| Box::new(Response::error("no-project", format!("{e}; run `n0x init` first"))))?;
+    let root = n0xis_project::resolve().map_err(|e| Box::new(Response::error("no-project", format!("{e}; run `n0xis init` first"))))?;
     Ok(root.il2cpp_dir().join(format!("{name}.json")))
 }
 

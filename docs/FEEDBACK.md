@@ -1,14 +1,14 @@
 # Feedback: what is sent, and what happens to it
 
-`n0x feedback "what happened"` writes a report to the project. This note says what a report holds, where it goes, how
+`n0xis feedback "what happened"` writes a report to the project. This note says what a report holds, where it goes, how
 long it is kept, and how to have it deleted.
 
 ## Nothing is sent unless you send it
 
-- `n0x feedback "text"` sends nothing. It shows the report as JSON, exactly the bytes that would be sent, and saves
+- `n0xis feedback "text"` sends nothing. It shows the report as JSON, exactly the bytes that would be sent, and saves
   them: in the project's `.n0x/feedback/` when you are in a project, otherwise in the system's temporary directory. It
   also prints a link to open an issue in the public repository with your text filled in, and an address to write to.
-- `n0x feedback "text" --send` sends it. Only then.
+- `n0xis feedback "text" --send` sends it. Only then.
 - Nothing sends a report on its own. There is no telemetry, no MCP tool and no server method for feedback.
 
 ## What a report holds
@@ -57,6 +57,6 @@ Reports are never published or shown anywhere.
 
 ## How to have a report deleted
 
-A sent report has an id: `n0x feedback --send` prints it as `data.sent.id`. Write to
+A sent report has an id: `n0xis feedback --send` prints it as `data.sent.id`. Write to
 [structio.dev@gmail.com](mailto:structio.dev@gmail.com) with that id and it will be deleted, from the server if it is
 still there and from the project's machine. Without the id, say roughly when you sent it and what it said.

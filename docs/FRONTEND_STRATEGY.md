@@ -254,7 +254,7 @@ Long sessions need palette variety — a first-class feature, not an afterthough
 ## 10. Command palette & discoverability
 
 - **`Ctrl`+`P` command palette** — fuzzy over **every** capability, generated from
-  the `n0x guide` catalog (so it never drifts from the backend). This is the
+  the `n0xis guide` catalog (so it never drifts from the backend). This is the
   beginner's "how do I…" and the pro's fast path in one.
 - **`Ctrl`+`K`** — go-to symbol / address / string.
 - Every command shows its shortcut + a one-line description (from the guide),

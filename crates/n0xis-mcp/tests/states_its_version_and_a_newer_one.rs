@@ -73,7 +73,7 @@ fn a_newer_version_is_stated_at_the_start() {
     let dir = config_dir("newer", Some(json!({ "latest": "99.0.0" })));
     let text = stated(&dir, &[]);
     assert!(text.contains(&format!("This is n0xis-mcp {VERSION}.")), "{text}");
-    assert!(text.contains("99.0.0 is available: n0x update."), "{text}");
+    assert!(text.contains("99.0.0 is available: n0xis update."), "{text}");
 }
 
 #[test]

@@ -456,7 +456,7 @@ decoder's, not the architecture's (iced gives `0f 0a 90` a length of three, LLVM
 
 ### `why`: where each fact about an address came from (2026-10-23)
 
-`n0x why --addr <va>` (docs/design/WHY.md, step 1) names, for the function an address is in,
+`n0xis why --addr <va>` (docs/design/WHY.md, step 1) names, for the function an address is in,
 every source of its start, the source of its end and the layer that named it. Each source is
 recorded where its rule fires and read back, so what is measured is whether those records
 are true and whether recording them moved any other answer.
@@ -550,7 +550,7 @@ the smaller end and the lookup the larger.
 
 ### `contradictions`: where two sources the engine reads disagree (2026-10-24)
 
-`n0x contradictions` (docs/design/WHY.md §6, item 1) lists every place two sources disagree:
+`n0xis contradictions` (docs/design/WHY.md §6, item 1) lists every place two sources disagree:
 a start with different stated ends, two stated extents that overlap, two sources naming one
 address with no name in common, and the image reader's own contradictions. What is measured
 is whether each reported value is what its table holds, whether every disagreement the

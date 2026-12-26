@@ -177,7 +177,7 @@ These derive from the global engineering rules and are binding on every module:
 
 ```
 FRONTENDS (output-side adapters)  ──── one stable core API + JSON contracts ────▶
-    n0xis-cli    thin clap frontend (binary: n0xis, alias n0x)
+    n0xis-cli    thin clap frontend (binary: n0xis)
     n0xis-mcp    MCP server — deprecated, leaves in 0.4.0
         │
         ▼
@@ -478,14 +478,14 @@ brandable token, keeps the `n0x` visual lineage, and carries fitting connotation
 Token policy (to keep brand consistent without breaking existing installs):
 
 - **Brand / prose / crates:** `N0xis`, crates `n0xis-*`.
-- **CLI binary:** primary `n0xis`, kept invocable as **`n0x`** (alias) so the
-  installed global shim and existing `n0x.cmd` files keep working.
+- **CLI binary:** `n0xis`, and no other name in a document or a message. `n0x` is left where a
+  program reads it: the `.n0x/` directory, the `[n0x]` lines on stderr, the older schema names.
 - **New v1 wire schemas:** `n0xis.*.vN`. The ported v0 schemas remain `n0x.*`
   (back-compat, reserved in [`n0xis-contracts` `schema.rs`](crates/n0xis-contracts/src/schema.rs);
   a few are still **live** — e.g. `n0x.decomp.pseudo.v1`, used by `decomp pseudo`).
   The current command reference is [`docs/CLI_COMMANDS.md`](docs/CLI_COMMANDS.md).
 - **Kept as-is for back-compat:** the project dir `.n0x/`, the `n0x.cmd` shim, and
-  the `.n0xt` table extension (reads as "n0x table").
+  the `.n0xt` table extension (reads as "n0xis table").
 - **License:** **PolyForm Noncommercial 1.0.0** — source-available, noncommercial
   use only (not OSI open source); the repo is public (a commercial license is
   available on request).

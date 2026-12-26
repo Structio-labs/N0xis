@@ -413,8 +413,8 @@ def main():
     ap.add_argument("--skip-windows-sweep", metavar="REASON", help="publish without a clean sweep of these binaries on a real Windows; the reason goes in the release notes")
     ap.add_argument("--prebuilt", help="take the binaries from this directory, by their asset names, instead of building")
     ap.add_argument("--base-url", help="where the manifest says the files are (default this tag's release)")
-    ap.add_argument("--feedback-challenge", metavar="URL", help="where `n0x feedback --send` asks for a nonce; with --feedback-report, or neither")
-    ap.add_argument("--feedback-report", metavar="URL", help="where `n0x feedback --send` posts a report")
+    ap.add_argument("--feedback-challenge", metavar="URL", help="where `n0xis feedback --send` asks for a nonce; with --feedback-report, or neither")
+    ap.add_argument("--feedback-report", metavar="URL", help="where `n0xis feedback --send` posts a report")
     args = ap.parse_args()
 
     version = workspace_version()

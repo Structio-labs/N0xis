@@ -710,7 +710,7 @@ impl N0xisServer {
     #[tool(description = "Linear disassembly of `count` instructions starting at `addr`.")]
     fn disasm(&self, Parameters(a): Parameters<DisasmRequest>) -> String {
         // Dispatched through the shared registry — the exact same `decode`
-        // capability `n0x disasm` reaches through `run_capability`. Reimplementing
+        // capability `n0xis disasm` reaches through `run_capability`. Reimplementing
         // it here made three answers drift from the CLI's: the arch was forced to
         // x64 (an AArch64 image decoded as `add [rax],al` garbage, an i386 image
         // printed with 64-bit registers), an out-of-image address returned
@@ -782,7 +782,7 @@ impl N0xisServer {
     )]
     fn decomp_pseudo(&self, Parameters(a): Parameters<DecompRequest>) -> String {
         // Dispatched through the shared registry — the exact same code path
-        // `n0x decomp pseudo` takes. This method is argument mapping only.
+        // `n0xis decomp pseudo` takes. This method is argument mapping only.
         emit(n0xis_frontend::build_registry().dispatch("decomp.pseudo", &decomp_args_json(&a)))
     }
 

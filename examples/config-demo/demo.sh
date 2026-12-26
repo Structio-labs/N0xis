@@ -14,7 +14,7 @@ cd "$(dirname "$0")"
 N0X_BIN="${N0X:-n0x}"
 n0x() { "$N0X_BIN" "$@"; }
 
-# Keep scan results out of the user's own n0x project.
+# Keep scan results out of the user's own n0xis project.
 export XDG_DATA_HOME="${XDG_DATA_HOME_DEMO:-$(mktemp -d)}"
 
 GREEN=$'\e[1;32m'; DIM=$'\e[2m'; RESET=$'\e[0m'
@@ -38,12 +38,12 @@ trap 'kill $PID 2>/dev/null; wait $PID 2>/dev/null; rm -f found.json' EXIT
 sleep 1.4
 
 say "1. find the decrypted settings in memory: they start with \"server=\""
-type_and_run "n0x scan aob --pid $PID --pattern '73 65 72 76 65 72 3d' --quiet | tee found.json | jq -c .data.matches"
+type_and_run "n0xis scan aob --pid $PID --pattern '73 65 72 76 65 72 3d' --quiet | tee found.json | jq -c .data.matches"
 ADDR=$(jq -r '.data.matches[0]' found.json)   # read back what the command above printed
 
 say "2. watch that address with a hardware watchpoint; the program reloads its settings in 5 s"
 type_and_run "(sleep 5; kill -USR1 $PID) &"
-type_and_run "n0x provenance trace --pid $PID --addr $ADDR --quiet | jq -r '.data.entries[0].decompiled_context[1:6][]'"
+type_and_run "n0xis provenance trace --pid $PID --addr $ADDR --quiet | jq -r '.data.entries[0].decompiled_context[1:6][]'"
 
 say "the loop that decrypted it: each byte XOR-ed with a key that changes as it goes (key * 13 + 7)"
 sleep 3
