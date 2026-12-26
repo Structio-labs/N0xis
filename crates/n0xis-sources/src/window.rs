@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! Window enumeration, capture, and focus for the target process (ROADMAP
-//! Phase 9 — target-selection tooling). This is the read-side helper used
+//! Window enumeration, capture, and focus for the target process. This is the read-side helper used
 //! to *see* the target and name a window before driving
 //! `ui locate`: it does not itself hit-test memory.
 //!
@@ -364,8 +363,7 @@ pub struct Screenshot {
     pub dpi: u32,
 }
 
-/// Luma-based blank/uniform classifier over a decimated pixel grid (brief-
-/// derived thresholds). Runs on the returned RGBA (alpha already forced).
+/// Luma-based blank/uniform classifier over a decimated pixel grid. Runs on the returned RGBA (alpha already forced).
 pub fn classify_frame(rgba: &[u8], width: u32, height: u32) -> FrameStats {
     let (w, h) = (width as usize, height as usize);
     let mut max_luma = 0u8;

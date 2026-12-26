@@ -1,13 +1,12 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! Structural-predicate scanning (ROADMAP Phase 9, item 3) — matches memory
+//! Structural-predicate scanning — matches memory
 //! by *relations between fields*, not by fixed byte constants. `scan aob` can
 //! answer "is this exact byte sequence here"; it cannot answer "are these six
 //! floats a valid bounding box" or "is `d0 == d3` and `d1 == d2`" — both were
 //! needed during an earlier investigation and both had to be abandoned for
-//! lack of an expressive-enough scanner (see
-//! `docs/PHASE9_UI_LOCATE_BRIEF.md` §8). AOB patterns match *constants*; this
+//! lack of an expressive-enough scanner. AOB patterns match *constants*; this
 //! primitive matches *shapes*.
 //!
 //! [`UiLocatePass`](crate::ui_locate::UiLocatePass) is the first consumer —
@@ -129,8 +128,7 @@ mod tests {
         (Snapshot::builder().region(Va(0x1000), bytes).build(), X64::new())
     }
 
-    /// "d0 == d3 and d1 == d2" — the exact relation the campaign needed
-    /// (ROADMAP Phase 9 item 3) and `scan aob` cannot express (it only
+    /// "d0 == d3 and d1 == d2" — a relation `scan aob` cannot express (it only
     /// matches fixed constants, never a relation between two *unknown* but
     /// equal fields).
     fn mirrored_u32s(a: u32, b: u32) -> Vec<u8> {
@@ -163,8 +161,7 @@ mod tests {
             let d3 = v[3].as_int();
             (d0 == d3 && d1 == d2 && d0 != d1).then_some(1.0)
         });
-        // Dword-aligned stride — the realistic case this primitive targets
-        // (ROADMAP Phase 9 item 3's own example is "four *dwords*").
+        // Dword-aligned stride — the realistic case this primitive targets.
         let art = StructuralScanPass
             .run(&ctx, StructuralScanInput { start: Va(0x1000), size: 44, align: 4, fields, predicate })
             .unwrap();

@@ -2,16 +2,32 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 //! `ui locate` — screen-region → memory-address hit-testing over a target's
-//! own retained-scene-graph bounding boxes (ROADMAP Phase 9, item 2). Built
-//! entirely on [`StructuralScanPass`](crate::structural::StructuralScanPass):
-//! this module is that primitive's configuration for one concrete shape (an
-//! AABB + radius), not a separate scanning mechanism. Full rationale, the
-//! verified field layout, and the rejected alternatives (byte-pattern
-//! signature on the `FLT_MAX` init sentinel — zero hits, it's transient; a
-//! contiguous-array search — the arrows are separate widgets, not adjacent)
-//! live in `docs/PHASE9_UI_LOCATE_BRIEF.md`.
+//! own retained-scene-graph bounding boxes. Built entirely on
+//! [`StructuralScanPass`](crate::structural::StructuralScanPass): this module
+//! is that primitive's configuration for one concrete shape (an AABB +
+//! radius), not a separate scanning mechanism.
 //!
-//! Two things are deliberately split, per the brief's own algorithm (§4):
+//! **Not validated.** It hit-tests one hardcoded layout and has only been
+//! checked on synthetic buffers and a planted element. What would validate it:
+//! ask for the same rect on a live target while an element is on screen and
+//! while it is not, take two snapshots of each state and intersect them (one
+//! before/after pair is mostly heap churn), and see the element's address in
+//! the first and not in the second; then again with a second element
+//! elsewhere on the screen.
+//!
+//! The rules it keeps:
+//! - **Read-only.** No breakpoint, no patch, no thread stopped: a breakpoint
+//!   on a function that runs every frame stops the target thousands of times a
+//!   second. A slightly stale answer is better than a stopped target.
+//! - **Each region is read once**, walked in one pass, never re-read per
+//!   candidate: a writable set can be over a gigabyte.
+//! - **The coordinate space is reported, never guessed** ([`CoordSpace`]).
+//! - **The test is a relation between fields, not a byte pattern.** The
+//!   `FLT_MAX` value a box is initialised with is overwritten within the frame,
+//!   so scanning for it finds nothing. A search for one contiguous array fails
+//!   too: separate widgets are separate allocations.
+//!
+//! Two things are deliberately split:
 //! **plausibility** ([`aabb_plausible`] — is this a real AABB at all; a
 //! structural, engine-level question) is independent of **relevance**
 //! ([`rect_overlap`] — does it overlap the caller's query rectangle; a
@@ -30,7 +46,7 @@ use crate::{CoreError, Ctx, Pass};
 /// base address** — a config value, not a hardcode (PRODUCT_POLICY §4 anti-hardcode
 /// rule): a different engine/build gets a different `AabbLayout`, passed in,
 /// never inlined into the algorithm below. `BITSQUID` is the one verified
-/// layout so far (brief §3, confirmed by decompiling a Bitsquid-bundle
+/// layout so far (confirmed by decompiling a Bitsquid-bundle
 /// application binary): `min.x` at `+0xa4`, ..., `radius` at `+0xbc`, all `f32`,
 /// contiguous.
 #[derive(Clone, Copy, Debug)]
@@ -47,7 +63,7 @@ impl AabbLayout {
 
     /// The seven contiguous `f32` fields, relative to wherever the scanner is
     /// currently probing (i.e. relative to `min.x`'s own position, since the
-    /// scan sweeps starting there — brief §4 step 3/5).
+    /// scan sweeps starting there).
     fn fields() -> Vec<FieldSpec> {
         (0..7).map(|i| FieldSpec { offset: i * 4, ty: ValueType::F32 }).collect()
     }
@@ -59,7 +75,7 @@ impl AabbLayout {
     }
 }
 
-/// Coordinate-space bound for plausibility (brief §4's `--space`). Kept
+/// Coordinate-space bound for plausibility (`--space`). Kept
 /// separate from `Rect` because the bound bounds *individual coordinates*
 /// (rejecting an implausible AABB outright), while `Rect` is the caller's
 /// specific query region within whatever space the bound describes.
@@ -69,8 +85,7 @@ pub enum CoordSpace {
     /// Unknown space: a permissive bound, plus the artifact reports the
     /// *observed* coordinate range across every plausible AABB found — so the
     /// operator can see which space the numbers are actually in, rather than
-    /// the tool silently guessing (brief §4: "make the space observable, not
-    /// assumed" — the most likely reason a first cut returns nothing useful).
+    /// the tool silently guessing (a wrong space is the most likely reason a first cut returns nothing useful).
     Auto,
     /// Pixel/window coordinates.
     Screen,
@@ -83,7 +98,7 @@ pub struct SpaceBound {
     pub min: f32,
     pub max: f32,
     /// Smallest x/y extent still plausible for a *UI element* in this space
-    /// (brief §4: "the extents are plausible for a UI element"). This is the
+    /// (not zero, and no smaller than a drawn element). This is the
     /// filter that separates a real widget from float garbage that merely
     /// satisfies `min <= max`: arbitrary memory is full of runs that decode as
     /// valid-but-absurdly-tiny boxes (extents around `1e-5`), and they pass
@@ -150,14 +165,14 @@ fn decode_aabb(values: &[ScanValue]) -> Option<Aabb> {
     })
 }
 
-/// Brief §4 step 3: a **structural** test (not a byte pattern) that seven
+/// A **structural** test (not a byte pattern) that seven
 /// floats form a plausible AABB — every value finite, `min <= max` on every
 /// axis, coordinates within `bound`, and `radius` order-of-magnitude
 /// consistent with the box's own half-diagonal. That last check is the
 /// strong, cheap filter: the target computes radius as `sqrtf` of the max
-/// squared extent (brief §3), so an unrelated run of floats essentially never
+/// squared extent, so an unrelated run of floats essentially never
 /// satisfies it by coincidence — unlike the `FLT_MAX` sentinel, which *did*
-/// coincidentally exist but turned out to be transient (brief §5).
+/// coincidentally exist but turned out to be transient.
 pub fn aabb_plausible(values: &[ScanValue], bound: SpaceBound) -> Option<Aabb> {
     let aabb = decode_aabb(values)?;
     let all = aabb.min.iter().chain(aabb.max.iter()).chain(std::iter::once(&aabb.radius));
@@ -189,7 +204,7 @@ pub fn aabb_plausible(values: &[ScanValue], bound: SpaceBound) -> Option<Aabb> {
 
     let half_diag = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / 2.0;
     // The strong, cheap filter: the target derives radius from the box's own
-    // extents (brief §3), so an unrelated float run essentially never lands
+    // extents, so an unrelated float run essentially never lands
     // within an order of magnitude of the true half-diagonal by chance.
     if !half_diag.is_normal() || !aabb.radius.is_normal() {
         return None;
@@ -226,7 +241,7 @@ pub struct UiLocateInput {
     pub space: CoordSpace,
     pub layout: AabbLayout,
     /// Byte stride between candidate positions; the fields are dword-aligned,
-    /// so 4 is the sound default (brief §4 step 2).
+    /// so 4 is the sound default.
     pub align: usize,
 }
 
@@ -252,8 +267,8 @@ pub struct UiLocateArtifact {
     pub candidates_tested: usize,
     pub bytes_scanned: usize,
     /// `[min_x, min_y, max_x, max_y]` observed across *every* plausible AABB
-    /// found, regardless of rect overlap — the "make the space observable"
-    /// data (brief §4). `None` when nothing plausible was found at all.
+    /// found, regardless of rect overlap, so a reader can see which space the
+    /// boxes are in. `None` when nothing plausible was found at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed_range: Option<[f32; 4]>,
 }
@@ -292,8 +307,8 @@ impl Pass for UiLocatePass {
             };
             // A region enumerated a moment ago can be freed/decommitted
             // before this scan reaches it (RE_METHOD F6): noted, and the sweep
-            // goes on, never aborting the whole ~1.2 GB over one stale region
-            // (brief §7). A failure about no region ends it.
+            // goes on, never aborting the whole scan over one stale region.
+            // A failure about no region ends it.
             let art = match StructuralScanPass.run(ctx, scan_input) {
                 Ok(a) => {
                     read.record(*start, *size, Ok(a.bytes_scanned))?;
@@ -365,9 +380,8 @@ mod tests {
         (Snapshot::builder().region(Va(0x2000), bytes).build(), X64::new())
     }
 
-    /// The brief's own §9.1 bar: "Synthesize a buffer with a known AABB at a
-    /// known offset and assert the scanner finds it, with correct overlap
-    /// maths."
+    /// A buffer with a known AABB at a known offset: the scanner finds it, with
+    /// the right overlap.
     #[test]
     fn finds_a_known_aabb_and_computes_correct_overlap() {
         let mut buf = vec![0xCCu8; 0x200]; // junk everywhere else
@@ -431,8 +445,8 @@ mod tests {
         assert!(art.observed_range.is_some());
     }
 
-    /// The `FLT_MAX` sentinel is transient junk, not a real AABB — the brief's
-    /// §5 trap this predicate must not fall into.
+    /// The `FLT_MAX` sentinel is transient junk, not a real AABB: the trap
+    /// this predicate must not fall into.
     #[test]
     fn flt_max_sentinel_is_not_a_plausible_aabb() {
         let bound = CoordSpace::Screen.bound();
