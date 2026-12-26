@@ -24,11 +24,11 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
 | ARMv7 Thumb-2 (`--arch thumb`) | wrong: branch targets, IT conditions | partial: no names or ends | wrong: an IT-predicated return ends the function |
 | WebAssembly | yes; a branch's target is a label depth, not given until stage 3 | yes: every body, its extent, index and name | refused (stage 3) |
 
-- **Wrong with `ok:true`**: Itanium RTTI in a MinGW PE (reported absent), `--pdata` on ARM64 PE, long
+- **Wrong with `ok:true`**: `--pdata` on ARM64 PE, long
   MinGW section names in `profile` (`/4`), the export list of an ELF shared object and the
   `.localalias` names it gives that object's functions, GCC's i386 padding and `.plt` block listed as
-  functions, dots in symbol names printed as underscores (`__x86_get_pc_thunk_bx` for
-  `__x86.get_pc_thunk.bx`), and big-endian AArch64 discovery missing functions its `.eh_frame` declares.
+  functions, and dots in symbol names printed as underscores (`__x86_get_pc_thunk_bx` for
+  `__x86.get_pc_thunk.bx`).
   The decompiler drops pass-through arguments, can read a register it never assigns, on AArch64 can
   name the wrong string, and on 32-bit x86 loses stack arguments and the high half of 64-bit results.
   The countdown loop on A32 and AArch64 is printed in full now, which was checked on bytes and not yet on a processor.
@@ -40,9 +40,8 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
 - **Missed, answered `ok` with less**: without unwind tables, functions reached only through vtables,
   the MSVC-ABI entry point and most of an ELF shared object; references held in absolute immediates,
   AArch64 `adrp`+`add` or `adr`, or the i386 GOT; Itanium secondary vtables, and every Itanium class
-  of a stripped image; names that only the COFF symbol table holds. A PDB beside an x64 PE gave every
+  of a stripped image, and of a MinGW PE (`rtti scan` answers 0 and says they are not read); names that only the COFF symbol table holds. A PDB beside an x64 PE gave every
   start, name and end on the two lld-link images measured (35 of 35, 18 of 18).
 - **Live** (Linux): `provenance trace` prints a written address as a string literal when the bytes
-  there happen to be printable, and on some builds names the loop head as the function
-  ([`examples/config-demo`](../examples/config-demo): right on gcc `-O2`, the loop head on clang `-O2` and gcc `-O1`);
+  there happen to be printable, and gives the function's address without its name;
   `scan dissect` guesses field types; Windows-only commands refuse elsewhere.

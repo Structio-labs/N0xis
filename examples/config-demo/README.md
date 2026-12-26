@@ -19,9 +19,9 @@ The last answer of the run, shortened:
 
 ```jsonc
 "instruction_va": "0x564e32cb4266",   // the byte store that wrote the watched address
-"function_va": "0x564e32cb4230",      // the function it sits in, on this build (see below)
+"function_va": "0x564e32cb4230",      // the function it sits in
 "decompiled_context": [
-  "rcx.3 = (uint32_t)((uint32_t)(uint32_t)*(uint8_t*)((rsi.1 + v2)) ^ (uint32_t)v1);",
+  "rcx.3 = (uint32_t)((uint32_t)*(uint8_t*)((rsi.1 + v2)) ^ (uint32_t)v1);",
   "*(uint8_t*)((rdi.1 + v2)) = (uint8_t)rcx.3;",   // the write
   "rcx.4 = (uint32_t)(v1 + (v1 * 0x2));",
   "v2 = (v2 + 0x1);",
@@ -41,10 +41,8 @@ What the run shows, and how it was checked (2026-10-05, Linux, gcc `-O2 -g`):
 - The answer gives addresses, not the names `config` and `decrypt_config`: names
   from the binary's symbols are not carried into it yet.
 
-Re-checked 2026-10-20 with the same source built three ways, against `llvm-nm`
-and `objdump`. The store (`instruction_va`) was right on all three. The
-containing function (`function_va`) was right only on gcc `-O2`: on clang `-O2`
-and on gcc `-O1` it is the loop head inside `decrypt_config` (the target of the
-loop's backward jump), answered `ok:true` with no note, and on clang `-O2` the
-decompiled context holds only the loop's first block, without the key update.
-`cc` is clang on some systems, so build with gcc to see the run above.
+Checked again 2026-12-26 with the same source built three ways, gcc `-O2`, clang
+`-O2` and gcc `-O1`, against `nm`: the function (`function_va`) is
+`decrypt_config` on all three. On clang `-O2` the decompiled context holds only
+the loop's first block, without the key update. `cc` is clang on some systems,
+so build with gcc to see the run above.

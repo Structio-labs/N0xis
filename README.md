@@ -34,7 +34,7 @@ uint32_t checksum(void *rdi, uint64_t rsi) {
         do {
             rdx.2 = (uint32_t)*(uint8_t*)rdi;
             rdi = (rdi + 0x1);
-            v1 = (uint32_t)((uint32_t)(uint32_t)((uint32_t)v1 ^ (uint32_t)rdx.2) * 0x1000193);
+            v1 = (uint32_t)((uint32_t)((uint32_t)v1 ^ (uint32_t)rdx.2) * 0x1000193);
         } while ((rsi.1 != rdi));
         return v1;
     }
@@ -122,7 +122,7 @@ chmod +x n0xis-linux-x86_64 && mv n0xis-linux-x86_64 n0xis && ./n0xis --version
 ```
 
 Or build it with stable Rust: `cargo build --workspace --release` (`rust-toolchain.toml` says how to do it on Windows
-without the MSVC Build Tools). The numbers above are for the current source, which is ahead of the latest release.
+without the MSVC Build Tools).
 
 In a terminal, once a day at most, N0xis asks whether there is a newer version and prints one line if there is. That is
 the only request it makes on its own, and it carries nothing about what you analyse. It installs nothing unasked:
@@ -139,8 +139,8 @@ n0xis provenance trace --pid 4821 --addr 0x1a2b3c40 --kind write                
 ```
 
 A command prints one JSON object, `{"ok":true,"data":…}` or `{"ok":false,"error":…}`, and exits non-zero on failure;
-`--pretty` makes it readable. `n0xis serve` keeps one file loaded and answers many questions. `n0xis guide` lists all 125
-commands with their arguments. The other documents call the binary `n0x` (`ln -s n0xis n0x`).
+`--pretty` makes it readable. `n0xis serve` keeps one file loaded and answers many questions.
+`n0xis guide` lists all 126 commands with their arguments. The other documents call the binary `n0x` (`ln -s n0xis n0x`).
 
 On Linux, with Yama `ptrace_scope=1`, reading another process needs root or `CAP_SYS_PTRACE` unless that process allows it.
 
@@ -150,7 +150,8 @@ On Linux, with Yama `ptrace_scope=1`, reading another process needs root or `CAP
 - **[docs/SUPPORT.md](docs/SUPPORT.md)**: formats and processors, and what is known to be wrong on each.
 - **[docs/VERIFICATION.md](docs/VERIFICATION.md)**: every check, its source and its counts.
 - **[oracle/README.md](oracle/README.md)**: test programs whose answer is known beforehand, and how to add one.
-- **[CONCEPT.md](CONCEPT.md)** (architecture) · **[MAP.md](MAP.md)** (the 20-crate layout) · **[ROADMAP.md](ROADMAP.md)** ·
+- **[ROADMAP.md](ROADMAP.md)**: what comes next and what is open. **[docs/HISTORY.md](docs/HISTORY.md)**: how it was built.
+- **[CONCEPT.md](CONCEPT.md)** (architecture) · **[MAP.md](MAP.md)** (the 20-crate layout, and every document) ·
   **[CHANGELOG.md](CHANGELOG.md)** · **[docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md)** ·
   **[docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)**
 
