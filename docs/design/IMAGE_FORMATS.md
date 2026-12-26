@@ -1,15 +1,15 @@
 # Design: the image-format seam
 
-**Status: Accepted 2026-10-19 (the open decisions are decided in §7). The seam itself is not
-built yet. Three parts of step 2 landed ahead of it on 2026-10-20, with the fix for 32-bit
-C++ vtables: the ELF class is read, a machine this build cannot map is refused, and the
-image says whether it is a program or a library; each is marked where §1 and §5 name it.**
-Companion to [`CONCEPT.md`](../../CONCEPT.md) §5.1, which still describes the source seam as
-it was in September (`StaticPe` only). This document is what §5.1 should become, and the
-plan ROADMAP's gap-closing item 5 ("A format seam closes it the way `trait Arch` closed the
-ISA one") was missing. It also supersedes ROADMAP's architectural debt "There is no format
-seam", whose "nothing dispatches on file magic" no longer holds: the static image dispatches
-PE and ELF by their magic (`static_image.rs:37-41`).
+**Status: Accepted 2026-10-19 (the open decisions are decided in §7). Built for files on disk
+(steps 1 to 3 of §5): one `Image` trait and one registry of readers
+(`crates/n0xis-sources/src/image.rs`), served by one adapter
+(`crates/n0xis-sources/src/image_source.rs`), with PE, ELF and WebAssembly behind it. Not
+finished: steps 4 to 7, and an opener over an image as it is mapped in a process, so the live Windows
+adapter, the unwinder and three passes in the core still check a container's signature
+themselves.** Companion to [`CONCEPT.md`](../../CONCEPT.md) §5.1.
+
+§1 describes the code as it was before the seam, and names files that are gone since
+(`static_image.rs`).
 
 ## 1. Why — what the current shape costs, measured
 

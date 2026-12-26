@@ -170,7 +170,7 @@ images and each configuration's `build.json`: commands, compiler, linker, identi
 engine's answers, one row per listed start, the summary), `results/report.md` (every table),
 `results/doc-tables.md` (the tables the ledger carries, generated), `results/totals.json`,
 `results/evidence.txt` and `evidence.jsonl`, `results/calibration.txt`. The engine is
-`$N0XIS` (default `~/.local/opt/n0xis-wasm-preview/n0xis`). Two compiles at a time at most;
+`$N0XIS`. Two compiles at a time at most;
 every compile and every engine call is under `timeout`. `run.py --jobs N` (default 6) measures
 configurations in parallel, each image in its own directory, under the memory cap of the scope
 it is run in. An image that has a summary from this engine is not measured again and every

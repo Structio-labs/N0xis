@@ -1,8 +1,7 @@
 # `why`: where each fact about an address came from
 
-Status: accepted 2026-10-23 (the owner approved the form: a category of source, shown on
-request, no confidence numbers). Step 1 built (969bcc6); the owner asked to deepen the
-direction, so §6 is its plan.
+Status: accepted 2026-10-23 in this form: a category of source, shown on request, no confidence
+numbers. Step 1 is built (969bcc6); §6 is the plan for what follows it.
 
 ## 1. What it is
 
@@ -97,7 +96,7 @@ target, prologue, gap sweep, after a declared end) on planted images only.
 4. **Types and decompiler lines.** Which rung of the parameter-type ladder fired, user
    overrides marked; each pseudo-C line mapped to its instructions; on request only.
 5. **A fact log as the store.** Every fact with its source, author and history; its own design
-   discussion with the owner before anything is built.
+   discussion before anything is built.
 
 Never: a confidence number nobody measured; a field added to every answer; a source computed
 apart from the rule that produced the fact.

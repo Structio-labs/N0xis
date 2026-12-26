@@ -52,7 +52,6 @@ copy fetched has been checked against its digest. The server holds a fixed amoun
 is full it answers that and stores nothing.
 
 On the project's machine, the report is kept for as long as the problem it describes is being worked on.
-<!-- OPEN: the retention period on the owner's machine is the owner's to set. -->
 
 Reports are never published or shown anywhere.
 

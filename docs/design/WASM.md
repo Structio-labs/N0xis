@@ -1,19 +1,15 @@
 # Design: a WebAssembly front end
 
-**Status: Accepted 2026-10-19 (the open decisions are decided in §5). Stage 1 is done: the
-WebAssembly 3.0 binary format with threads and legacy exception handling. Stages 2–4 wait on the
-format seam of
-[`IMAGE_FORMATS.md`](IMAGE_FORMATS.md) and the IR changes of
-[`ISA_AND_LIFT.md`](ISA_AND_LIFT.md).**
+**Status: Accepted 2026-10-19 (the open decisions are decided in §5). Stages 1 and
+2 are done: the WebAssembly 3.0 binary format with threads and legacy exception handling is read,
+and a module is an image like any other for the commands that need no lift. Stage 3, the lift, is
+next, over the IR changes of [`ISA_AND_LIFT.md`](ISA_AND_LIFT.md); the commands that need it answer
+`not-lifted`. What works today is in [`SUPPORT.md`](../SUPPORT.md).**
 
 ## 1. Why
 
-- **No command reads WebAssembly yet.** A `.wasm` file is refused at the first step
-  (`crates/n0xis-sources/src/static_image.rs:37-40`; the stage-1 reader is wired to no
-  command), and the managed-runtime work already needs it: a WebGL build of a managed runtime
-  keeps its code in a `.wasm` module, and an imported index into that module is refused
-  (`crates/n0xis-frontend/src/il2cpp_caps.rs:214-216`) because there is no front end to
-  resolve it (`crates/n0xis-il2cpp/src/lib.rs:99-104`).
+- **Before stage 2 no command read WebAssembly,** and the managed-runtime work already needed
+  it: a WebGL build of a managed runtime keeps its code in a `.wasm` module.
 - **It is the engine's job, not tooling around it:** a container format and an instruction
   set, the two seams the documents above define.
 - **It is the cheapest ISA to verify.** Test modules are built here from known source
@@ -228,9 +224,8 @@ and V8's inspector as node v26.10.0 ships it.
      with its index, address type and current size. The internal transport between two N0xis
      processes keeps its invariant, unversioned and never surfaced
      (`crates/n0xis-sources/src/remote.rs:14-17`).
-   - **The bridge's code lives in its own repository**, outside the engine's workspace, as the
-     plugin that reads `.warp` files does (`MAP.md:56-60`), so the engine gains no network
-     client.
+   - **The bridge's code lives in its own repository**, outside the engine's workspace, so
+     the engine gains no network client.
    - **A hit is shaped now:** module identity, module offset, function index and the store's
      operand values. N0xis computes the effective address from its own decode (memory index,
      base plus the unwrapped static offset), so the bridge never decodes wasm. Left for the

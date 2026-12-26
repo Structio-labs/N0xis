@@ -1,10 +1,10 @@
 # Updates: the tool offers, the user decides
 
-Status: accepted 2026-11-05 in its form (the owner: offer the update, the user decides). Built in `crates/n0xis-update`, with the release side in `scripts/release.py`.
+Status: accepted 2026-11-05: the tool offers an update, the user decides. Built in `crates/n0xis-update`, with the release side in `scripts/release.py`.
 
 ## 1. What it does
 
-Today there is no update mechanism and no network client in the tree: a user downloads a release by hand.
+Before it there was no update mechanism and no network client in the tree: a user downloaded a release by hand.
 
 - **It never replaces itself unasked.** A binary swapped under a running script or a long server session is a
   different tool mid-work.
@@ -51,7 +51,7 @@ from is frozen when it ships. **The client asks; it never derives.**
   needed: the repository is public.
 - The manifest is signed (ed25519). A digest from the same place guards against damage, not against a stolen
   token, and this is a tool that runs on the user's machine. The public keys are in the binary, the private key
-  never leaves the owner's machine, and a signed manifest can name the next key, so a key can be replaced.
+  never leaves the machine that signs, and a signed manifest can name the next key, so a key can be replaced.
 - No digest or no valid signature means no install, reported as itself: an unperformed check never reads as a
   passed one.
 - One declaration of the version: a release refuses to publish if the tag and the workspace version differ.
