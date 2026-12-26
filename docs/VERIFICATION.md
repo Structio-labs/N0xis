@@ -30,7 +30,8 @@ closed) · **NOT CLAIMED** (needs an input or a platform not available here).
 
 ## December 2026: the numbers in the README
 
-The decompiler's text on x86-64 ELF, measured on 2026-12-23 on `cf1372c`. [ledger: decomp.open-set-behaviour]
+The decompiler's text on x86-64 ELF, measured on 2026-12-26 on `d96ba8c`; what it was on
+2026-12-23, on `cf1372c`, is beside it. [ledger: decomp.open-set-behaviour]
 [ledger: decomp.large-cxx-sample]
 
 **The open set.** CodeFuse-DeBench, commit `c956988f`: built by its authors with GCC 11.4 and clang 14, without debug
@@ -40,36 +41,43 @@ to 250 inputs, seeded random and edges. Compared: the return value, the buffers 
 printed, the heap. Of 2 246 functions x builds at `-O0`, `-O2` and `-O3`, 448 cannot be called alone and 17 ran on no
 input; the other 1 781 are scored.
 
-| Builds | Behave like the original | Taken to the letter |
-| --- | --- | --- |
-| `-O0`, `-O2`, `-O3` | 1 680 of 1 781 (94.3 %) | 1 598 |
-| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 113 of 1 190 (93.5 %) | 1 059 |
+| Builds | Behave like the original | On `cf1372c` | Taken to the letter |
+| --- | --- | --- | --- |
+| `-O0`, `-O2`, `-O3` (read while defects were being fixed) | 1 758 of 1 781 (98.7 %) | 1 680 | 1 654 |
+| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 159 of 1 190 (97.4 %) | 1 113 | 1 091 |
 
 By the size of the function, which the totals hide: three in four have at most 20 instructions.
 
 | Instructions | `-O0`, `-O2`, `-O3` | `-O1`, `-Os` |
 | --- | --- | --- |
-| up to 20 | 1 287 of 1 335 (96.4 %) | 960 of 999 (96.1 %) |
-| 21 to 40 | 248 of 259 (95.8 %) | 99 of 113 (87.6 %) |
-| 41 to 80 | 86 of 104 (82.7 %) | 37 of 45 (82.2 %) |
-| over 80 | 59 of 83 (71.1 %) | 17 of 33 (51.5 %) |
+| up to 20 | 1 333 of 1 335 (99.9 %) | 992 of 999 (99.3 %) |
+| 21 to 40 | 256 of 259 (98.8 %) | 105 of 113 (92.9 %) |
+| 41 to 80 | 97 of 104 (93.3 %) | 42 of 45 (93.3 %) |
+| over 80 | 72 of 83 (86.7 %) | 20 of 33 (60.6 %) |
 
 The 1 781 are 309 functions of the source, each counted once per build.
 
 - The first column is an upper bound. Where the text leaves the width of a value unsaid, a fixed list of alternatives is
   tried and the best counts; the second column tries none.
-- Of the 101 that differ, crash or do not compile, the text marks a gap in 68; 33 are silent.
+- Of the 23 that differ or crash, the text marks a gap in 16; 7 are silent (33 of 101 on `cf1372c`). Four of the 7 take a
+  block of stack of a size known only as they run [ledger: decomp.run-time-frames].
+- What it does not say: the programs are small, in C, for Linux, by two compilers of 2022. The large functions are few, 83
+  and 33. Another set, of programs never used for a fix, is the next measurement.
 - Calibration: the source itself taken the same way is right on 1 678 of the 1 781 (static storage, undefined behaviour
-  and the like account for the rest), and 1 600 of 1 677 bodies with one planted mistake are caught; 65 of the 77 missed
+  and the like account for the rest; the printed text names the original's data by address, so it is not held to that), and 1 600 of 1 677 bodies with one planted mistake are caught; 65 of the 77 missed
   sit in code that never runs here, 12 are a gap of the inputs.
 
 **One large C++ program.** 150 functions of its own code, 50 small (24 to 255 bytes), 50 medium (to 1 023) and 50
 large (to 6 144), from an optimised build (clang 22, link-time optimisation), judged against its symbols and its code
-as `objdump` reads it (its DWARF states no parameters). 65 have at least one wrong answer that nothing in the text
-marks: floating-point arguments and results of calls, arguments invented or left out, small numbers printed as text,
+as `objdump` reads it (its DWARF states no parameters). On `cf1372c`, 65 had at least one wrong answer that nothing in the
+text marked: floating-point arguments and results of calls, arguments invented or left out, small numbers printed as text,
 negated floating-point comparisons, and rarer ones. Integer code held: 3 065 of 3 065 branch relations, 2 016 of 2 016
 stores through a pointer. Counted apart from the 65: gaps the text shows, and facts left unsaid without a false
 statement, chiefly the size argument of `operator delete` (78 functions) and a `this` the method never reads (49).
+
+That sample was then used for fixing. A second one of the same make-up, drawn on 2026-12-24 with another seed and kept
+apart from all fixing, is checked by a program for ten of those kinds: 64 of its 150 functions held at least one on
+`40e28f9`, 11 do on `d96ba8c`. A kind the program does not know is not counted, so this is a lower bound of what is wrong.
 
 The scorers are not in the repository yet, so these rows cannot be re-run from a clone.
 

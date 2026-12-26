@@ -53,21 +53,23 @@ compared.
 
 | Function size | gcc and clang at `-O0`, `-O2`, `-O3` | at `-O1`, `-Os`: nobody looked at these while fixing defects |
 | --- | --- | --- |
-| up to 20 instructions | 1 287 of 1 335 (96 %) | 960 of 999 (96 %) |
-| 21 to 40 | 248 of 259 (96 %) | 99 of 113 (88 %) |
-| 41 to 80 | 86 of 104 (83 %) | 37 of 45 (82 %) |
-| over 80 | 59 of 83 (71 %) | 17 of 33 (52 %) |
+| up to 20 instructions | 1 333 of 1 335 (99.9 %) | 992 of 999 (99.3 %) |
+| 21 to 40 | 256 of 259 (98.8 %) | 105 of 113 (92.9 %) |
+| 41 to 80 | 97 of 104 (93.3 %) | 42 of 45 (93.3 %) |
+| over 80 | 72 of 83 (86.7 %) | 20 of 33 (60.6 %) |
 
-These are upper bounds: where the text leaves a width unsaid, the check tries the possible ones. Taken to the letter,
-1 598 of the 1 781 in the first column hold, not 1 680.
+The second column is the one to go by: the outputs of the first were read while defects were being fixed. Both are upper
+bounds: where the text leaves a width unsaid, the check tries the possible ones. Taken to the letter, 1 654 of the 1 781
+in the first column hold, not 1 758. The set is small C code for Linux; it says nothing of Windows programs or of C++.
 
-On one large optimised C++ program, 65 of 150 functions (a third of them small, a third medium, a third large) hold at
-least one mistake that nothing in the text marks, most often in the arguments of calls, floating-point and stack ones
-above all. That is checked against its symbols and machine code, by reading and not by running.
+On one large optimised C++ program, 150 functions kept apart from all fixing (a third of them small, a third medium, a
+third large) were checked for the ten kinds of mistake an earlier sample of it had shown: 11 hold at least one that
+nothing in the text marks. A kind the checker does not know is not counted, so the true number can be higher. That is
+checked against the program's symbols and machine code, by reading and not by running.
 
 **The goal is that nothing is wrong in silence.** Where N0xis cannot recover something, the text should say so at that
-place (`(unrecovered)`, `// asm:`, `/*unknown*/`). In the open set (first column) it does for 68 of the 101 functions that
-came out wrong; the other 33 are the work in progress. Known wrong answers are listed in [docs/SUPPORT.md](docs/SUPPORT.md),
+place (`(unrecovered)`, `// asm:`, `/*unknown*/`). In the open set (first column) it does for 16 of the 23 functions that
+came out wrong; the other 7 are the work in progress. Known wrong answers are listed in [docs/SUPPORT.md](docs/SUPPORT.md),
 and every measurement, with its source, in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## What it does

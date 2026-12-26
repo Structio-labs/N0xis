@@ -454,18 +454,18 @@ measured = "2026-12-21, fd3df37 against main: python3.14 wide strings 847 -> 456
 [[claim]]
 id = "decomp.open-set-behaviour"
 layer = "the decompiled body"
-says = "On seven C programs of an open set (x86-64 ELF, gcc and clang), 1 680 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 113 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 598 and 1 059 taken to the letter."
+says = "On seven C programs of an open set (x86-64 ELF, gcc and clang), 1 758 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 159 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 654 and 1 091 taken to the letter."
 oracle = "the processor: each printed body compiled alone and run beside the original machine code on the same inputs"
 status = "measured-private"
-measured = "2026-12-23, cf1372c. CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. By size: up to 20 instructions 1 287 of 1 335 and, at -O1 and -Os, 960 of 999; over 80 instructions 59 of 83 and 17 of 33. Of 101 misses the text marks a gap in 68, 33 are silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
+measured = "2026-12-26, d96ba8c (2026-12-23, cf1372c: 1 680 and 1 113). CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. By size: up to 20 instructions 1 333 of 1 335 and, at -O1 and -Os, 992 of 999; over 80 instructions 72 of 83 and 20 of 33. Of 23 misses the text marks a gap in 16, 7 are silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
 
 [[claim]]
 id = "decomp.large-cxx-sample"
 layer = "the decompiled body"
-says = "Of 150 functions sampled from one large optimised C++ program, 85 hold no wrong answer the text does not mark, and 65 hold at least one."
+says = "Of 150 functions sampled from one large optimised C++ program and kept apart from all fixing, 139 hold none of ten known kinds of wrong answer the text does not mark, and 11 hold at least one."
 oracle = "the program's own symbols, and objdump of its code"
 status = "measured-private"
-measured = "2026-12-23, cf1372c, a private image (x86-64 ELF, clang 22, link-time optimisation). Classes counted: floating arguments and results of calls, arguments the callee neither declares nor reads, arguments it reads left out, small numbers printed as text, `~` on a negated comparison, a narrow store named vftable, a constructor returning a value, undeclared parameters. The scorer is private for now."
+measured = "2026-12-26, d96ba8c, a private image (x86-64 ELF, clang 22, link-time optimisation), a sample of 2026-12-24: 64 on 40e28f9. An earlier sample, read in full on cf1372c, held 65; its classes are what is counted: floating arguments and results of calls, arguments the callee neither declares nor reads, arguments it reads left out, small numbers printed as text, `~` on a negated comparison, a narrow store named vftable, a constructor returning a value, undeclared parameters. The scorer is private for now."
 
 [[claim]]
 id = "decomp.typed-pointer-steps"
@@ -605,3 +605,19 @@ says = "A function that takes the address of its caller's first word on the stac
 oracle = "the C library's header"
 status = "false"
 measured = "2026-12-25, glibc 2.44: `setjmp` and `__sigsetjmp` print a parameter `arg6` nobody passes, for they store the address `lea 8(%rsp)` gives, mangled. 1 of 250 sampled exports; the build before printed `setjmp(void *rdi)`."
+
+[[claim]]
+id = "decomp.parts-of-the-frame"
+layer = "the decompiled body"
+says = "Where a function reads or writes one place of its stack under two extents (a byte inside a value, an element of an array it also reads by a constant place, a block copied over two variables), the text prints two variables of their own, and what one is given the other does not have. The two declarations' comments give the places, which overlap; nothing else says so."
+oracle = "the processor running functions written for it beside the printed bodies; the declarations' own extents"
+status = "false"
+measured = "2026-12-26, d96ba8c: six functions that do this, each by gcc and clang at -O1 and -O2: 24 of 24 printed bodies return or store something else. The other ten functions of the same file are right, 40 of 40. In 1 202 functions of an MSVC-built interpreter library, 78 declare places that overlap; whether each of those is wrong was not run."
+
+[[claim]]
+id = "decomp.run-time-frames"
+layer = "the decompiled body"
+says = "In a function that takes stack of a size known only as it runs (`alloca`, an array of variable length), the block's address prints as arithmetic on the address of a local, as in `(&local_neg_20 - rax.2)`: as C it lies over the function's own variables or outside them, and nothing marks it."
+oracle = "the processor running the source beside the printed bodies"
+status = "false"
+measured = "2026-12-26, d96ba8c, the public decompiler test set: the one function that does this, gcc and clang at -O2 and -O3: 3 crash and 1 returns another value, 4 of 4. These are 4 of the 7 wrong bodies of that set with no mark in the text."
