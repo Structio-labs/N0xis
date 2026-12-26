@@ -263,7 +263,7 @@ enum Command {
     /// names, build the reverse-xref index, and warm the IR cache — materializing
     /// the `.n0x/` summary layer once so later `xref`/`decomp` are fast. Streams
     /// `[n0x]`-prefixed phase/progress JSON to stderr; resumable (content-
-    /// addressed work already done is skipped). Static x64 PE (`--file`).
+    /// addressed work already done is skipped). Reads a PE or an ELF (`--file`).
     Analyze(AnalyzeArgs),
     /// Search the image for a byte pattern, a string, or an escaped string —
     /// the "Find" a disassembler's Ctrl+F does. One of `--bytes` (with
@@ -329,11 +329,11 @@ enum Command {
     #[command(subcommand)]
     Annotate(AnnotateCmd),
     /// Capture a reproducible offline memory snapshot, or reload one as a
-    /// `--snapshot` source (Phase 6).
+    /// `--snapshot` source.
     #[command(subcommand)]
     Snapshot(SnapshotCmd),
     /// Serve a live process over the remote-agent stdio protocol — the
-    /// remote-side half of `--remote-cmd` (Phase 6). Typically invoked over
+    /// remote-side half of `--remote-cmd`. Typically invoked over
     /// SSH by the *other* machine, not run directly: e.g. locally, run
     /// `n0xis ir build --remote-cmd "ssh user@host n0xis remote-serve --pid 1234" --addr 0x...`.
     RemoteServe(RemoteServeArgs),
@@ -347,7 +347,7 @@ enum Command {
     /// any text exactly; the ready banner lists the accepted forms in
     /// `data.request_formats`. Blank line or EOF exits.
     Serve(ServeArgs),
-    /// Structural diffing at the IR/pseudo level (Phase 7): script-friendly
+    /// Structural diffing at the IR/pseudo level: script-friendly
     /// change reports between two functions (e.g. two builds of a binary).
     #[command(subcommand)]
     Diff(DiffCmd),
@@ -359,7 +359,7 @@ enum Command {
     /// Lua/LuaJIT bytecode disassembly.
     #[command(subcommand)]
     Lua(LuaCmd),
-    /// Spec-first RE (Phase 8): search a target's scripts/data/strings for a
+    /// Spec-first RE: search a target's scripts/data/strings for a
     /// concept's vocabulary and rank by cluster density — the "climb the spec
     /// ladder, don't reverse runtime state" front door (RE_METHOD F2).
     // `game` is a hidden alias: this command was first published as
@@ -395,12 +395,11 @@ enum Command {
     /// deliberately-varied samples (Phase 8; RE_METHOD F3).
     #[command(subcommand)]
     Sig(SigCmd),
-    /// NOT VALIDATED (Phase 9 is marked invalid): screen region -> memory is not
-    /// implemented for real targets; `ui locate` only hit-tests one hardcoded
-    /// layout. See docs/PHASE9_UI_LOCATE_BRIEF.md.
+    /// NOT VALIDATED: screen region -> memory is not implemented for real
+    /// targets; `ui locate` only hit-tests one hardcoded layout.
     #[command(subcommand)]
     Ui(UiCmd),
-    /// IL2CPP managed layer (Phase 12): the C# names behind an IL2CPP target's
+    /// IL2CPP managed layer: the C# names behind an IL2CPP target's
     /// addresses. Item 0 imports an index another tool produced
     /// and serves it through the same symbol seam the PE exports use, so
     /// `decomp pseudo`, `xref` and friends start naming with no changes of
@@ -583,7 +582,7 @@ struct Il2cppMetadataArgs {
 
 #[derive(Subcommand)]
 enum UiCmd {
-    /// NOT VALIDATED (Phase 9 marked invalid): hit-test one hardcoded UI-box
+    /// NOT VALIDATED: hit-test one hardcoded UI-box
     /// layout against a screen rect. Do not rely on the results.
     Locate(UiLocateArgs),
     /// List a process's top-level windows (title/class/rects/DPI) so a caller
@@ -1926,7 +1925,9 @@ struct PatchUndoArgs {
 
 #[derive(Subcommand)]
 enum FunctionCmd {
-    /// Discover functions by prologue scanning (`.text` by default).
+    /// Discover functions from what the image states (exports, symbols, unwind
+    /// tables) and from its code: call targets and prologues (its executable
+    /// ranges by default).
     Discover(DiscoverArgs),
     /// Walk the call graph from a root function.
     Trace(FunctionTraceArgs),
@@ -2494,10 +2495,10 @@ enum IrCmd {
     Slice(IrSliceArgs),
     /// Per-function index with quality scoring, over discovered candidates.
     Manifest(ManifestArgs),
-    /// Light value-set / alias analysis over SSA (Phase 7): the bounded set
+    /// Light value-set / alias analysis over SSA: the bounded set
     /// of possible values each SSA variable can hold.
     ValueSet(IrArgs),
-    /// Pattern-based deobfuscation report (Phase 7): junk instructions and
+    /// Pattern-based deobfuscation report: junk instructions and
     /// value-set-provable opaque predicates.
     Deobfuscate(IrArgs),
 }
@@ -3466,7 +3467,7 @@ fn guide_category(top: &str) -> &'static str {
         "mem" | "scan" | "patch" | "table" | "debug" | "selection" | "dump" => "Live memory",
         "provenance" | "annotate" | "snapshot" | "plugin" => "Provenance, annotations & snapshots",
         "concept" | "locate" | "input" | "const" | "bindings" | "sig" => "Spec-first method tooling (Phase 8)",
-        "ui" => "UI-layer localization (Phase 9, marked invalid)",
+        "ui" => "UI-layer localization (not validated)",
         "il2cpp" => "IL2CPP managed layer (Phase 12)",
         "bundle" | "lua" => "Script & asset archives (Bitsquid/LuaJIT)",
         _ => "Other",
@@ -3678,7 +3679,7 @@ fn cmd_guide(a: GuideArgs, pretty: bool) -> bool {
     let data = json!({
         "tool": "n0xis",
         "version": env!("CARGO_PKG_VERSION"),
-        "tagline": "Reverse-engineering toolkit: static PE/ELF + live memory in one contract-first pipeline — an optimizing SSA decompiler, watchpoint→decompiled-statement provenance, and journaled patching. Structured JSON from a terminal, a script, or an MCP client. Windows + Linux.",
+        "tagline": "Reverse-engineering toolkit: static PE/ELF + live memory in one contract-first pipeline — an optimizing SSA decompiler, watchpoint→decompiled-statement provenance, and journaled patching. Structured JSON from a terminal or a script. Windows + Linux.",
         "usage_model": "Pick a command from `commands` (or a recipe from `workflows`). Every command emits the same { ok, data, meta } envelope on stdout; add --pretty for indented JSON; meta.schema names the payload shape. Progress goes to stderr with a [n0x] prefix (safe to ignore, or silence with --quiet). Non-zero exit on ok:false.",
         "global_flags": [
             { "name": "--pretty", "help": "indent the JSON envelope" },
@@ -3689,7 +3690,7 @@ fn cmd_guide(a: GuideArgs, pretty: bool) -> bool {
         "envelope": "every command emits { ok, data, meta } or { ok:false, error:{code,message,hint?} }; meta.schema is the payload id (n0xis.*.v1, or the archived n0x.*.v1 for ported v0 shapes).",
         "architectures": [
             "x64 — iced-x86, full pipeline: CFG / SSA / type recovery / optimized decompile. A 32-bit PE32 auto-selects i386 (or force with --arch x86)",
-            "arm64 — disarm64, CFG / discover / xref / goto+structured decompile (SSA optimization is x64-only so far); pass --arch arm64",
+            "arm64 — disarm64: decode, CFG, discover, xref, and the optimized decompile over a partial lift. The base integer instructions, branches and conditions are lifted; loads and stores, bitfield moves, SIMD and floating point stay `asm` in the text, and `quality` falls with them. Big-endian code is not decompiled. Chosen from the file's header; --arch arm64 for bytes and live processes",
             "wasm — a WebAssembly module, decoded by n0xis-wasm from the module itself (decode only): disasm, function discover from the code section, xref to a function's body and from a call; the stack-machine lift is stage 3, so decomp, ir and the other lift commands refuse a module with `not-lifted`. Chosen from the file; another --arch on a module is refused",
             "arm32 / thumb — yaxpeax-arm, AArch32/ARMv7: decode, CFG, lift, goto/structured/ssa decompile. The A32 media class (extends, bitfields, pack, parallel add/sub, saturation, reversal, dual multiplies, divide, udf) and the halfword multiplies are decoded by n0xis itself, checked word by word against llvm-mc. Lifted: data-processing (shifted operands included), pre-indexed word ldr/str, cmp/tst, push/pop, bl/bx lr, predication and Thumb IT blocks, and in A32 uxtb/uxth/sxtb/sxth (any rotation) and their add forms, ubfx/sbfx/bfi/bfc, pkhbt/pkhtb, smulbb/smulbt/smultb/smultt and rev/rev16/revsh; everything else (rotates, byte/halfword loads, ldm/stm beyond push/pop, VFP/NEON, Thumb shift instructions, the SIMD-within-a-register, saturating, accumulating and dual multiply forms, divides, rbit) stays asm. The instruction set is chosen up front, not followed across interworking branches. The A32 extend/bitfield/pack/halfword-multiply/reverse lifts are checked against an emulated ARM processor (qemu user mode); the rest is not yet checked against a processor. --arch arm32 (A32) or --arch thumb (T32)"
         ],
@@ -3697,8 +3698,8 @@ fn cmd_guide(a: GuideArgs, pretty: bool) -> bool {
         "command_count": commands.len(),
         "commands": commands,
         "workflows": workflows,
-        "mcp": "the same pipeline is exposed as an MCP server (binary n0xis-mcp) over stdio, with the same tool names and { ok, data, meta } shapes — a script's parsing code is identical whether it calls the CLI or MCP.",
-        "docs": ["README.md", "CONCEPT.md", "ROADMAP.md"],
+        "mcp": "deprecated: the MCP server (binary n0xis-mcp) covers a part of these commands and leaves in 0.4.0. For many questions about one image keep `n0xis serve` running: it reads commands line by line and answers each with the same envelope.",
+        "docs": ["README.md", "docs/CLI_COMMANDS.md", "docs/SUPPORT.md"],
         "hint": "narrow with `n0x guide <topic>` (e.g. `n0x guide scan`, `n0x guide concept`); every command also has clap `--help` for the exact usage line. `n0x guide --brief` drops per-arg detail.",
     });
     emit(&Response::success(schema::v1::GUIDE, data), pretty)
@@ -4606,9 +4607,9 @@ fn cmd_ir_manifest(a: ManifestArgs, pretty: bool) -> bool {
 /// class names, build the reverse-xref index, and warm the IR cache. Streams
 /// `[n0x] {phase,done,total}` JSON lines to stderr (silenced by `--quiet`); the
 /// content-addressed caches make a re-run skip work already done, so it resumes
-/// after the app is closed and reopened. Static x64 PE only — the phases that
-/// make it worthwhile (exact discovery, RTTI, a stable xref index) assume an
-/// immutable on-disk image.
+/// after the app is closed and reopened. An image file only, PE or ELF: the phases that
+/// make it worthwhile (discovery over the whole image, RTTI, a stable xref
+/// index) assume an immutable on-disk image.
 fn cmd_analyze(a: AnalyzeArgs, pretty: bool, quiet: bool) -> bool {
     let (src, label, region_len) = match build_source(a.pid, a.file.as_deref(), None, a.snapshot.as_deref(), a.remote_cmd.as_deref(), Va(0)) {
         Ok(x) => x,
@@ -8282,7 +8283,7 @@ fn cmd_il2cpp_metadata(a: Il2cppMetadataArgs, pretty: bool) -> bool {
 }
 
 // ============================================================================
-// Phase 9 — UI-layer localization (docs/PHASE9_UI_LOCATE_BRIEF.md)
+// UI-layer localization (n0xis-core's ui_locate says what it is and is not)
 // ============================================================================
 
 /// Parse `"x0,y0,x1,y1"` into a [`Rect`] (any corner order — `Rect::new`
@@ -8522,7 +8523,7 @@ fn cmd_ui_screenshot(a: UiScreenshotArgs, pretty: bool) -> bool {
         // The envelope's failure arm carries no data, and the per-method
         // diagnostics (attempts/stats/reason) are exactly what an operator needs to
         // understand a blank result — so a blank capture is emitted as a success
-        // envelope with a prominent `blank: true` (brief §E's sanctioned option: an
+        // envelope with a prominent `blank: true` (an
         // agent keys on `data.blank`, never mistaking it for a real screenshot),
         // rather than a data-less error that would throw the diagnostics away.
         emit(&Response::success(schema::v1::UI_SCREENSHOT, data).with_source(format!("pid:{}", a.pid)), pretty)

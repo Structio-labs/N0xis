@@ -10,12 +10,12 @@
 //! got a less-capable answer than a human at the CLI. This is the single
 //! builder both doors now call, so the report cannot drift again.
 //!
-//! It reports *capabilities* (both decoders, both arches) rather than a phase
+//! It reports *capabilities* (every decoder this build links) rather than a phase
 //! list on purpose — same reasoning as `guide`, which is generated from the
 //! clap tree rather than hand-maintained: a status baked into a binary drifts
 //! from the document that owns it (ROADMAP.md).
 
-use n0xis_arch::{Arch, Arm64, X64};
+use n0xis_arch::{Arch, Arm32, Arm64, X64};
 use serde_json::{Value, json};
 
 /// The canonical `n0xis.doctor.v1` data payload. Callers wrap it in
@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 pub fn payload() -> Value {
     let x64 = X64::new();
     let arm64 = Arm64::new();
+    let arm32 = Arm32::a32();
+    let thumb = Arm32::thumb();
     let project = n0xis_project::resolve();
     let (proj_ok, proj_dir, proj_local) = match &project {
         Ok(p) => (true, p.dir.display().to_string(), p.is_local),
@@ -33,7 +35,10 @@ pub fn payload() -> Value {
         "checks": {
             "arch_x64": { "ok": true, "name": x64.name() },
             "arch_arm64": { "ok": true, "name": arm64.name() },
-            "decoder": { "ok": true, "engines": ["iced-x86 (x64)", "disarm64 (arm64)"] },
+            "arch_arm32": { "ok": true, "name": arm32.name() },
+            "arch_thumb": { "ok": true, "name": thumb.name() },
+            "arch_wasm": { "ok": true, "name": "wasm" },
+            "decoder": { "ok": true, "engines": ["iced-x86 (x64, x86)", "disarm64 (arm64)", "yaxpeax-arm (arm32, thumb)", "n0xis-wasm (wasm, decode only)"] },
             "project_resolves": { "ok": proj_ok, "dir": proj_dir, "local": proj_local },
         },
         // Deliberately not a phase list. The previous value ("Phases 1-7
@@ -41,6 +46,26 @@ pub fn payload() -> Value {
         // four more phases, because a status baked into a binary drifts from
         // the document that owns it. Same reasoning as `guide`, which is
         // generated from the clap tree rather than hand-maintained.
-        "roadmap": "ROADMAP.md is the authority on phase status; this build reports its own capabilities via `guide` and `capability list`",
+        "roadmap": "ROADMAP.md says what is planned and docs/SUPPORT.md what is known to be wrong; this build reports its own commands via `guide` and `capability list`",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every instruction set `--arch` accepts, and a module's own, is in the
+    /// report under the name it is asked for by. ARM32, Thumb and WebAssembly
+    /// decoded for months while `doctor` listed two decoders.
+    #[test]
+    fn doctor_names_every_instruction_set_this_build_decodes() {
+        let payload = super::payload();
+        let checks = payload["checks"].as_object().expect("checks");
+        let names: Vec<&str> = checks.iter().filter(|(k, _)| k.starts_with("arch_")).filter_map(|(_, v)| v["name"].as_str()).collect();
+        let engines = checks["decoder"]["engines"].to_string();
+        for asked in ["x64", "arm64", "arm32", "thumb"] {
+            let arch = crate::resolve_arch(Some(asked)).expect("an arch this build has");
+            assert!(names.contains(&arch.name()), "no check for {asked}: {names:?}");
+            assert!(engines.contains(asked), "no decoder named for {asked}: {engines}");
+        }
+        assert!(names.contains(&"wasm") && engines.contains("wasm"), "{names:?} {engines}");
+    }
 }

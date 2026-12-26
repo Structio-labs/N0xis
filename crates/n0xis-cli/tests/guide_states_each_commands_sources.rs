@@ -256,3 +256,24 @@ fn the_reference_states_the_sources_the_guide_does() {
     assert!(checked >= 20, "read only {checked} documented Sources lines");
     assert!(wrong.is_empty(), "docs/CLI_COMMANDS.md disagrees with the guide:\n  {}", wrong.join("\n  "));
 }
+
+/// What the guide says of each instruction set, against what a decompile of
+/// two instructions answers. It said ARM64 was not optimized ("x64-only so
+/// far") for weeks after the lift landed: the sentence is written by hand, so
+/// the answer it describes is asked for here.
+#[test]
+fn the_guide_offers_the_optimized_decompile_where_it_runs() {
+    let out = n0xis(&["guide", "--brief", "--quiet"]);
+    let v: Value = serde_json::from_slice(&out.stdout).expect("guide emits one JSON object");
+    let lines: Vec<&str> = v["data"]["architectures"].as_array().expect("architectures").iter().filter_map(Value::as_str).collect();
+    // An addition of the two first arguments, then a return.
+    for (arch, bytes, line) in [("arm64", "00 00 01 0b c0 03 5f d6", "arm64"), ("arm32", "01 00 80 e0 1e ff 2f e1", "arm32 / thumb"), ("thumb", "40 18 70 47", "arm32 / thumb")] {
+        let out = n0xis(&["decomp", "pseudo", "--bytes", bytes, "--addr", "0x1000", "--arch", arch, "--quiet"]);
+        let v: Value = serde_json::from_slice(&out.stdout).expect("one JSON object");
+        let flags = v["data"]["flags"].as_array().unwrap_or_else(|| panic!("no flags: {v}"));
+        assert!(flags.iter().any(|f| f == "ssa"), "{arch} did not take the optimized path: {v}");
+        assert!(!v["data"]["pseudo"].to_string().contains("asm"), "{arch}: these two instructions are lifted: {v}");
+        let said = lines.iter().find(|l| l.starts_with(line)).unwrap_or_else(|| panic!("the guide has no line for {arch}"));
+        assert!(!said.contains("x64-only") && (said.contains("optimized decompile") || said.contains("ssa decompile")), "{arch}: {said}");
+    }
+}
