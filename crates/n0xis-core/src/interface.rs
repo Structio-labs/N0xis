@@ -332,6 +332,7 @@ impl<'b> Values<'b> {
         let mut addressed: Vec<(&str, i128)> = Vec::new();
         // Up to which of `addressed` each statement's are.
         let mut made_at: Vec<(usize, usize, usize)> = Vec::new();
+        let mut set_in: HashMap<&str, usize> = HashMap::new();
         for (bi, b) in blocks.iter().enumerate() {
             for p in &b.phis {
                 defs.insert(&p.dst, Def::Phi(p.inputs.iter().map(|i| i.value.as_str()).collect()));
@@ -357,6 +358,7 @@ impl<'b> Values<'b> {
                         }
                         reads.insert(dst, vars);
                         assigned.insert(dst, value);
+                        set_in.insert(dst, bi);
                     }
                     MicroStmt::Call { target, args, ret } => {
                         if let Some(r) = ret {
@@ -385,9 +387,13 @@ impl<'b> Values<'b> {
         let idom = crate::dom::idom_of(cfg);
         // The other register has to hold that value still: `mov rsi,rax; mov rax,[rax];
         // mov [rsi],rdi` keeps in `rsi` what `rax` is about to lose, for the store. One changed
-        // in place had it until then.
+        // in place had it until then. And an address carried over a branch to the access is kept
+        // for it, whatever would have been as short: compilers share one that several paths use.
         let had = |v: &str, from: &str, n: usize| {
             let (_, b, at) = made_at[made_at.partition_point(|&(end, ..)| end <= n)];
+            if set_in.get(v) != Some(&b) {
+                return false;
+            }
             base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).as_deref() == Some(from)
         };
         let needless = |v: &str, off: i128, n: usize| arg_regs.contains(&base(v)) && assigned.get(v).and_then(|e| needless_for(e, off)).is_some_and(|from| had(v, from, n));
@@ -1535,6 +1541,13 @@ mod tests {
         // add rdi,0x400; mov [rdi+8],rax: the address made the access shorter.
         let anchor = line(&[0x48, 0x81, 0xc7, 0, 4, 0, 0, 0x48, 0x89, 0x47, 0x08]);
         assert!(anchor.contains("maybe: rdi.1"), "the address had a use of its own: {anchor}");
+        // lea r8,[rsi+0x10]; test edx,edx; je +3; mov [r8],rax; movzx edx,word [r8]; mov rdi,[rdx*8+0x2000];
+        // mov rcx,[rdi]; jmp [rcx+0x10]: kept for what the paths have in common, and with it the
+        // table's own address was an argument.
+        let shared = [0x4c, 0x8d, 0x46, 0x10, 0x85, 0xd2, 0x74, 0x03, 0x49, 0x89, 0, 0x41, 0x0f, 0xb7, 0x10, 0x48, 0x8b, 0x3c, 0xd5, 0, 0x20, 0, 0, 0x48, 0x8b, 0x0f, 0xff, 0x61, 0x10];
+        let text = printed("sysv", &shared, &[0xc3], F).pseudo;
+        let shared = text.iter().find(|l| l.contains("(*")).unwrap_or_else(|| panic!("{text:#?}")).trim();
+        assert!(shared.contains(")(rdi.1 /* maybe also: "), "an address kept across a branch is no argument for that: {shared}");
     }
 
     /// `void say(p) { puts(p); }`: `puts` gives an `int` nobody asked for, and what its
