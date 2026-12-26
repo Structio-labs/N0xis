@@ -1,12 +1,12 @@
 # N0xis Product Policy
 
-These are the rules the project is actually held to — not aspirations. Every
-phase in [ROADMAP.md](../ROADMAP.md) was built against them, and every review
-checks new work against them. If a change violates one of
+These are the rules the project is actually held to — not aspirations. It was
+built against them ([HISTORY.md](HISTORY.md)), and every review checks new work
+against them. If a change violates one of
 these, it goes back regardless of how well it otherwise works, and regardless
 of who's asking — they apply to every contributor, maintainer included.
 
-## 1. Modularity in the spirit of Bevy, within this project's context
+## 1. Modularity
 
 Every module — every crate, every `Arch` implementation, every `Pass`, every
 `MemorySource` adapter — should be one you can take on its own, use, and later
@@ -20,10 +20,9 @@ Concretely, in this codebase:
   never on `iced-x86`, `disarm64`, Win32, or any concrete adapter. Adding
   ARM64 (`n0xis-arch::Arm64`) required zero changes to any pass in
   `n0xis-core` — that's the seam working as designed, not an accident.
-- The CLI and MCP frontends are **equal peers** over the same
-  `n0xis-pipeline`/`n0xis-core` API, both driven only through
-  `n0xis-contracts`'s versioned schemas. Neither is "the real one" with the
-  other bolted on.
+- A frontend holds no analysis of its own. Whatever it shows comes from the
+  same `n0xis-pipeline`/`n0xis-core` API, in the versioned schemas of
+  `n0xis-contracts`.
 - A duplicated schema or constant across two sides (e.g. a wire message
   shape defined twice) is a signal to extract it into
   `n0xis-contracts` — the single source of truth — not a style nitpick.
@@ -45,21 +44,24 @@ reserves both a `v0` namespace (the archived tool's wire shapes, kept
 byte-compatible) and a `v1` namespace (new shapes) with an explicit rule:
 **a breaking shape change bumps the version, it never mutates a shipped one.**
 
-## 3. Powerful CLI and MCP — every capability, both frontends
+## 3. The command line and its JSON are the interface
 
-Every capability a user reaches gets both a CLI verb and an MCP
-tool, returning the **identical** JSON shape either way. A script's parsing
-code should never need to know which frontend answered it. When a capability
-lands in only one frontend, that's a tracked gap (see
-[docs/COMMUNITY_ROADMAP.md](COMMUNITY_ROADMAP.md)), not a permanent split.
+Every capability is a command, and every command answers with the same envelope:
+`{ok, data, meta}`, with `meta.schema` naming the shape of `data`. A person and a
+script get the same power, and nothing can be done only from inside the code.
 
-Both frontends are driven from the outside through a stable interface — never
-only from inside the code. A person and a script get the same power.
+`n0xis serve` is the same commands with one image kept loaded, for a program that
+asks many questions. It has no commands of its own, and an answer has the same
+shape in both.
 
-**On a GUI.** CLI-and-MCP-first is the rule — but it is **not** "GUI-never."
-If a graphical layer ever lands it must stay a thin visualization/drive layer
-over the existing `ok/data/meta` artifacts, never a second implementation
-of the core with its own private paths.
+`n0xis-mcp` answers part of the commands over MCP. It is deprecated and leaves in
+0.4.0. Nothing is added to it.
+
+**The GUI** is a client of `n0xis serve` and lives in
+[its own repository](https://github.com/Structio-labs/n0xis-gui). It shows the
+answers and never computes one: whatever it needs that the engine does not say
+yet is added to the engine, where the command line gets it too
+([FRONTEND_STRATEGY.md](FRONTEND_STRATEGY.md)).
 
 ## 4. Anti-hardcode policy
 
@@ -107,7 +109,7 @@ region, and the returned working set was partial and order-dependent while
 wrong-but-flagged answer that breaks the next step (no rescan could recover a
 target that was never scanned) is still the failure this rule is about. The fix
 was to make the scan genuinely complete — snapshot-backed narrowing that never
-truncates, materializing addresses only on demand (see ROADMAP Phase 4b). "We
+truncates, materializing addresses only on demand (see [HISTORY.md](HISTORY.md), Phase 4b). "We
 capped it and set a flag" is not "sound"; covering the whole input, or refusing
 with the true total, is.
 
@@ -121,10 +123,9 @@ requirement.
 The flip side: when a capability is *deliberately* scoped down (an
 architecture port that skips SSA lifting for now, a diff pass that compares
 one function pair instead of auto-matching a whole binary), that scope cut
-must be **documented in the code and in ROADMAP.md**, not silently absent.
-"Not attempted, here's why, here's the follow-on" is the standing pattern —
-search ROADMAP.md for "documented follow-on" to see it applied throughout the
-project's history.
+must be **documented in the code, and what is missing goes into the open list of
+[ROADMAP.md](../ROADMAP.md)**, not silently absent. "Not attempted, here's why,
+here's the follow-on" is the standing pattern.
 
 ## 7. Test against real behavior
 

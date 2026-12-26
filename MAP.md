@@ -1,50 +1,49 @@
----
-tags: [moc, index, project/n0xis]
-aliases: [Index, Project Map, Hub, MOC]
----
+# N0xis: project map
 
-# N0xis — Project Map
+Where everything is: the parts of the program, the commands by subject, and every document. This page only points. If a
+fact stands here and somewhere else and the two differ, believe the other place and tell us.
 
-Central navigation hub (map-of-content) for **N0xis** — a CLI-driven reverse-engineering + live-memory toolkit. Open this folder as an **Obsidian vault** for backlinks, the graph view, and bidirectional navigation across every document below.
+One binary answers to two names, **`n0xis`** and **`n0x`**. Status: **alpha**, under
+[PolyForm Noncommercial 1.0.0](LICENSE), at [github.com/Structio-labs/N0xis](https://github.com/Structio-labs/N0xis).
 
-N0xis (pronounced "Noxis") ships one binary invocable as either **`n0xis`** or **`n0x`**. It is an RE / dynamic-analysis toolkit — static analysis + first-class live memory + provenance — not a maker of packaged memory-editing tools. Status: **alpha**, PolyForm Noncommercial 1.0.0, public at `github.com/Structio-labs/N0xis`.
+## How it is put together
 
-> Navigation: [[README]] · [[CONCEPT]] · [[ROADMAP]] · [[CLI_COMMANDS|CLI reference]] · [[PRODUCT_POLICY]] · [[COMMUNITY_ROADMAP]] · [[CONTRIBUTING]]
-
----
-
-## High-level architecture
-
-Two frontends drive **one** analysis engine. Everything goes in and comes back as the same JSON envelope, so a human at a terminal and an MCP client speak to identical code paths.
-
-### Frontends (2)
-- **`n0xis` (alias `n0x`)** — the CLI. Thin clap frontend. See [[CLI_COMMANDS]].
-- **`n0xis-mcp`** — MCP server over stdio; same `{ok,data,meta}` envelope, tool names mirror CLI verbs; plus `capability_list` / `capability_run`, through which every registered capability is reachable without a per-command tool.
-
-### The pass pipeline (source → arch → core → project)
 ```
 source adapter  →  arch decode  →  core analysis passes  →  project (.n0x/) persistence
   (I/O + OS)       (ISA trait)      (pure, no I/O, no OS)      names/types/patches/tables
                          └──────── n0xis-pipeline wires all three + content-addressed caching ────────┘
 ```
-`cargo test -p n0xis-core` links **zero** Windows/OS crates — the boundary law that keeps analysis pure and portable.
 
-### The source-adapter seam
-Analysis commands take **exactly one** target source, or fall back to the `.n0x/` session default:
-`--pid` (live process) · `--file` (an image file: PE or ELF, opened by whichever reader of the format registry recognizes it) · `--snapshot <name>` (reloaded capture) · `--remote-cmd "<argv>"` (SSH/Tailscale remote agent) · `--bytes "<hex>"` (inline, some commands). Same passes run against any of them.
+`cargo test -p n0xis-core` links no operating-system crate. That is the rule that keeps analysis separate from where the
+bytes come from, and `scripts/check_boundary.sh` holds it.
 
-### The 20 crates (Cargo workspace, members = `crates/*`)
+**Where the bytes come from.** An analysis command takes one target, or uses the one the session in `.n0x/` remembers:
+`--file` (PE, ELF, a WebAssembly module), `--pid` (a running process), `--snapshot <name>` (a capture taken earlier),
+`--remote-cmd "<argv>"` (an agent on another machine, over SSH or anything that carries stdin and stdout), and for some
+commands `--bytes "<hex>"`. The same passes run on all of them.
+
+**What comes back.** One JSON object: `{"ok":true,"data":{…},"meta":{"schema":"n0xis.*.vN",…}}`, or
+`{"ok":false,"error":{…}}` and a non-zero exit. Two commands differ: `serve` prints one such line when it is ready and one
+for each request, and `remote-serve` speaks its own protocol to the `--remote-cmd` side. The shapes are defined once, in
+`n0xis-contracts`; [docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md) has the envelope and the schemas.
+
+**Front ends.** The command line, with `n0xis serve` for a program that asks many questions of one image. The window is
+[n0xis-gui](https://github.com/Structio-labs/n0xis-gui), a client of `serve` in its own repository. `n0xis-mcp` answers part of
+the commands over MCP; it is deprecated and leaves in 0.4.0.
+
+## The 20 crates (Cargo workspace, `crates/*`)
+
 | Crate | Role | Depended on by core? |
 |---|---|---|
 | `n0xis-contracts` | All wire schemas (`n0xis.*.vN`) + shared value types (`Va`, `Symbol`, `Reg`). Single source of truth. | — |
-| `n0xis-arch` | ISA abstraction (`trait Arch`) + **X64** (iced-x86, full pipeline) + **Arm64** (disarm64; CFG/discover/xref/goto+structured decomp). SSA-opt & flag-precise conditions are x64-only. | — |
-| `n0xis-sources` | Input adapters: `ImageSource`, one adapter over the format seam's `Image` trait and its one registry of readers (PE and ELF, over goblin), `LiveProcess` (Win32) and `LinuxProcess`, `Snapshot`, `RemoteAgent`, plus `debug` (sw/hw breakpoints, unwind) and `input` (injection probe). | — |
+| `n0xis-arch` | ISA abstraction (`trait Arch`) and its implementations: **X64** (iced-x86, 64-bit and 32-bit), **Arm64** (disarm64) and **Arm32** for A32 and T32 (yaxpeax-arm). x64 is lifted fullest; the ARM lifts cover part of the instruction set. | — |
+| `n0xis-sources` | Input adapters: `ImageSource`, one adapter over the format seam's `Image` trait and its one registry of readers (PE, ELF and WebAssembly), `LiveProcess` (Win32) and `LinuxProcess`, `Snapshot`, `RemoteAgent`, plus `debug` (sw/hw breakpoints, unwind) and `input` (injection probe). | — |
 | `n0xis-core` | Pure analysis passes — CFG/SSA/opt/DCE/typeinfer/structure/render/xref/slice/scan/aob/pointer/dissect/valueset/deobfuscate/diff/provenance/concept_grep/constident/bindings/sigvalidate/structural/ui_locate. **No I/O, no OS.** | — |
 | `n0xis-project` | `.n0x/` analysis DB: names/types/comments (annotate), selections, patches, dumps, `.n0xt` tables, session, ir-cache. | — |
 | `n0xis-pipeline` | Wires source + arch + project into core; content-addressed artifact caching. | — |
 | `n0xis-frontend` | The shared frontend seam every frontend goes through: source resolution (`--pid`/`--file`/`--snapshot`/`--remote-cmd`/`--bytes` + the `.n0x/` session default), ISA selection, argument parsing, and the **capability registry** (built-in analysis and external plugins register through one `Plugin` trait; `build_registry()` is the single composition point). | — |
 | `n0xis-cli` | Clap frontend (binary `n0xis`, alias `n0x`). | — |
-| `n0xis-mcp` | MCP server frontend (binary `n0xis-mcp`). | — |
+| `n0xis-mcp` | MCP server frontend (binary `n0xis-mcp`). Deprecated: leaves in 0.4.0. | — |
 | `n0xis-flirt` | Clean-room byte-pattern signature matcher: fingerprint an unnamed function and recover its library name from a pattern database. | **No** |
 | `n0xis-bitsquid` | Bitsquid bundle format adapter. | **No** |
 | `n0xis-lua` | Offline LuaJIT 2.0 bytecode disassembler/patcher. | **No** |
@@ -55,96 +54,68 @@ Analysis commands take **exactly one** target source, or fall back to the `.n0x/
 | `n0xis-feedback` | A feedback report's wire form, for both sides: the schema (no field for anything about what is analysed), its limits, the framing, the proof of work. No I/O (docs/FEEDBACK.md). | **No** |
 | `n0xis-feedback-receiver` | The service that receives feedback: loopback only behind a proxy, checks before it stores, a spool with a quota, `export` and `delete` by digest. Never linked by the tool. | **No** |
 | `n0xis-wasm-arch` | WebAssembly as an architecture: decodes a module's bodies at their module offsets and resolves calls by function index; lifts nothing yet (stage 3). An adapter joining the ISA seam to the module reader, so the pure crates name neither. | **No** |
-| `n0xis-il2cpp` | IL2CPP managed layer (Phase 12): imported managed symbol indices served through `SymbolProvider`, plus a native `global-metadata.dat` reader and live runtime-type discovery (`il2cpp metadata` / `icalls` / `classes` / `obj`). Address spaces are explicit, so an IL2CPP WebGL dump can never bind to a native PE. | **No** |
+| `n0xis-il2cpp` | IL2CPP managed layer: imported managed symbol indices served through `SymbolProvider`, plus a native `global-metadata.dat` reader and live runtime-type discovery (`il2cpp metadata` / `icalls` / `classes` / `obj`). Address spaces are explicit, so an IL2CPP WebGL dump can never bind to a native PE. | **No** |
 
-One layer is deliberately **not** in this table: the WARP interoperability
-layer (structural function-identity GUIDs and a `.warp` reader) is a plugin in a
-separate repository. It is not built here, and `crates/n0xis-warp/` is
-git-ignored so a local checkout cannot re-enter this repo. Nothing in this build
-reads a `.warp` file.
+## The commands by subject
 
-### Status at a glance (verify against [[ROADMAP]] before quoting)
-- **Phases 1–7: done.** Phase 3 optimizing SSA decompiler; 4b live memory (value/pointer/AOB scanning, freeze, patching); 4c provenance; 5 MCP; 6 persistence/caching/snapshot/remote/perf; 7 ARM64 + value-set + deobfuscation + diffing.
-- **ARM64 (measured 2026-09-07):** the **decoder and CFG are verified to x64's standard** on a real AArch64 library — 2 381/2 381 function extents exactly equal to the symbol table, 0 invariant violations across 46 757 CFG edges. ⚠️ The **decompiler is not**: the AArch64 lift/SSA is not built, so `decomp pseudo` reports `quality: 0.0` and falls back to `asm:` nodes. Say "decoder and CFG verified, decompiler x64-only" — never "ARM64 works."
-- **Phase 8 (spec-first method tooling):** 6/7 named commands landed + hex-everywhere audit closed (merged into `main`). ⬜ **Region caching as a built-in scan option is the single open item.**
-- **Phase 9 (UI-layer localization): marked INVALID (2026-10-04).** The deliverable, screen region → memory on a real target, is **not implemented**: `ui locate` only hit-tests one hardcoded AABB layout and was exercised on synthetic buffers and a planted element. Do not cite it as a capability. See the ROADMAP Phase 9 status and [[docs/PHASE9_UI_LOCATE_BRIEF|Phase 9 brief]].
-- **Phase 11 (machine-readable output): done and committed.**
-- **Phase 12 (IL2CPP managed layer): ⏳ items 0–2 + live discovery.** `il2cpp import` / `il2cpp symbols` import an external dump (Il2CppDumper `script.json`) as a named index under `.n0x/il2cpp/`, with the address convention *measured* against the target rather than assumed, and IL2CPP WebGL indices structurally barred from binding to a native image. `il2cpp metadata` reads `global-metadata.dat` natively (no external dumper for the version-independent half); `il2cpp icalls` / `classes` / `obj` discover engine natives and the runtime type system on a live process; and the imported index now chains through the `SymbolProvider` seam so `decomp pseudo` / `xref` / `function trace` render managed names automatically. ⬜ Devirtualization (item 3) is still open.
+`n0x guide` prints the catalogue from the program itself, 126 commands with their arguments.
+`crates/n0xis-cli/tests/docs_match_binary.rs` fails the build when a document states another number.
 
-The command count is auto-generated by `n0x guide` from the clap tree, so it never drifts; rebuild to see the current total (the WARP interoperability layer has been split out into a separate plugin repository and is no longer part of this tree). It currently reports **126 leaf commands**, and `crates/n0xis-cli/tests/docs_match_binary.rs` fails the build if a document says otherwise.
+| Subject | Commands |
+|---|---|
+| What a file is, and what is in it | `profile`, `imports`, `strings`, `symbols`, `find`, `analyze` |
+| Functions and code | `function`, `disasm`, `xref`, `ir`, `diff` |
+| Decompiling, names and types | `decomp pseudo`, `annotate`, `type`, `sig` |
+| Where a fact came from | `why`, `contradictions` |
+| A running process | `process`, `module`, `scan`, `mem`, `patch`, `table`, `dump`, `snapshot` |
+| Watching it | `debug`, `stack`, `provenance trace` |
+| Languages and formats | `rtti`, `il2cpp`, `aot`, `lua`, `bundle` |
+| Finding where a behaviour lives | `concept grep`, `locate by-transition`, `input probe`, `const identify`, `bindings list` |
+| The project and the tool itself | `init`, `project`, `selection`, `serve`, `plugin`, `capability`, `doctor`, `guide`, `config`, `update`, `feedback`, `licenses` |
 
-Of the 68 capabilities registered, **67 are dispatched by the CLI**; `function.discover` is reached only from MCP and `capability run`, and the CLI keeps its own handler for the same work. Counted from the names `main.rs` passes to `run_capability` — including the three (`ir.cfg`, `ir.dot`, `ir.explain`) it passes through a variable, which a first count of this missed and reported as unreachable. See the ROADMAP's "Engineering hardening" section for the migration state.
+`ui locate`, which should lead from a place on the screen to the memory behind it, is **not validated**: it was
+checked on synthetic buffers and one planted element only.
 
----
+## Every document
 
-## Document index
+| Document | What it is for |
+|---|---|
+| [README.md](README.md) | what N0xis is, how right it is, how to install it |
+| [docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md) | every command, its arguments and the shape of its answer |
+| [docs/SUPPORT.md](docs/SUPPORT.md) | formats and processors: what works on each, what is known to come out wrong |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | every measurement: what was compared with what, and the counts |
+| [docs/verification/ledger.toml](docs/verification/ledger.toml) | every statement marked verified, with the test that holds it |
+| [ROADMAP.md](ROADMAP.md) | what is being worked on, what comes next, what is open |
+| [docs/HISTORY.md](docs/HISTORY.md) | how it was built, phase by phase: a record, not the plan |
+| [CHANGELOG.md](CHANGELOG.md) | what changed in each version |
+| [CONCEPT.md](CONCEPT.md) | why it has this shape, and the rules it keeps |
+| [docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md) | the design rules a change is reviewed against |
+| [docs/FRONTEND_STRATEGY.md](docs/FRONTEND_STRATEGY.md) | the design of the window |
+| [docs/UPDATES.md](docs/UPDATES.md) | how a newer release is found and installed, and how to turn the check off |
+| [docs/FEEDBACK.md](docs/FEEDBACK.md) | what a feedback report holds, where it goes, how to have it deleted |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | building, testing, and how a change gets in |
+| [docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md) | tasks anyone can take |
+| [COMMERCIAL.md](COMMERCIAL.md) | commercial use |
 
-| Document | Role | Audience |
-|---|---|---|
-| [MAP.md](MAP.md) — [[MAP]] | This hub — map of content, architecture summary, navigation | everyone |
-| [README.md](README.md) — [[README]] | Project front door: what it is, install/build, quick start | everyone |
-| [CONCEPT.md](CONCEPT.md) — [[CONCEPT]] | Vision & design philosophy (positioning, contract-first stance, GUI stance) | dev, reviewer |
-| [ROADMAP.md](ROADMAP.md) — [[ROADMAP]] | Phase-by-phase plan + live status (legend 🎯✅⏳⬜⚠️) | dev |
-| [docs/CLI_COMMANDS.md](docs/CLI_COMMANDS.md) — [[CLI_COMMANDS]] | **Current** command reference — every leaf command, args, schemas | dev, user |
-| [docs/SUPPORT.md](docs/SUPPORT.md) | Formats and processors: what works on each, and what is known to be wrong | everyone |
-| [docs/UPDATES.md](docs/UPDATES.md) | How a newer release is found and installed, and what a feedback report holds | user |
-| [docs/PRODUCT_POLICY.md](docs/PRODUCT_POLICY.md) — [[PRODUCT_POLICY]] | Positioning, scope, and ethics — RE/dynamic-analysis | contributor, user |
-| [docs/COMMUNITY_ROADMAP.md](docs/COMMUNITY_ROADMAP.md) — [[COMMUNITY_ROADMAP]] | Community/backlog items and how contributions slot in | contributor |
-| [docs/PHASE9_UI_LOCATE_BRIEF.md](docs/PHASE9_UI_LOCATE_BRIEF.md) — [[docs/PHASE9_UI_LOCATE_BRIEF\|Phase 9 brief]] | Phase 9 design + definition-of-done (incl. the live §9.3 test still owed) | dev |
-| [CONTRIBUTING.md](CONTRIBUTING.md) — [[CONTRIBUTING]] | How to build, test, and contribute; CLA note for outside PRs | contributor |
+Design documents, each with its status at the top:
 
-> The current command reference is [[CLI_COMMANDS]] (`docs/CLI_COMMANDS.md`) — the live reference, not a frozen snapshot.
+| Document | Subject |
+|---|---|
+| [docs/design/IMAGE_FORMATS.md](docs/design/IMAGE_FORMATS.md) | one seam for every image format |
+| [docs/design/ISA_AND_LIFT.md](docs/design/ISA_AND_LIFT.md) | instruction sets, and how the lift is checked |
+| [docs/design/WASM.md](docs/design/WASM.md) | WebAssembly |
+| [docs/design/RUST.md](docs/design/RUST.md) | Rust binaries |
+| [docs/design/OBFUSCATED.md](docs/design/OBFUSCATED.md) | what can be believed in obfuscated code |
+| [docs/design/WHY.md](docs/design/WHY.md) | `why`: where a fact came from |
+| [docs/design/RECOMPILER.md](docs/design/RECOMPILER.md) | a program translated into C that runs |
+| [docs/design/UPDATE.md](docs/design/UPDATE.md) | updates: the tool offers, the user decides |
 
----
+## Beside the code
 
-## By topic
-
-### Static analysis & the decompiler
-The Phase 3 optimizing SSA decompiler is the largest subsystem here. Build IR, decompile to pseudo-C, slice, xref, discover/trace functions, diff.
-- Commands: `ir {build,explain,dot,slice,manifest,value-set,deobfuscate}`, `decomp pseudo --style goto|structured|ssa`, `function {discover,trace}`, `xref {to,from,string}`, `diff functions`. Full detail in [[CLI_COMMANDS]].
-- ISA support: x64 (full) and ARM64 (⚠️ implemented and self-tested; SSA-opt & flag-precise conditions x64-only) — [[ROADMAP]] Phase 7.
-- Where it lives: `n0xis-arch` (decode) + `n0xis-core` (passes).
-
-### Dynamic memory / live analysis
-Value scanning with true snapshot-backed narrowing, AOB, pointer paths, region dissect, patches with an undo journal, tables, breakpoints/watchpoints.
-- Commands: `scan {value,filter,aob,pointer-path,dissect}`, `mem {read,write,map}`, `patch {dry-run,apply,list,show,undo,detour}`, `table {add,list,show,rm,pin}`, `debug {await-hit,watch,attach}`. See [[CLI_COMMANDS]].
-- ⬜ Region caching as a built-in scan option is the one open Phase 8 item ([[ROADMAP]]).
-
-### Provenance (Phase 4c)
-Watchpoint × decompiler: arm a hardware watchpoint on a value, wait for one real hit, and explain the exact decompiled statement responsible — with a true cross-process x64 caller chain from `.pdata`/`.xdata`.
-- Command: `provenance trace` (also exposed over MCP). See [[CLI_COMMANDS]].
-
-### Asset bundles & LuaJIT
-Bitsquid bundles + offline and live LuaJIT introspection.
-- Commands: `bundle {list,extract,repack}`, `lua {disasm,patch,strings,table,combo,seedscan}`. See [[CLI_COMMANDS]].
-- Crates: `n0xis-bitsquid`, `n0xis-lua` (offline), `n0xis-luajit` (live GCstr discovery) — none depended on by core.
-
-### Spec-first method tooling (Phase 8)
-Turning a repeatable RE methodology's recipes into commands: `concept grep`, `locate by-transition`, `input probe`, `const identify`, `bindings list`, `sig validate`. 6/7 landed and merged into `main`. See [[CLI_COMMANDS]].
-
-### UI-layer localization (Phase 9 — marked invalid)
-Hit-test a live target's own retained scene-graph AABBs from outside — no graphics-API hooking, no frame capture. `ui locate --rect` (CLI + MCP), built on the internal `scan structural` primitive (`n0xis.scan.structural.v1` — a core primitive, **not** a runnable CLI subcommand), plus the conditional HW watchpoint `debug watch --when`. ❌ **Phase 9 is marked invalid:** screen region → memory is not implemented on real targets; the commands exist but are labelled not validated. See [[docs/PHASE9_UI_LOCATE_BRIEF|Phase 9 brief]].
-
-### The JSON contract — `{ok,data,meta}`
-Every command emits exactly one JSON object: `{"ok":true,"data":{…},"meta":{"schema":"n0xis.*.vN",…}}` on success, `{"ok":false,"error":{…}}` on failure; the two session servers are the exception, `serve` printing one envelope per line, a ready envelope and then one for each request of its session, and `remote-serve` speaking its own line-by-line JSON protocol (not the envelope) to the `--remote-cmd` side. `--pretty` indents; non-zero exit on `ok:false`; stderr progress is prefixed `[n0x]` (safe to ignore in scripts). New v1 schemas are `n0xis.*.vN`; a few ported shapes keep the archived `n0x.*.v1` id for back-compat. `meta.schema` names the payload shape and is defined once in `n0xis-contracts`. The same envelope is what the MCP server returns as a string. See [[CLI_COMMANDS]] (envelope + schema map) and [[CONCEPT]].
-
----
-
-## Working modes
-
-| Goal | Read first | Then |
-|---|---|---|
-| First run — understand & try it | [[README]] | [[CLI_COMMANDS]] → run `n0x guide` |
-| Continue implementation | [[ROADMAP]] | [[CLI_COMMANDS]] → the relevant crate under `crates/` |
-| Drive it from a script (CLI or MCP) | [[CLI_COMMANDS]] (envelope + schemas) | `n0x guide` (auto-generated catalog) |
-| Onboard into the project | [[MAP]] (this file) | [[CONCEPT]] → [[ROADMAP]] → [[CONTRIBUTING]] |
-| Contribute / open a PR | [[CONTRIBUTING]] | [[PRODUCT_POLICY]] → [[COMMUNITY_ROADMAP]] |
-
----
-
-## Conventions for this vault
-
-- The auto-generated `n0x guide` (from the live clap tree) is the source of truth for the command catalog — [[CLI_COMMANDS]] mirrors it in prose but the binary never drifts.
-- Keep **"implemented and self-tested"** strictly distinct from **"verified."** ARM64 is the standing example: self-tested, not live-verified. Phase 9 `ui locate` is below even that: marked invalid, not a capability.
-- Roadmap legend everywhere: 🎯 milestone · ✅ done · ⏳ in progress · ⬜ todo · ⚠️ caveat.
-- This hub only references — it never duplicates content. If a fact lives in two places, one of them is wrong.
+| Folder | What it holds |
+|---|---|
+| [`oracle/`](oracle/README.md) | programs whose answer is known beforehand, and the instruments that compare |
+| [`plants/`](plants) | mistakes to put back on purpose, each with the test that has to catch it |
+| [`examples/`](examples/config-demo/README.md) | the program behind the animation in the README |
+| [`signatures/`](signatures/README.md) | signatures of open-source libraries, and how to make your own |
+| [`scripts/`](scripts) | the gate, the release, and the measurements |

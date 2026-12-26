@@ -1,10 +1,8 @@
 # N0xis — Concept & Architecture (v1)
 
-> Status: **alpha** (phase status lives in ROADMAP; Phase 9, UI-layer localization,
-> is marked **invalid**: screen region → memory is not implemented). This is the design/architecture doc,
-> but no longer a greenfield plan: the shape described below is **built, not merely
-> proposed** — verify any specific "done" against the code and [`ROADMAP.md`](ROADMAP.md).
-> Companion docs: [`ROADMAP.md`](ROADMAP.md) · [`docs/CLI_COMMANDS.md`](docs/CLI_COMMANDS.md).
+> Status: **alpha**. This document says why N0xis is shaped the way it is, and the shape below is built.
+> What works on which format and processor is in [`docs/SUPPORT.md`](docs/SUPPORT.md), what comes next in
+> [`ROADMAP.md`](ROADMAP.md), every command in [`docs/CLI_COMMANDS.md`](docs/CLI_COMMANDS.md).
 > Created 2026-07-08.
 
 ---
@@ -12,9 +10,10 @@
 ## 1. What N0xis is
 
 N0xis is a **reverse-engineering and live-memory toolkit** for **Windows and
-Linux** (x64 throughout; ARM64 decoder + CFG), driven through a stable CLI, whose `serve` session keeps one
-image loaded for a program that asks many questions. It analyzes both
-**files on disk** (static PE/ELF) and **live processes** (runtime memory) through
+Linux**, driven through a stable CLI, whose `serve` session keeps one
+image loaded for a program that asks many questions. x64 is the most complete processor; x86, ARM32 and
+ARM64 are lifted in part, and WebAssembly is read but not decompiled. It analyzes both
+**files on disk** (PE, ELF, WebAssembly modules) and **live processes** (runtime memory) through
 one and the same analysis pipeline.
 
 **The CLI is the primary frontend, and a person is the primary user** — someone at
@@ -22,21 +21,20 @@ a terminal who reads the output, pipes it through `jq`, and writes their own
 scripts around it.
 That the same versioned JSON is also trivially machine-readable is a *property* of
 the contract, not a statement about the audience. Large shipped native application binaries are the best-exercised target, not the definition.
-There is no GUI **yet**: that is an unbuilt feature (see §2), not
-a claim that the tool is meant for bots.
+A native window over the same engine is being built in
+[its own repository](https://github.com/Structio-labs/n0xis-gui) (see §2).
 
 It is a **synthesis of two worlds that today live apart**:
 
-1. **Static analysis tooling** — disassembly, an optimizing decompiler,
-   optimizing decompiler, types, xrefs.
+1. **Static analysis tooling** — disassembly, an optimizing decompiler, types, xrefs.
 2. **Live-memory tooling** — full *dynamic* memory work: value scanning,
    pointer-path scanning, AOB scanning, struct dissection, code injection,
    freeze/write, hooks, and a persistent table of watched values.
 
 The two are normally separate programs: a memory scanner finds runtime *values*
 without explaining the *code*, and a static analyzer explains code while treating
-the running process as a secondary input. N0xis fuses them, and does it **contract-first (CLI first)** —
-a GUI is **deferred, not forbidden** (see §2).
+the running process as a secondary input. N0xis joins them, and does it **contract-first**: the command line
+and its JSON come first, and a window is built on top of them (see §2).
 
 > **One deterministic, inspectable analysis engine for a whole binary — on disk or
 > running — with every capability reachable from a shell script as directly as
@@ -49,13 +47,12 @@ A GUI-first design puts scripting and automation on top of an interactive core,
 and an optimizing decompiler normally exposes only its final C, not the
 reasoning. N0xis is built the other way round:
 
-- **Contract-first (GUI deferred, not forbidden).** Every capability is a CLI verb
+- **Contract-first.** Every capability is a CLI verb
   that returns a versioned JSON artifact (`ok/data/meta`). A person reads
   it or pipes it through `jq`; a script parses the same bytes. There is
-  no hidden interactive state. A GUI is **not now,
-  but not never** — the earlier "GUI-never" absolutism is retired. If a GUI lands it
-  is a *thin visualization layer over these same `ok/data/meta` artifacts*, never a
-  rewrite of the CLI core.
+  no hidden interactive state. The window is a *thin layer over these same `ok/data/meta`
+  artifacts*: it asks `n0xis serve` and holds no analysis of its own
+  ([`docs/FRONTEND_STRATEGY.md`](docs/FRONTEND_STRATEGY.md)).
 - **Explainable decompilation.** Every analysis pass emits an *inspectable*
   artifact: raw IR, SSA form, the propagation/DCE delta, recovered types, the
   structured control tree. You can ask "why is this condition `x > 4`?" or
@@ -90,8 +87,8 @@ distinction is load-bearing (project law §6 — never overclaim):
   The persistent truth today (`.n0x/`: names, types, comments, `.n0xt` tables,
   provenance links) is a thin layer, not a full model.
 
-The direction — and why the analysis-depth work in [`ROADMAP.md`](ROADMAP.md)
-(Phase 10: Memory SSA, interprocedural summaries) matters *beyond* decompiler
+The direction — and why the analysis-depth work (memory SSA, interprocedural
+summaries: Phase 10 of [`docs/HISTORY.md`](docs/HISTORY.md)) matters *beyond* decompiler
 prettiness — is to **let `.n0x/` accumulate a derived, invalidatable summary layer
 that *is* the model**, while keeping every artifact content-addressed and
 recomputable. That is a deliberate design choice: a *mutable* analysis database
@@ -125,7 +122,7 @@ These derive from the global engineering rules and are binding on every module:
    names baked into logic. They live in named constants, an ISA descriptor, or
    config. Throwaway scripts are exempt.
 5. **A powerful CLI.** One front end over the core API, with a `serve` session for
-   many questions against one loaded image. (The MCP server `n0xis-mcp` covered 27 of
+   many questions against one loaded image. (The MCP server `n0xis-mcp` answers part of
    the commands; it is deprecated and leaves in 0.4.0.)
 6. **Never silently lose semantics: the goal, not yet the state.** An instruction
    or pattern the analysis can't raise is to stay in the text verbatim (as an
@@ -171,7 +168,7 @@ These derive from the global engineering rules and are binding on every module:
    - **A status lives where a check holds it.**
      [`docs/verification/ledger.toml`](docs/verification/ledger.toml) names each
      verified statement, its independent source and its test, and the gate fails
-     when the test is gone. A ✅ in the roadmap means built.
+     when the test is gone. A ✅ in [`docs/HISTORY.md`](docs/HISTORY.md) means built.
    - **A recorded wrong answer is work, not documentation.** Known defects that
      give a silent wrong answer are triaged by harm after every round, and a
      release has a bar for them.
@@ -194,9 +191,10 @@ n0xis-core   (pure analysis — NO I/O, NO OS)
     dynamic:  value-scan / pointer-path / AOB / struct-dissect / diff
               / provenance / structural-predicate / ui-locate
     depends only on the seams below (traits, never concrete impls):
-        ├── n0xis-arch      trait Arch          (+ X64 iced-x86, ARM64 disarm64)
+        ├── n0xis-arch      trait Arch          (X64 with 32-bit x86, Arm64, Arm32; WebAssembly in n0xis-wasm-arch)
         └── n0xis-sources   MemorySource / SymbolProvider / ModuleProvider
-                            impls: LiveProcess, StaticPe, Snapshot, RemoteAgent
+                            impls: ImageSource, LiveProcess, LinuxProcess,
+                                   Snapshot, RemoteAgent
         │
         ▼
 n0xis-project    .n0x/ analysis DB — names, types, notes, patches, .n0xt tables
@@ -205,20 +203,25 @@ n0xis-contracts  all wire schemas + shared types — single source of truth
                  (depended on by every crate above)
 ```
 
-### Crates (Cargo workspace — 16 members, `crates/*`)
+### The 20 crates (Cargo workspace, `crates/*`)
 
 | Crate | Responsibility | Depends on | Never touches |
 |---|---|---|---|
 | `n0xis-contracts` | All wire schemas (`n0xis.*.vN`), shared value types (`Va`, `Symbol`, `Reg`). Single source of truth. | serde | everything else |
-| `n0xis-arch` | ISA abstraction (`trait Arch`) + `X64` impl (iced-x86): decode, lift-to-microIR, register model, calling conventions. `Arm64` (disarm64) is **implemented and self-tested** (CFG/discover/xref/goto+structured decompile); SSA optimization + flag-precise conditions stay x64-only, and ARM64 is **not yet verified to x64's standard**. | contracts, iced-x86, disarm64 | OS, I/O, sources |
-| `n0xis-sources` | Input adapters: `MemorySource` / `SymbolProvider` / `ModuleProvider` + `LiveProcess` (Win32), `StaticPe` (goblin), `Snapshot`, `RemoteAgent` (SSH/Tailscale). Also the `debug` (sw/hw breakpoints, cross-process unwind) and `input` (injection probe) adapters. | contracts, windows-sys, goblin | analysis logic |
+| `n0xis-arch` | ISA abstraction (`trait Arch`) and its implementations: `X64` (iced-x86, 64-bit and 32-bit), `Arm64` (disarm64), `Arm32` for A32 and T32 (yaxpeax-arm). Decoding, lifting to the micro-IR, the register model, calling conventions. The ARM lifts cover part of the instruction set; the rest stays in the text as `asm`. | contracts, iced-x86, disarm64, yaxpeax-arm | OS, I/O, sources |
+| `n0xis-sources` | Input adapters: `MemorySource` / `SymbolProvider` / `ModuleProvider` + `ImageSource` (a file, through the format seam's `Image` trait and its readers for PE, ELF and WebAssembly), `LiveProcess` (Win32), `LinuxProcess`, `Snapshot`, `RemoteAgent` (over SSH or any other command that carries stdio). Also the `debug` (sw/hw breakpoints, cross-process unwind) and `input` (injection probe) adapters. | contracts, windows-sys, goblin | analysis logic |
 | `n0xis-core` | Pure analysis passes over `Arch` + source traits: CFG, IR, **SSA, propagation, DCE**, type inference, control structuring, pseudo-C render, xref, slice, plus the dynamic passes (scan/aob/pointer/dissect/valueset/deobfuscate/diff/provenance/concept_grep/constident/bindings/sigvalidate/structural/ui_locate). **No I/O, no OS.** | contracts, arch (trait), sources (traits) | concrete adapters |
 | `n0xis-project` | `.n0x/` analysis database: functions, names, types, comments, selections, patches, dumps, `.n0xt` tables, session, ir-cache. Versioned truth. | contracts | analysis logic |
 | `n0xis-pipeline` | Wires a source + arch + project into the core; `PassManager` schedules/caches passes (content-addressed artifacts). | all core-side crates | frontend concerns |
-| `n0xis-frontend` | The shared frontend seam: source resolution (all five target forms + the `.n0x/` session default), ISA selection, argument parsing, and the **capability registry** — one `Plugin` trait through which built-in analysis and external process plugins both register, with `build_registry()` as the single composition point. Exists because the CLI and MCP each used to carry their own copy of the first three, and had already drifted. | core, contracts, arch, sources, project | analysis internals, frontend-specific I/O |
+| `n0xis-frontend` | The shared frontend seam: source resolution (all five target forms + the `.n0x/` session default), ISA selection, argument parsing, and the **capability registry** — one `Plugin` trait through which built-in analysis and external process plugins both register, with `build_registry()` as the single composition point. Exists because two frontends each used to carry their own copy of the first three, and had already drifted. | core, contracts, arch, sources, project | analysis internals, frontend-specific I/O |
 | `n0xis-cli` | Thin clap frontend → pipeline calls → JSON. The living command surface ([`docs/CLI_COMMANDS.md`](docs/CLI_COMMANDS.md)); the ported v0 commands live on inside that same current reference. | frontend, pipeline, contracts | analysis internals |
-| `n0xis-mcp` | MCP server exposing 27 of the commands (same `ok/data/meta` envelope). Deprecated: leaves in 0.4.0. | frontend, pipeline, contracts | analysis internals |
+| `n0xis-mcp` | MCP server: exposes 27 tools with the same `ok/data/meta` envelope. Deprecated: leaves in 0.4.0. | frontend, pipeline, contracts | analysis internals |
 | `n0xis-bitsquid` | Bitsquid bundle format adapter (archives, resource types). Pluggable asset-format adapter. | contracts | core (never depended on by it) |
+| `n0xis-flirt` | Byte-pattern signatures: makes them from a library, and names an unnamed function that matches one. | nothing | core, OS |
+| `n0xis-pdb` | Program databases (PDB): function names and stated lengths, and which image a PDB belongs to. | pdb2 | core, OS |
+| `n0xis-il2cpp` | IL2CPP managed layer: imported name indices, the metadata file, runtime types in a live process. | contracts, sources (traits) | core |
+| `n0xis-wasm` | WebAssembly modules: sections, index spaces, instructions. No I/O. | nothing | every other crate |
+| `n0xis-wasm-arch` | WebAssembly as an `Arch`: decodes bodies and resolves calls by function index. Lifts nothing yet. | arch, wasm, contracts | core, OS |
 | `n0xis-update` | Updates, and the only network client in the tree. Fetches and verifies a signed manifest, installs by rename, rolls back, runs the daily check. Linked by the two doors only (docs/design/UPDATE.md). | ureq (rustls), ring | contracts, arch, core, every analysis path |
 | `n0xis-feedback` | A feedback report's wire form for both sides: schema, limits, framing, proof of work. No I/O (docs/FEEDBACK.md). | serde, ring | contracts, arch, core, every analysis path |
 | `n0xis-feedback-receiver` | The feedback service, loopback only behind a proxy. Never linked by the tool. | tiny_http, ring | every crate of the tool |
@@ -233,7 +236,7 @@ can't, a boundary leaked.
 
 ### 5.1 Source seam — `n0xis-sources`
 
-Replaces v0's `enum IrSource { Live, Static }` with traits:
+Replaces v0's `enum IrSource { Live, Static }` with traits (shortened here):
 
 ```rust
 pub struct Va(pub u64);            // typed virtual address (contracts)
@@ -242,7 +245,6 @@ pub struct Symbol { pub va: Va, pub module: String, pub name: String, pub kind: 
 pub trait MemorySource {
     fn read(&self, va: Va, len: usize) -> Result<Vec<u8>>;
     fn contains(&self, va: Va) -> bool;
-    fn write(&self, va: Va, bytes: &[u8]) -> Result<()>;   // live-only; StaticPe errors
 }
 pub trait SymbolProvider { fn symbol_at(&self, va: Va) -> Option<Symbol>;
                            fn iat_slot(&self, va: Va) -> Option<Symbol>; }
@@ -250,31 +252,30 @@ pub trait ModuleProvider  { fn modules(&self) -> &[Module];
                             fn owner_of(&self, va: Va) -> Option<&Module>; }
 ```
 
-Implementations: `LiveProcess(pid)`, `StaticPe(path)`, `Snapshot` (cached
-memory dump for reproducible offline runs), and `RemoteAgent` (analysis over SSH/
-Tailscale to another machine — a natural fit for the existing PC-to-PC setup).
+Implementations: `LiveProcess` and `LinuxProcess` (a running process), `ImageSource`
+(a file, whichever format it is), `Snapshot` (a memory dump kept for reproducible
+offline runs), and `RemoteAgent` (the same reads from another machine, over SSH or any
+command that carries stdin and stdout).
 **Runtime vs static stops being an `if` in analysis; it's a choice of adapter.**
 
 ### 5.2 ISA seam — `n0xis-arch`
 
 ```rust
-pub trait Arch {
-    fn decode(&self, bytes: &[u8], va: Va) -> DecodedInsn;
-    fn lift(&self, insn: &DecodedInsn) -> Vec<MicroStmt>;  // → arch-neutral micro-IR
-    fn regs(&self) -> &RegisterFile;
-    fn calling_conventions(&self) -> &[CallConv];
+pub trait Arch {                                    // shortened
+    fn decode(&self, bytes: &[u8], va: Va) -> Result<DecodedInsn, DecodeError>;
+    fn lifting(&self) -> Lifting;                    // how much of the ISA is lifted
+    fn lift(&self, insn: &DecodedInsn, abi: &str) -> Vec<MicroStmt>;  // → arch-neutral micro-IR
+    fn branch_condition(&self, mnemonic: &str, flags_value: &MicroExpr) -> MicroExpr;
 }
 ```
 
 `X64` is the reference impl, but *all* x64/Win64 knowledge (arg regs, volatile
 regs, ABI, flag semantics) lives here — never in the passes. This is the seam that
-made **`Arm64`** possible (via disarm64: CFG / discover / xref / goto+structured
-decompile) without rewriting analysis. Where it now stands, measured on a real
-AArch64 library (2026-09-07): the **decoder and CFG are verified to x64's
-standard** — 2 381 of 2 381 function extents exactly equal to the symbol table,
-0 invariant violations across 46 757 CFG edges. SSA optimization and
-flag-precise conditions remain **x64-only**, so `decomp pseudo` on ARM64 reports
-`quality: 0.0` and falls back to `asm` nodes rather than guessing.
+made **`Arm64`** possible without rewriting analysis. Its decoder and CFG were measured
+on a real AArch64 library (2026-09-07): 2 381 of 2 381 function extents exactly equal to
+the symbol table, 0 invariant violations across 46 757 CFG edges. Its lift is partial:
+base integer arithmetic, flags and branches go through SSA like x64, and what is not
+lifted, loads and stores first of all, stays in the text as `asm` and lowers `quality`.
 
 That verification is also what found the seam's own defect: nothing consulted
 the *image's* declared machine, so an AArch64 file was decoded as x86-64 by
@@ -284,8 +285,7 @@ states; the seam now takes it from there.
 
 ### 5.3 Pass seam — `n0xis-core`
 
-Every analysis step is a pass with a typed input/output contract, à la LLVM /
-Bevy systems:
+Every analysis step is a pass with a typed input/output contract, as in LLVM:
 
 ```rust
 pub trait Pass {
@@ -338,7 +338,7 @@ process** and a **static file** — satisfying "works at runtime too" by constru
 
 | Axis | Common alternative design | N0xis |
 |---|---|---|
-| Primary interface | GUI; scripting bolted on | CLI contract (GUI deferred, not never) |
+| Primary interface | GUI; scripting bolted on | CLI contract; the GUI is a client of it |
 | Decompiler internals | black-box microcode | every pass emits inspectable JSON |
 | Live + static | separate tools/flows | one pipeline, adapter-selected |
 | Determinism | mostly | strict, reproducible core |
@@ -347,8 +347,8 @@ process** and a **static file** — satisfying "works at runtime too" by constru
 
 Raw decompiler maturity is a decades-long body of work and is not what this
 project is built around. Its focus is elsewhere: scriptable, inspectable, unified
-live/static, reproducible. If a GUI ever lands, it rides on top of these same
-artifacts rather than displacing the contract.
+live/static, reproducible. The GUI rides on top of these same artifacts and
+does not replace the contract.
 
 ## 8. Expectations / definition of done (per capability)
 
@@ -371,8 +371,9 @@ artifacts rather than displacing the contract.
 
 Status is a claim like any other — earned, not chosen.
 
-- **alpha** (now): the x64 static core is verified against external sources;
-  breadth — AArch64 decompilation, IL2CPP, live-memory depth — is partial or
+- **alpha** (now): parts of the x64 static core are verified against external sources
+  ([`docs/verification/ledger.toml`](docs/verification/ledger.toml) names which);
+  breadth — ARM decompilation, IL2CPP, live-memory depth — is partial or
   self-tested only, and the JSON contract may still move.
 - **beta** requires, all at once: **zero known confident-wrong-answers**; **every
   headline claim reproducible from the repo** (target + version + build-id pinned,
@@ -434,7 +435,7 @@ hotkeys, groups — plus everything the static side knows:
 
 ## 11. Capability registry + a standing review loop
 
-Rather than one summary claim, the project keeps a **registry of the things it
+Rather than one summary claim, the project keeps a **registry of the things that
 sit on the static⇄dynamic seam**, and a **standing review process** that keeps that
 registry honest as both sides change:
 
@@ -488,7 +489,4 @@ Token policy (to keep brand consistent without breaking existing installs):
 - **License:** **PolyForm Noncommercial 1.0.0** — source-available, noncommercial
   use only (not OSI open source); the repo is public (a commercial license is
   available on request).
-- **GitHub:** the public repo lives at
-  [`github.com/Structio-labs/N0xis`](https://github.com/Structio-labs/N0xis) (the bare
-  `n0xis` username is a dormant squatter, so the project ships under the author's
-  account rather than a dedicated org).
+- **GitHub:** [`github.com/Structio-labs/N0xis`](https://github.com/Structio-labs/N0xis).

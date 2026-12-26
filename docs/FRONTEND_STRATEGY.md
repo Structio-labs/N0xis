@@ -3,7 +3,9 @@
 > Status: design doc. The GUI lives in its own repository,
 > [n0xis-gui](https://github.com/Structio-labs/n0xis-gui), and is in development.
 > Nothing in the engine depends on it. Sections 4 to 11 say what the GUI is
-> meant to be, not what it already does.
+> meant to be, not what it already does. The full window is planned as version 0.5.0
+> ([ROADMAP](../ROADMAP.md)); what is built and what is missing is in that repository's
+> `docs/CURRENT-UI.md`.
 
 ## 0. First principles (non-negotiable)
 
@@ -149,7 +151,7 @@ the same session.
 | Strings | string scan |
 | Types / Structures | recovered structs, RTTI (`rtti scan`) |
 | Sections / Segments | `profile` sections |
-| Symbols / Signatures | FLIRT (`sig gen`/`--flirt`) — the WARP interoperability layer is a separate plugin outside this repository, so this engine backs no `.warp` panel |
+| Symbols / Signatures | byte-pattern signatures (`sig gen`/`--flirt`) |
 | Bookmarks / Annotations | project annotations |
 
 ### Code & graph (center)

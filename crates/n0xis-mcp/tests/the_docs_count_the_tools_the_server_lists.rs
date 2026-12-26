@@ -3,8 +3,8 @@
 
 //! **The documents count the tools the server lists.**
 //!
-//! `docs/COMMUNITY_ROADMAP.md` said `n0xis-mcp` has 25 tools while it listed 27:
-//! nothing compared them. This asks the server itself, over
+//! A document said `n0xis-mcp` has 25 tools while it listed 27: nothing
+//! compared them. `CONCEPT.md` is the one that states the number now. This asks the server itself, over
 //! `tools/list` as a client does, and fails where a document states another
 //! number or no longer states one.
 
@@ -64,5 +64,5 @@ fn stated(doc: &str, marker: &str) -> Vec<usize> {
 #[test]
 fn the_docs_count_the_tools_the_server_lists() {
     let n = listed();
-    assert_eq!(stated("docs/COMMUNITY_ROADMAP.md", "exposes"), vec![n], "docs/COMMUNITY_ROADMAP.md: the server lists {n} tools");
+    assert_eq!(stated("CONCEPT.md", "exposes"), vec![n], "CONCEPT.md: the server lists {n} tools");
 }
