@@ -32,6 +32,11 @@ const ARGS: [&str; 3] = ["rdi", "rsi", "rdx"];
 /// What the start of the printed text for an unreached block says.
 const UNREACHED: &str = "// no branch the engine read comes here: ";
 
+/// What stands before a name no line gives a value: here a register the block
+/// reads and does not write. The name after it is what is compared; any other
+/// mark, as on a register a call may have changed, is a wrong answer.
+const SET_BY_NO_LINE: &str = "/*set by no line*/";
+
 fn n0xis_exe() -> PathBuf {
     env!("CARGO_BIN_EXE_n0xis").into()
 }
@@ -224,6 +229,7 @@ fn printed_calls(pseudo: &[String]) -> Vec<(Option<(u64, bool)>, Vec<String>)> {
     let mut block: Option<(u64, bool)> = None;
     let mut assigned: Vec<(String, String)> = Vec::new();
     for line in pseudo {
+        let line = line.replace(SET_BY_NO_LINE, "");
         let s = line.trim();
         if let Some(at) = s.strip_prefix(UNREACHED) {
             block = number(at.trim()).map(|a| (a as u64, true));
@@ -273,6 +279,19 @@ fn printed_calls(pseudo: &[String]) -> Vec<(Option<(u64, bool)>, Vec<String>)> {
         }
     }
     out
+}
+
+/// The mark of a name no line sets is read through; the register after it is still compared, and another mark is not
+/// read through.
+#[test]
+fn the_register_behind_the_mark_is_the_one_compared() {
+    let body = [format!("{UNREACHED}0x10"), format!("rax.1 = sink({SET_BY_NO_LINE}r14.6, *(uint64_t*)&{SET_BY_NO_LINE}r14.6->field_0x8, /*call-clobbered*/rcx.2);")];
+    let calls = printed_calls(&body);
+    let [(Some((0x10, true)), args)] = &calls[..] else { panic!("{calls:?}") };
+    let is = |arg: Arg, k: usize| says(&arg, &args[k], true);
+    assert!(is(Arg::In("r14".into()), 0) && !is(Arg::In("r15".into()), 0), "{args:?}");
+    assert!(is(Arg::Load("r14".into(), 8), 1) && !is(Arg::Load("rbp".into(), 8), 1) && !is(Arg::Load("r14".into(), 16), 1), "{args:?}");
+    assert!(!is(Arg::In("rcx".into()), 2), "{args:?}");
 }
 
 #[test]
