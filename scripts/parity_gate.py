@@ -9,7 +9,7 @@ this" sets, and switch/jump-table case resolution.
 
 Not a byte-for-byte diff — v0 and v1 use different JSON schemas and
 disassembly formatters (NASM vs Intel syntax), so this compares structure and
-content, not raw text. See ROADMAP.md Phase 2 "Exit test (parity gate)".
+content, not raw text. See docs/HISTORY.md Phase 2 "Exit test (parity gate)".
 
 Usage:
     python scripts/parity_gate.py --v0 <path> --v1 <path> --target <PE>
@@ -145,7 +145,7 @@ def main() -> None:
             # to fix) and its "inside the current function" sanity filter can
             # under-resolve to an empty list where v1 correctly succeeds.
             # Both directions are documented, known-better-in-v1 divergences,
-            # not parity failures — see ROADMAP.md's switch-resolution entry.
+            # not parity failures — see docs/HISTORY.md's switch-resolution entry.
             c0 = {hx(c) for c in sw0.get("cases", [])}
             c1 = {hx(c) for c in sw1.get("cases", [])}
             agree = bool(c0 & c1) if (c0 and c1) else (not c0 and not c1)

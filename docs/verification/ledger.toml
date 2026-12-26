@@ -8,7 +8,7 @@
 #   built             built and tested against itself only: not verified
 #   false             known to give a wrong answer: a recorded defect, with how it was measured
 #
-# ROADMAP.md's ✅ means built. An item is verified only where it carries `[ledger: <id>]`.
+# A ✅ in docs/HISTORY.md means built. An item is verified only where it carries `[ledger: <id>]`.
 # `python3 scripts/check_ledger.py <gate log dir>` checks this file; the gate runs it last.
 
 [[claim]]

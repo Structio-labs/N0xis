@@ -1,7 +1,7 @@
 name: docs
 
 # The documentation site is built from the same Markdown the repository already
-# carries (README, CONCEPT, ROADMAP, docs/*), projected into mdBook pages by
+# carries (the pages listed in scripts/build_book.py), projected into mdBook pages by
 # scripts/build_book.py. It therefore cannot drift from the repo the way a wiki
 # does: every deploy regenerates every page from the canonical file.
 #

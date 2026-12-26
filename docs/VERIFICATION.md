@@ -5,7 +5,7 @@ cases, and what is still open**, so a proven claim, a wrong answer, an open gap 
 thing never claimed are all visible together. [README.md](../README.md) states the
 numbers of the next section and [SUPPORT.md](SUPPORT.md) the support tables; each is here with its method and its
 date. Where one of them and this file disagree, this file is the measurement and the other
-sentence is the one to fix. `ROADMAP.md` keeps the history of how each number was
+sentence is the one to fix. [HISTORY.md](HISTORY.md) keeps how each number was
 reached, so a figure there older than the date beside it here is history, not the
 current state. The discipline behind it is in [oracle/README.md](../oracle/README.md).
 
@@ -325,7 +325,7 @@ The count in the README: of these 27 rows, 2 were not measured, and 2 were check
 only against what n0xis itself wrote, `table add`/`show` (its store) and
 `patch list`/`show` (its journal), which is not evidence; that leaves 23. 19 matched
 their source, and 4 did not: `scan aob` on the default region set, `scan dissect`, the
-`provenance trace` context, and the `table pin` refusal. The live entry of SUPPORT.md names
+`provenance trace` context, and the `table pin` refusal. The live entry of SUPPORT.md of that day named
 these four and one more, the loop head `provenance trace` gives as the function on some
 builds, which was measured on `examples/config-demo` (below), not among the 23. The
 second pass re-measured 17 on its own target and refuted none; it pinned the provenance
@@ -443,7 +443,7 @@ build; the new one is `emu_h_lvl1` in `.symtab`, called by a `bl` the old sweep 
 AArch64 builds it is unchanged (136).
 
 **x86 did not change where it was right.** The 495 images of the format-seam corpus, recorded
-with both builds by `private/seam-2026-10/record.py` (`function discover`, `xref to` on two
+with both builds by a script that is not in the repository (`function discover`, `xref to` on two
 functions, and the rest of its commands): 0 differences. The sweep listing itself, on the 478
 x86 images of that corpus with at most 16 MiB of code (four larger ones not listed): the same
 on 476; on two 64-bit DLLs (Wine's `msvcr100.dll` and `msvcr71.dll`) 80 and 69 instructions
@@ -2125,7 +2125,7 @@ second instrument. Engine `n0xis-0.3.5` (the wasm preview build), sha256
 `da8b1dc53326ca3bc54fc996843232d6fb6891cd684f86a0ec29a2a539529fa7`. **Only the first transformation
 is measured: junk bytes after unconditional transfers.** The rest (opaque predicates, flattening,
 string encryption, computed-table calls, overlapping instructions, lying tables, a packer stub),
-WebAssembly, combinations, and the owner's projects are **not measured here** — stated as absences
+WebAssembly, combinations, and private projects are **not measured here** — stated as absences
 below.
 
 **Method.** The transformation runs on the assembly the compiler emits, where symbols are still
@@ -2183,8 +2183,8 @@ tables are `oracle/obfuscation/results/doc-tables.md`, regenerated with the engi
   this non-PIC build — a true positive of the rule, a false alarm for "obfuscation". Neither moved
   materially under junk.
 - *AArch64 is immune by construction.* Fixed-width 32-bit instructions mean a dead aligned word
-  desynchronises nothing; `disasm` wrong is 0 there. Junk-after-transfer is a variable-length-ISA
-  attack. Recorded so the zero is understood, not mistaken for a pass of a test that was never run.
+  desynchronises nothing; `disasm` wrong is 0 there. Junk-after-transfer only works on a
+  variable-length ISA. Recorded so the zero is understood, not mistaken for a pass of a test that was never run.
 - *`xref` gains fictitious call edges from the junk.* The `0xe8` read as `call`, and desynced
   decodes, produce confident call references the program does not have: 4 and 5 on x86-64 Lua (0.5,
   1.0), 7 and 9 on i686 Lua, 0 on `calib` and 0 in every baseline — all silent. Example (x86-64 Lua):
@@ -2238,7 +2238,7 @@ the instruction's own address.
 **Not measured (absences, not results).** Opaque predicates, control-flow flattening, string
 encryption, computed-table calls, overlapping instructions, lying tables (fake/removed unwind
 entries, false function symbols and sizes, renamed exports; measured in the next section), a packer stub (and `upx`, not installed);
-WebAssembly including a forged name section; combinations; copies of the owner's projects (held out
+WebAssembly including a forged name section; combinations; copies of private projects (held out
 until their measurement is done). The harness registers one transformation at a time; `junk` and the
 `none` baseline are the only ones built.
 
@@ -2474,9 +2474,9 @@ executable. `.eh_frame_hdr` is rebuilt to agree and nothing independent read it 
 these programs nor the engine reads it. Whether a `decomp` body is semantically right on any function the lie
 did not cut. Any compiler but gcc at `-O1`, and any program but these two: nothing here was tuned against, and
 nothing was fixed. The engine's `ir deobfuscate` was not run on lying tables; they are not in the code it reads.
-Copies of the owner's projects, which wait for a later word.
+Copies of private projects, which wait for a later word.
 
-### The three numbers the README quotes
+### Three numbers of October 2026: the decoder, live operations, the decompiler
 
 1. **The decoder: 10 498 instructions on 10 images, every difference a documented
    alias.** The formats table's disasm column: 425 + 3 483 + 462 + 3 598 + 287 + 425 +
@@ -2578,7 +2578,9 @@ A live process:
 - `provenance trace`'s `function_va` on `examples/config-demo`: the function's start on
   gcc `-O2`, but the loop head on clang `-O2` (`decrypt_config` at `0x1190`, answered
   `0x11b0`) and gcc `-O1` (`0x11ab`, answered `0x11e0`), with no note; on clang the
-  context leaves out the key update. The store itself was right on all three.
+  context leaves out the key update. The store itself was right on all three. Measured
+  2026-10-20. Again on 2026-12-26: the function's start on all three builds, against `nm`;
+  the context on clang still leaves out the key update.
 
 Missed, answered `ok` with less: without unwind tables, the methods reached only
 through vtables (10 or 11 per image), the MSVC-ABI entry point (3 images) and all but 4
@@ -2659,9 +2661,146 @@ them.
 | `decomp pseudo` on an address in a section without code answered `ok` with no note, where `disasm` adds one (measured 2026-10-05) | both carry the one statement `disasm` made, from one rule at the front door; found so on re-measuring 2026-11-15 (when that changed was not established), where the claims audit had recorded it still open because its pattern did not match the statement's words | `an_address_outside_code_says_so.rs` against the section flags `readelf` recorded, [ledger: audit.decomp-data-address] |
 | A PE section covered the larger of its `VirtualSize` and `SizeOfRawData`, so the file's padding to `FileAlignment` was read as the section's: `disasm` decoded it as `add [rax],al` (44 on one DLL, 2026-10-20), and `strings` and `function discover` read it | a section is its `VirtualSize` (its `SizeOfRawData` where that is 0), file bytes are served to the smaller of the two and zeros past them, as the loader maps it, in one place for the PE reader and `profile`; on 38 PEs only `scanned_bytes` and `profile`'s `image_end` moved, each by the bytes past `VirtualSize` | `a_pe_section_is_its_virtual_size.rs` against `llvm-readobj` and `objdump`, [ledger: disasm.past-virtual-size] |
 
-The narrative behind each row, with every caveat, is in `ROADMAP.md`; the number is
+The narrative behind each row, with every caveat, is in [HISTORY.md](HISTORY.md); the number is
 here. If a README sentence and a row here disagree, the row is the measurement and the
 sentence is stale.
+
+## Every command, and what its answer was checked against
+
+One row per command: the source its answer was checked against, which is never this tool. A row that says
+**not checkable here** says why. **Windows only** means the command refuses on Linux with that reason, and was
+measured on Windows. A row says how a command was checked, not that every answer it gives is right: the wrong ones
+known are below, under Open. A new command gets its row with its first commit, and
+`crates/n0xis-cli/tests/docs_match_binary.rs` fails without it.
+
+| command | category | checked against |
+| --- | --- | --- |
+| `doctor` | Environment & project | the machine and the manifest |
+| `update` | Environment & project | a planted server over real TLS with planted manifests and a key made for the test (`crates/n0xis-update/tests/planted.rs`); the real binary replaced and rolled back, confirmed by `--version` of the file on disk, on Linux and under Wine (`scripts/update_e2e.py`) |
+| `licenses` | Environment & project | the program itself: each library whose source path it holds (65 of them, from its panic locations) is in the list, and `cargo tree` for both released targets names no other |
+| `config get` | Environment & project | the file itself, and what a run does with it (`crates/n0xis-update/tests/settings.rs`, `crates/n0xis-cli/tests/update_door.rs`) |
+| `feedback` | Environment & project | planted paths, names, strings and addresses searched for in the report of the real binary run inside a project that analysed them, calibrated by planting each leak (`crates/n0xis-cli/tests/feedback_holds_nothing_of_the_target.rs`); the report posted and stored compared byte for byte with the one shown, through a manifest signed by a key made for the test, real TLS and the real receiver, its digests checked by `sha256sum` (`crates/n0xis-feedback-receiver/tests/the_path_of_a_report.rs`) |
+| `config set` | Environment & project | the file itself, and what a run does with it (`crates/n0xis-update/tests/settings.rs`, `crates/n0xis-cli/tests/update_door.rs`) |
+| `profile` | Environment & project | objdump and the raw PE header |
+| `guide` | Environment & project | the binary's own command tree (a test fails the build on drift) |
+| `init` | Environment & project | the filesystem |
+| `project info` | Environment & project | the store on disk |
+| `project cache` | Environment & project | planted cache files of known size, and the user's names left byte-identical by a clear |
+| `process ps` | Environment & project | `/proc` |
+| `capability list` | Environment & project | the registry, and a registered plugin appearing in it |
+| `capability run` | Environment & project | the CLI's own answer, byte-identical on five capabilities |
+| `remote-serve` | Environment & project | a local read of the same bytes — identical, and the bytes are an ELF magic |
+| `bundle list` | Script & asset archives | the type hashes themselves — `murmur64a("timpani_bank")` computed here is the hash it reports, bit for bit |
+| `bundle extract` | Script & asset archives | the extracted files, read by another program — 165 of 165 begin with the LuaJIT bytecode magic |
+| `bundle repack` | Script & asset archives | **not checkable here** — needs a real engine archive to write back into |
+| `lua disasm` | Script & asset archives | LuaJIT's own `-bl` listing — 4 of 4 prototypes, identical opcode sequences |
+| `lua patch` | Script & asset archives | LuaJIT's own listing after the patch — exactly one byte changed, `ADDVV` became `SUBVV` |
+| `lua strings` | Script & asset archives | a live LuaJIT process — all eleven planted strings, none invented |
+| `lua table` | Script & asset archives | the addresses the script printed for its own tables |
+| `lua combo` | Script & asset archives | the array the script built, in source order |
+| `lua seedscan` | Script & asset archives | the seed planted at the address the script printed |
+| `il2cpp import` | IL2CPP managed layer | a dump of known addresses — VA, RVA and neither, all three decided right |
+| `il2cpp symbols` | IL2CPP managed layer | the names, addresses and signatures that went in |
+| `il2cpp metadata` | IL2CPP managed layer | an independent parse of the same blob — version 24, 18 244 literals from the table's own size, first five identical |
+| `il2cpp icalls` | IL2CPP managed layer | an independent PE parse — the string at each reported name address is the name reported |
+| `il2cpp obj` | IL2CPP managed layer | **not checkable here** — needs a running IL2CPP runtime |
+| `il2cpp classes` | IL2CPP managed layer | **not checkable here** — needs a running IL2CPP runtime |
+| `mem read` | Live memory | `/proc/<pid>/mem` — byte-identical (re-checked) |
+| `mem span` | Live memory | `readelf -SW` and `llvm-readobj --sections` on an ELF and a PE fixture — every stretch and every gap where those tables put them, bytes identical to the files' own; and a live process that unmapped the middle of three pages it filled — both stretches, the hole skipped, the bytes it wrote |
+| `mem write` | Live memory | `/proc/<pid>/mem` — the four bytes it reported writing are the four bytes there |
+| `mem map` | Live memory | `/proc/<pid>/maps` — every region, none missing (re-checked) |
+| `patch dry-run` | Live memory | `/proc/<pid>/mem` before and after — the current bytes it reports are the ELF's, and memory is unchanged |
+| `patch apply` | Live memory | the target's own execution — patched a function to `return 59` and the value it publishes froze at 59 |
+| `patch list` | Live memory | the record on disk, read by another program |
+| `patch show` | Live memory | the record on disk — and the status it flipped to `undone` after the undo |
+| `patch undo` | Live memory | `/proc/<pid>/mem` — restored byte-for-byte to the ELF's original, and the target resumed counting by seven |
+| `patch detour` | Live memory | **Windows only** — refuses on Linux saying so; measured on Windows in the earlier pass |
+| `selection save` | Live memory | the store on disk, read by another program |
+| `selection list` | Live memory | the store on disk, read by another program |
+| `selection show` | Live memory | the store on disk, read by another program |
+| `selection clear` | Live memory | the store on disk — empty after, not merely reported empty |
+| `dump save` | Live memory | the file it names, read by another program |
+| `dump list` | Live memory | the dump store's own directory listing |
+| `dump show` | Live memory | the file on disk — same bytes |
+| `dump rm` | Live memory | the directory listing after — the file is gone |
+| `debug await-hit` | Live memory | DWARF for the address, and the argument register at the hit carries a value the target published |
+| `debug watch` | Live memory | `objdump` + DWARF — the trap lands one instruction past the store, and a register holds the address the target printed |
+| `debug attach` | Live memory | the kernel — a pid it may not trace is refused with the errno, not claimed |
+| `scan value` | Live memory | the address the target printed for that variable (re-checked) |
+| `scan filter` | Live memory | an independent write through `/proc/<pid>/mem` — `changed` kept exactly that address |
+| `scan aob` | Live memory | the address the target printed (re-checked) |
+| `scan pointer-path` | Live memory | the address the target printed for its pointer slot — the first path is that slot, dereferenced once |
+| `scan dissect` | Live memory | a layout known from its own source — 1 of 6 fields right, 5 of 6 after the alignment fix |
+| `scan group` | Live memory | the address the target printed — one hit, at the right two offsets |
+| `table add` | Live memory | the entry store on disk, holding the address the target printed |
+| `table list` | Live memory | the entry store on disk |
+| `table show` | Live memory | the entry store on disk |
+| `table rm` | Live memory | the table after — the entry is gone, not merely reported gone |
+| `table pin` | Live memory | **Windows only** — refuses on Linux saying so; measured on Windows in the earlier pass |
+| `stack backtrace` | Other | `eu-stack` — six frames, same addresses in order |
+| `aot symbols` | Other | known C# source, and 2 128 of 2 128 RVAs against an independent unwind reader |
+| `serve` | Other | the CLI's own answer to the same four queries |
+| `plugin add` | Provenance, annotations & snapshots | the registry, and the plugin actually spawned |
+| `plugin list` | Provenance, annotations & snapshots | what was registered |
+| `plugin rm` | Provenance, annotations & snapshots | the registry shrinking back |
+| `provenance trace` | Provenance, annotations & snapshots | `objdump` + DWARF — it named the instruction *after* the writer; fixed and re-measured |
+| `annotate name` | Provenance, annotations & snapshots | the rendered signature |
+| `annotate type` | Provenance, annotations & snapshots | the stored note, read back |
+| `annotate comment` | Provenance, annotations & snapshots | the rendered output |
+| `annotate var` | Provenance, annotations & snapshots | the renamed local in the body |
+| `annotate vartype` | Provenance, annotations & snapshots | DWARF field names in the body |
+| `annotate bookmark` | Provenance, annotations & snapshots | the stored record |
+| `annotate show` | Provenance, annotations & snapshots | what was written |
+| `annotate list` | Provenance, annotations & snapshots | the count before and after |
+| `annotate rm` | Provenance, annotations & snapshots | the store |
+| `annotate bind` | Provenance, annotations & snapshots | the store before and after, and another image's names |
+| `snapshot dump` | Provenance, annotations & snapshots | a live process — byte-identical over the whole capture |
+| `snapshot info` | Provenance, annotations & snapshots | the modules `/proc` lists |
+| `snapshot list` | Provenance, annotations & snapshots | the file on disk |
+| `concept grep` | Spec-first method tooling | `grep -o` — every per-term count |
+| `locate by-transition` | Spec-first method tooling | the address the target printed for the value it changes |
+| `input probe` | Spec-first method tooling | **Windows only** — refuses on Linux saying so; measured on Windows in the earlier pass |
+| `const identify` | Spec-first method tooling | the published definition of each constant |
+| `bindings list` | Spec-first method tooling | the symbol table — 4 of 4 name/address pairs |
+| `sig validate` | Spec-first method tooling | a known invariant set, and both refusal reasons |
+| `sig gen` | Spec-first method tooling | `nm` on the unstripped binary — 10 of 10 names correct in a stripped copy |
+| `module list` | Static analysis & decompilation | the file's own header (base, size, path) |
+| `imports` | Static analysis & decompilation | `llvm-readobj` on the committed images `crates/n0xis-cli/tests/fixtures/imports/fixtures.txt` lists, among them three planted for it (a PE32 importing by name and by ordinal only, and the library it imports from; a shared object needing libm then libc, importing from each by a versioned name): a PE's descriptors, names, ordinals and slots against `--coff-imports`; an ELF's libraries in `DT_NEEDED` order against `--dynamic-table` and `--needed-libs`, its undefined dynamic symbols against `--dyn-syms`, their libraries against `--version-info`, their slots against `--relocations`, and its x86-64 PLT stubs against `llvm-objdump`'s names; on the other ELF machines the engine reads no stubs and llvm-objdump names some, recorded as a gap |
+| `why` | Static analysis & decompilation | planted images in which one rule alone can produce each start (unwind table, call, prologue, gap sweep, after a declared end) and one start five sources find, asserted whole; on 80 images (`oracle/sysv.c` built by gcc and by both mingw targets, 75 from the seam corpus, libz, a committed module), 228 506 claims against GNU `objdump --dwarf=frames` (FDE starts and ends), `llvm-readobj --unwind` (`.pdata`), `--coff-exports`, `llvm-nm` and `-D` (`.symtab`, `.dynsym`, `st_size`) and `wasm-objdump` (bodies, exports, names) — 0 wrong; the rule sources (`call_target`, `prologue`, `gap_sweep`, `after_declared_end`) only on the planted images |
+| `contradictions` | Static analysis & decompilation | planted images, each answer asserted whole: an ELF from assembly with one start of two stated ends, one FDE reaching past another's start and one address `.symtab` and `.dynsym` name apart (each once); an ELF whose own FDEs and symbols state three ends for one start; a module whose name section and export name one function apart and whose data segment lies past its memory; the PDB fixture with one `.pdata` end moved against its PDB's length; the contested-slot ELF; two renames as overrides. On 535 images (the seam corpus's 495 and 30 modules, `oracle/sysv.c` by gcc and both mingw targets, the PDB fixture as built and planted, libz, the planted ones) every reported contradiction and every one the tables hold, against GNU `objdump --dwarf=frames` (FDEs), `readelf -sW` (`st_size`, `.symtab` and `.dynsym` names), `llvm-readobj --unwind`, `-r` and `--sections`, `llvm-pdbutil` (procedure lengths) and `wasm-objdump` (bodies, names, exports, data segments) — 0 wrong, 0 missed; not checked: a PE's names (no image here has both a PDB and exports), RTTI, signature and managed names, one module `wasm-objdump` cannot read |
+| `disasm` | Static analysis & decompilation | objdump — 1 200 instructions, every address and length |
+| `ir build` | Static analysis & decompilation | objdump's decode + the compiler's DWARF extents |
+| `ir explain` | Static analysis & decompilation | the frame and callsites of a function of known source |
+| `ir dot` | Static analysis & decompilation | the graph `ir build` reports — same blocks, same edges, three functions |
+| `ir slice` | Static analysis & decompilation | the source: both calls and the three moves that compute the value |
+| `ir manifest` | Static analysis & decompilation | per-function metrics over a known image; ranks the names an imported index supplies |
+| `ir value-set` | Static analysis & decompilation | objdump — every set it states is the immediate the code loads |
+| `ir deobfuscate` | Static analysis & decompilation | hand-assembled junk and an opaque predicate; both named with their reason |
+| `function discover` | Static analysis & decompilation | the image's own `.pdata` read in Python, and DWARF — 61 of 61, exact extents |
+| `function trace` | Static analysis & decompilation | the call graph the source declares |
+| `function noreturn` | Static analysis & decompilation | objdump — 181 of 181 contain no `ret` |
+| `function summary` | Static analysis & decompilation | DWARF — 10 of 14 arities, 13 of 14 return-presences |
+| `function typeflow` | Static analysis & decompilation | the symbol table — 4 exact class names, 1 base class, 2 unnamed, 0 wrong |
+| `function layout` | Static analysis & decompilation | DWARF — 4 field offsets of 4, 4 sizes of 4 |
+| `function eh` | Static analysis & decompilation | an independent Python unwind reader — identical set on five images |
+| `decomp pseudo` | Static analysis & decompilation | the source, and a second decompiler over 200 functions |
+| `xref to` | Static analysis & decompilation | objdump — 1 444 of 1 444 call targets on PE, 400 of 400 on ELF |
+| `xref from` | Static analysis & decompilation | objdump, at instruction level |
+| `xref string` | Static analysis & decompilation | objdump — four literals at the exact `lea` sites the source predicts |
+| `strings` | Static analysis & decompilation | `nm` and `readelf` on a fixture whose strings are planted — each at its symbol's address, in its encoding, and the one too short left out; binutils `strings` (`-e s` and `-e l`) on four system images — 15 304 of its strings compared (14 UTF-16), every one inside one of ours, every ASCII one of ours, cut at line breaks, exactly one of its; an independent disassembler's string search on five ELF and PE images — 22 822 of its strings each inside one of ours, our 20 371 ASCII strings each exactly one of its. Text past ASCII has no oracle |
+| `symbols add` | Static analysis & decompilation | a PE and PDB built here from known source: kept at `<name>/<GUID><age>/<name>`, the key a vendor's symbol server answered to for five system DLLs' PDBs; a copy of the image with one byte of its CodeView GUID, or its age, changed is refused (`pdb-mismatch`); a kept PDB names and bounds the static function only its module stream holds |
+| `rtti scan` | Static analysis & decompilation | the image's own type-descriptor strings — 97 of 97, none invented |
+| `analyze` | Static analysis & decompilation | the counts every other reader gives for the same image |
+| `find` | Static analysis & decompilation | the byte offsets computed in Python and DWARF |
+| `type struct` | Static analysis & decompilation | DWARF — seven fields round-trip and reach the rendered body |
+| `type enum` | Static analysis & decompilation | the source's four members round-trip |
+| `type list` | Static analysis & decompilation | what was stored |
+| `type rm` | Static analysis & decompilation | the store, before and after |
+| `diff functions` | Static analysis & decompilation | two builds differing in one function — exactly that one differs |
+| `ui locate` | UI-layer localization | a planted element of known geometry, and a rect that must not match |
+| `ui windows` | UI-layer localization | the display itself — taskbar 60px at 125% scaling |
+| `ui screenshot` | UI-layer localization | the window's own client rect, and the image opened and looked at |
+| `ui focus` | UI-layer localization | `GetForegroundWindow()` in the interactive session |
 
 ## Open
 
@@ -2669,8 +2808,8 @@ sentence is stale.
 | --- | --- | --- |
 | AArch64 **lift `-O0`** | Unmeasured: `-O0` reproduced 0 of 240 because stack stores are not lifted; the "526 of 960" figure rests on `-O1/-O2/-Os` only. Not "55% coverage" of AArch64 generally. | AArch64 lift oracle |
 | AArch64 extending-register add | The dominant remaining `Unlifted` at optimised levels (`add x0, x0, w2, uxth`). | AArch64 lift oracle |
-| Functions a PDB names that discovery misses | Measured 2026-10-04 on the same four DLLs: 41 / 14 / 20 / 10 function publics found by neither discovery mode. Not yet triaged: each is either a missed function or a public flagged as code that does not start a function. | PDB oracle, ROADMAP gap-closing item 1 |
-| `provenance trace` names neither the function nor the global | Measured 2026-10-05 on Linux with `examples/config-demo` built `-O2 -g`: the write's address, the instruction (`objdump`: the byte store at `decrypt_config+0x36`) and the containing function are right, but `function_name` is `null` and the statements read `*(uint8_t*)((rdi.1 + v2)) = …`, although the ELF's symbol table names `config` and `decrypt_config`. The README says so beside its example. Re-measured 2026-10-20 on three builds of the same source: the store is right on all three, the function only on gcc `-O2`; clang `-O2` and gcc `-O1` answer the loop head (listed under wrong answers above). | `nm` and `objdump` on the same binary |
+| Functions a PDB names that discovery misses | Measured 2026-10-04 on the same four DLLs: 41 / 14 / 20 / 10 function publics found by neither discovery mode. Not yet triaged: each is either a missed function or a public flagged as code that does not start a function. | PDB oracle, HISTORY.md, gap-closing item 1 |
+| `provenance trace` names neither the function nor the global | Measured 2026-10-05 on Linux with `examples/config-demo` built `-O2 -g`: the write's address, the instruction (`objdump`: the byte store at `decrypt_config+0x36`) and the containing function are right, but `function_name` is `null` and the statements read `*(uint8_t*)((rdi.1 + v2)) = …`, although the ELF's symbol table names `config` and `decrypt_config`. The README says so beside its example. Re-measured 2026-10-20 on three builds of the same source: the store is right on all three, the function only on gcc `-O2`; clang `-O2` and gcc `-O1` answer the loop head (listed under wrong answers above). On 2026-12-26 the function was right on all three; it is still not named. | `nm` and `objdump` on the same binary |
 | Data exports reach `sig gen` | Measured 2026-10-05: `named_functions()` still includes named exports outside executable sections, 4 814 of 152 546 across 123 images (9 on one x64 system DLL), so a data export can be fingerprinted as code. | Section flags of the image |
 | An ELF's headers read as unmapped | Measured 2026-10-05: `mem read --file` at the image base answers "not mapped", while the first `PT_LOAD` maps the ELF header and program headers there (`readelf -l`), and a PE image maps its headers. The ELF map follows sections, not segments; mapping the headers would make small constants in a position-independent image look like addresses, so it is left as is until the pointer checks that use the same map can be held apart. | `readelf -l` on the same file |
 | Disk caches of one function's decompilation across files of one name | Not measured. The `ir-cache` and `decomp-cache` keys are the source's label, the decoder and the function's own bytes, so two files of one name sharing one project, with an identical function at one address but different callees or names around it, could share an entry. Within a project made per target (as the GUI makes them) it cannot arise. | A test with two such files and one project |

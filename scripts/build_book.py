@@ -50,8 +50,9 @@ class Page:
 
 
 # Order is the reading order in the sidebar. A page absent from this list is
-# absent from the site — MAP.md (an Obsidian navigation hub, replaced here by
-# SUMMARY.md) and the internal phase briefs are deliberately not published.
+# absent from the site — MAP.md (a navigation page, replaced here by
+# SUMMARY.md), docs/HISTORY.md and the design documents are deliberately not
+# published; links to them go to GitHub.
 PAGES: tuple[Page, ...] = (
     Page(
         "README.md",
@@ -91,9 +92,9 @@ PAGES: tuple[Page, ...] = (
     Page(
         "ROADMAP.md",
         "roadmap",
-        "Roadmap & build history",
-        "Phase-by-phase history of how N0xis was built, what is verified against "
-        "real targets, and the analysis capabilities that remain unbuilt.",
+        "Roadmap",
+        "What is being worked on in N0xis, what comes next, and the list of what "
+        "is open.",
     ),
     Page(
         "CHANGELOG.md",

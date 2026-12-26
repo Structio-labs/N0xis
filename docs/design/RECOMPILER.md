@@ -2,11 +2,11 @@
 
 **Status: Accepted 2026-10-19 (the open decisions are decided in §6). Nothing here is built
 yet.**
-Expands ROADMAP gap-closing item 11. Depends on [`ISA_AND_LIFT.md`](ISA_AND_LIFT.md) (an
+Expands gap-closing item 11 of [`HISTORY.md`](../HISTORY.md). Depends on [`ISA_AND_LIFT.md`](ISA_AND_LIFT.md) (an
 exact lift) and [`IMAGE_FORMATS.md`](IMAGE_FORMATS.md) (every function entry, every import by
 library). A file reference by bare name is to `crates/n0xis-arch/src/`,
-`crates/n0xis-core/src/` or `crates/n0xis-core/tests/`; `ROADMAP.md` is at the repository
-root.
+`crates/n0xis-core/src/` or `crates/n0xis-core/tests/`; `HISTORY.md` is in
+`docs/`.
 
 ## 1. What it is and is not
 
@@ -91,7 +91,7 @@ A new crate, `n0xis-recomp`, a consumer of the pipeline like the CLI is:
   (`a32_memory_agrees_with_the_processor.rs:385, 420`,
   `a32_media_agrees_with_the_processor.rs:209, 238`); and the memory oracle avoids inputs that
   wrap (`a32_memory_agrees_with_the_processor.rs:28-35`). Nothing on AArch32 is checked
-  against a physical processor yet (`ROADMAP.md:1348-1349`).
+  against a physical processor yet (`HISTORY.md`, gap-closing item 3).
 - **C against the IR:** one C statement per IR statement is exact only where each emitted
   operation means in C what it means in the IR, and C leaves some undefined that the IR
   defines: a `uint32_t` shifted left by a count of 32 read at run time comes back unchanged
@@ -339,7 +339,7 @@ aarch64 cross compiler), zig 0.16.0 and qemu-arm 11.1.1.
      here writing FP control (then the execution state reduces to asserting the default mode
      at entry).
    - **When:** once A32 VFP decodes (ISA_AND_LIFT §6 step 3; today no VFP instruction decodes
-     on A32, `ROADMAP.md:1287-1288`), measured on qemu with the guest's CPU model named and
+     on A32, `HISTORY.md`, gap-closing item 3), measured on qemu with the guest's CPU model named and
      inputs at every boundary: NaN, signed zero, denormals, infinities, overflow, rounding
      ties. The A32 oracles run qemu with no `-cpu`
      (`a32_memory_agrees_with_the_processor.rs:385`,
@@ -381,7 +381,7 @@ aarch64 cross compiler), zig 0.16.0 and qemu-arm 11.1.1.
        to the clobber marker (`arm32.rs:1630-1642`), so the callee is never given its return
        address.
      - On A32 the link and the transfer can be different instructions
-       (`mov lr, pc; ldr pc, [rX]`, still sequential in the CFG, `ROADMAP.md:1336-1337`;
+       (`mov lr, pc; ldr pc, [rX]`, still sequential in the CFG, `HISTORY.md`, gap-closing item 3;
        ISA_AND_LIFT §4). A link field on `Call` would stay empty for that idiom or make the
        lift reach back across instructions.
    - **Would change it:** carrying these facts in the statements changing an existing
@@ -435,7 +435,7 @@ aarch64 cross compiler), zig 0.16.0 and qemu-arm 11.1.1.
        `Exact` variants in `n0xis-arch`, `microir.rs:372` and `arm64.rs:475`, describe a read
        set, not a lift). The syntactic walk alone admits forms known to be inexact: A32
        results are not held at 32 bits, so `add r0, r0, r12` with `r12 = 0xffffffff` gives
-       `0x1fffffffe` in emulation (`ROADMAP.md:1333-1336`), and the A32 memory oracle picks
+       `0x1fffffffe` in emulation (`HISTORY.md`, gap-closing item 3), and the A32 memory oracle picks
        inputs that never wrap (`a32_memory_agrees_with_the_processor.rs:28-35`), so it cannot
        certify those forms.
      - A table keyed by a classifier of its own would be a second classification of

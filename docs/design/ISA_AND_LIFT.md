@@ -7,8 +7,9 @@ than the trait, whose `decode` returns a `Result` and whose `lift` takes the ABI
 [`IMAGE_FORMATS.md`](IMAGE_FORMATS.md). It decides three things the code has been deciding
 case by case: who owns each decoder, what the micro-IR must be able to say, and one way to
 prove a decoder and a lift right that every ISA uses. A file under `crates/` is named alone
-where no other file there shares its name; `ROADMAP.md` and `CONCEPT.md` are at the
-repository root.
+where no other file there shares its name; `CONCEPT.md` is at the repository root and
+`HISTORY.md` in `docs/`. Line numbers are those of the day it was accepted; the names
+beside them are what to search for.
 
 ## 1. Why — what grew without a plan
 
@@ -230,7 +231,7 @@ changes a proposal above, it says so.
    - The held 32-bit A32 fix and its processor oracle land together or not at all, the fix
      rebased onto the tree, before the IR change. This is approved in principle; each
      expectation they change is still listed and checked against the processor when they
-     land. Until then ROADMAP keeps the class's scope "in emulation" (`ROADMAP.md:1333-1336`).
+     land. Until then the class stays open in emulation (`HISTORY.md`, gap-closing item 3).
 
    **Why.**
    - One expression's width is decided in several places today, and they disagree on a node
@@ -244,7 +245,7 @@ changes a proposal above, it says so.
      `mov eax, 0x1ff; shl rax, 53` folded at the literal's 32 bits to zero
      (`optimize.rs:217-234`).
    - The released A32 lift does not hold its results at 32 bits (v0.3.4 lifts `add` as a plain
-     `Binary`), so in emulation they carry past bit 31 (`ROADMAP.md:1333-1336`); holding the
+     `Binary`), so in emulation they carry past bit 31 (`HISTORY.md`, gap-closing item 3); holding the
      fix until the refactor is done would keep that class open for the whole refactor.
 
    **What would change it.** The migration measuring far larger than the lines grep finds in
@@ -304,7 +305,7 @@ changes a proposal above, it says so.
    - The crate refuses every coprocessor-10/11 word in both instruction sets (yaxpeax-arm
      0.5.0, `src/armv7.rs:3085-3088`, `:3194-3197`, `src/armv7/thumb.rs:4266-4293`), and a
      walk ends at the first word it cannot decode (`arm32.rs:1710-1726`). A SLEIGH backend
-     does not exist yet (ROADMAP gap-closing item 3), so waiting for one keeps every A32 and
+     does not exist yet (`HISTORY.md`, gap-closing item 3), so waiting for one keeps every A32 and
      Thumb walk stopping at the first floating-point instruction for an open-ended time.
    - The crate is the problem across most A32 classes, not one: the panic guard, the hint
      rewrite, the `mvn` operand drop and the text corrections are each a way around it

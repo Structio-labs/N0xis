@@ -304,7 +304,7 @@ fn both_front_doors_discover_the_same_functions() {
     );
 }
 
-/// Every command the binary has must appear in ROADMAP's verification table
+/// Every command the binary has must appear in the ledger's table of commands
 /// with what its answer was checked against.
 ///
 /// The table is the only checkable form of "all sixty closed": a count in a
@@ -313,17 +313,17 @@ fn both_front_doors_discover_the_same_functions() {
 /// decided on — which is exactly the state this whole pass existed to end.
 #[test]
 fn every_command_has_a_row_in_the_verification_table() {
-    let roadmap = std::fs::read_to_string(repo_root().join("ROADMAP.md")).expect("ROADMAP.md");
-    let table_start = roadmap
-        .find("#### Every command, and what its answer was checked against")
+    let ledger = read("docs/VERIFICATION.md");
+    let table_start = ledger
+        .find("\n## Every command, and what its answer was checked against")
         .expect("the verification table's heading");
     // Bounded to the table's own section. Searching to the end of the file
-    // would let an unrelated mention of a command elsewhere in ROADMAP stand
+    // would let an unrelated mention of a command elsewhere in the file stand
     // in for its row — which is how the first version of this guard passed
     // after the row it was calibrated with had been deleted.
-    let rest = &roadmap[table_start + 4..];
-    let table_end = rest.find("\n#### ").map_or(roadmap.len(), |i| table_start + 4 + i);
-    let table = &roadmap[table_start..table_end];
+    let rest = &ledger[table_start + 4..];
+    let table_end = rest.find("\n## ").map_or(ledger.len(), |i| table_start + 4 + i);
+    let table = &ledger[table_start..table_end];
     let mut missing = Vec::new();
     for cmd in leaf_commands() {
         if !table.contains(&format!("| `{cmd}` |")) {
@@ -332,7 +332,7 @@ fn every_command_has_a_row_in_the_verification_table() {
     }
     assert!(
         missing.is_empty(),
-        "{} command(s) have no row in ROADMAP's verification table: {missing:?}",
+        "{} command(s) have no row in docs/VERIFICATION.md's table of commands: {missing:?}",
         missing.len()
     );
 }
