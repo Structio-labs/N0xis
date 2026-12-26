@@ -1,0 +1,6 @@
+why = "an address a compiler keeps for the accesses of several paths is said to be passed to the call after them, and every register before it with it"
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::an_address_no_access_needed_is_the_calls"
+message = "an address kept across a branch is no argument for that"
+breaks = ["crates/n0xis-core/src/interface.rs: Values::new"]
