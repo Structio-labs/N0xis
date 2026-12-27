@@ -17,14 +17,14 @@
 //! observable behavior, and we don't have alias analysis yet (Phase 7+) to
 //! prove otherwise. Sound before pretty (CONCEPT §3 rule 6).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt, UnOp, UnliftedReads};
 use n0xis_contracts::Va;
 use serde::Serialize;
 
-use crate::demand::Returned;
+use crate::demand::{Returned, written_over};
 use crate::frame::{Base, FrameTarget, FrameView, Place, SlotRoles, overlap};
 use crate::ssa::{SsaArtifact, SsaBlock};
 use crate::{Ctx, CoreError, Pass};
@@ -457,16 +457,11 @@ fn unseen_bits_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp
 /// ([`crate::ssa::Defines`]). What a partial write keeps of a register a call left is
 /// nobody's value either, whoever reads it: `((/*call-clobbered*/ & ~0xff) | 0xff)`.
 pub(crate) fn drop_unseen_bits(blocks: &mut [SsaBlock], sp: Option<&'static str>, returned: Returned) {
-    let left: std::collections::HashSet<String> = blocks
-        .iter()
-        .flat_map(|b| &b.stmts)
-        .filter_map(|s| match &s.stmt {
-            MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => Some(dst.clone()),
-            _ => None,
-        })
-        .collect();
+    let mut kept = BTreeSet::new();
+    each_expr(blocks, &mut |e| kept.extend(written_over(e).map(|(v, _)| v)));
+    let left = crate::coalesce::left_by_calls(blocks, kept);
     let mut changed = !left.is_empty()
-        && for_each_block_expr_mut(blocks, |e| crate::demand::written_over(e, &|v| left.contains(v)));
+        && for_each_block_expr_mut(blocks, |e| written_over(e).filter(|(v, _)| left.contains(*v)).map(|(_, written)| written.clone()));
     let mut delta = Vec::new();
     for _ in 0..MAX_ROUNDS {
         if !unseen_bits_round(blocks, &mut delta, sp, returned) {
@@ -1566,6 +1561,17 @@ fn count_uses(blocks: &[SsaBlock]) -> HashMap<String, usize> {
         None => _ = counts.insert(name.to_string(), 1),
     });
     counts
+}
+
+/// Every expression the blocks read, the ones inside others among them.
+fn each_expr<'b>(blocks: &'b [SsaBlock], f: &mut impl FnMut(&'b MicroExpr)) {
+    fn walk<'b>(e: &'b MicroExpr, f: &mut impl FnMut(&'b MicroExpr)) {
+        f(e);
+        crate::typeinfer::expr_children(e).for_each(|inner| walk(inner, f));
+    }
+    for b in blocks {
+        b.stmts.iter().flat_map(|s| stmt_read_exprs(&s.stmt)).chain(&b.condition).for_each(|e| walk(e, f));
+    }
 }
 
 /// Every SSA name the blocks read. An unlifted instruction's reads are names, not

@@ -2591,6 +2591,31 @@ mod tests {
         assert!(text.contains("sub_1200(0x1)") && !text.contains("0xffffffffffffff00"), "{text}");
     }
 
+    /// The same where another call left it on each path, which is what `rcx` holds after
+    /// `if (c) a(); else b();`; and where one path brings what the caller passed, the rest of
+    /// the register is that on it, and is said.
+    #[test]
+    fn a_byte_written_over_what_calls_left_on_every_path_prints_as_the_byte() {
+        let text = |other_path: &dyn Fn(&mut Vec<u8>)| {
+            // test edx,edx; je else; call g; jmp over
+            let mut f = vec![0x85, 0xd2, 0x74, 0x07];
+            call(&mut f, G);
+            f.extend([0xeb, 0x05]);
+            // else: five bytes; over: mov cl,1; call h; ret
+            other_path(&mut f);
+            f.extend([0xb1, 0x01]);
+            call(&mut f, H);
+            f.push(0xc3);
+            // g: xor ecx,ecx; ret, h: mov rax,rcx; ret
+            body(&image(f, &[0x31, 0xc9, 0xc3], &[0x48, 0x89, 0xc8, 0xc3])).pseudo.join("\n")
+        };
+        let both = text(&|f| call(f, G));
+        assert!(both.contains("sub_1200(0x1)") && !both.contains("0xffffffffffffff00"), "{both}");
+        // nop dword ptr [rax+rax]
+        let one = text(&|f| f.extend([0x0f, 0x1f, 0x44, 0x00, 0x00]));
+        assert!(one.contains("0xffffffffffffff00"), "{one}");
+    }
+
     /// The same question, two calls down: `f` calls `g`, which only forwards to `h`.
     #[test]
     fn the_question_goes_down_through_a_function_that_only_passes_it_on() {

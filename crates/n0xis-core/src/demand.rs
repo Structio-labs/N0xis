@@ -496,15 +496,16 @@ fn partial_write<'e>(e: &'e MicroExpr, register: &str) -> Option<(&'e str, Bitse
     (root(x) == register).then_some((x.as_str(), maybe_ones(keep)?, written.as_ref()))
 }
 
-/// What `e` writes over part of a value `nobodys` says is no value.
-pub(crate) fn written_over(e: &MicroExpr, nobodys: &impl Fn(&str) -> bool) -> Option<MicroExpr> {
+/// Where `e` writes over part of a version and keeps the rest of it: the version, and
+/// what is written.
+pub(crate) fn written_over(e: &MicroExpr) -> Option<(&str, &MicroExpr)> {
     if let Some((MicroExpr::Var(kept), written, _)) = lane_merge(e) {
-        return nobodys(kept).then(|| written.clone());
+        return Some((kept, written));
     }
     let MicroExpr::Binary(BinOp::Or, old, written) = e else { return None };
     let MicroExpr::Binary(BinOp::And, x, keep) = old.as_ref() else { return None };
     let (MicroExpr::Var(x), MicroExpr::Const { .. }) = (x.as_ref(), keep.as_ref()) else { return None };
-    nobodys(x).then(|| written.as_ref().clone())
+    Some((x, written))
 }
 
 fn root(name: &str) -> &str {

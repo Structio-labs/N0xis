@@ -1,0 +1,14 @@
+diff --git a/crates/n0xis-core/src/coalesce.rs b/crates/n0xis-core/src/coalesce.rs
+--- a/crates/n0xis-core/src/coalesce.rs
++++ b/crates/n0xis-core/src/coalesce.rs
+@@ -549,8 +549,8 @@
+         while let Some(v) = next.pop() {
+             match joins.get(v) {
+                 _ if clobbered.contains(v) => {}
+-                Some(inputs) => next.extend(inputs.iter().filter(|i| seen.insert(i))),
+-                None => return false,
++                Some(inputs) if inputs.is_empty() => next.extend(inputs.iter().filter(|i| seen.insert(i))),
++                _ => return false,
+             }
+         }
+         true

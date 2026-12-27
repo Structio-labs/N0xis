@@ -513,17 +513,54 @@ pub(crate) struct Arrivals<'a> {
     pub results_in: &'a [&'a str],
 }
 
+/// The versions a call's clobber defines.
+fn clobbers(blocks: &[SsaBlock]) -> impl Iterator<Item = &str> {
+    blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match &s.stmt {
+        MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => Some(dst.as_str()),
+        _ => None,
+    })
+}
+
+/// Where a version takes the value of others: a phi, and a plain copy (a phi of one arm).
+fn joins(blocks: &[SsaBlock]) -> Vec<(&str, Vec<&str>)> {
+    blocks
+        .iter()
+        .flat_map(|b| {
+            let phis = b.phis.iter().filter(|p| !p.dst.is_empty() && !is_flags(&p.dst)).map(|p| (p.dst.as_str(), p.inputs.iter().map(|i| i.value.as_str()).collect()));
+            let copies = b.stmts.iter().filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value: MicroExpr::Var(src) } if !is_flags(dst) => Some((dst.as_str(), vec![src.as_str()])),
+                _ => None,
+            });
+            phis.chain(copies)
+        })
+        .collect()
+}
+
+/// Those of `asked` that hold only what calls left in their register, on every path: a
+/// call's clobber, and a join no value comes into.
+pub(crate) fn left_by_calls<'a>(blocks: &'a [SsaBlock], asked: BTreeSet<&'a str>) -> HashSet<String> {
+    if asked.is_empty() {
+        return HashSet::new();
+    }
+    let clobbered: HashSet<&str> = clobbers(blocks).collect();
+    let joins: HashMap<&str, Vec<&str>> = if clobbered.is_empty() { HashMap::new() } else { joins(blocks).into_iter().collect() };
+    let left = |v: &str| {
+        let (mut seen, mut next) = (HashSet::from([v]), vec![v]);
+        while let Some(v) = next.pop() {
+            match joins.get(v) {
+                _ if clobbered.contains(v) => {}
+                Some(inputs) => next.extend(inputs.iter().filter(|i| seen.insert(i))),
+                None => return false,
+            }
+        }
+        true
+    };
+    asked.into_iter().filter(|v| left(v)).map(str::to_string).collect()
+}
+
 impl Unset {
     fn of(blocks: &[SsaBlock], arrivals: &Arrivals) -> Self {
-        let clobbered: HashSet<&str> = blocks
-            .iter()
-            .flat_map(|b| &b.stmts)
-            .filter_map(|s| match &s.stmt {
-                MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } if u == n0xis_arch::CALL_CLOBBER => Some(dst.as_str()),
-                _ => None,
-            })
-            .filter(|v| !arrivals.results_in.contains(&v.split('.').next().unwrap_or(v)))
-            .collect();
+        let clobbered: HashSet<&str> = clobbers(blocks).filter(|v| !arrivals.results_in.contains(&v.split('.').next().unwrap_or(v))).collect();
         let leaf = |v: &str| -> Option<Nothing> {
             if clobbered.contains(v) {
                 Some(Nothing::Clobbered)
@@ -533,19 +570,7 @@ impl Unset {
                 None
             }
         };
-        // Where a version takes the value of others: a phi, and a plain copy
-        // (a phi of one arm).
-        let joins: Vec<(&str, Vec<&str>)> = blocks
-            .iter()
-            .flat_map(|b| {
-                let phis = b.phis.iter().filter(|p| !p.dst.is_empty() && !is_flags(&p.dst)).map(|p| (p.dst.as_str(), p.inputs.iter().map(|i| i.value.as_str()).collect()));
-                let copies = b.stmts.iter().filter_map(|s| match &s.stmt {
-                    MicroStmt::Assign { dst, value: MicroExpr::Var(src) } if !is_flags(dst) => Some((dst.as_str(), vec![src.as_str()])),
-                    _ => None,
-                });
-                phis.chain(copies)
-            })
-            .collect();
+        let joins = joins(blocks);
         // A join holds nothing when none of its inputs holds anything. Loops make
         // this a greatest fixed point: every join starts as holding nothing, and
         // one input with a value (a statement's, a parameter's, a join's that
