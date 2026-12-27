@@ -256,7 +256,9 @@ pub(crate) fn ctor_class_in(symbol: &str) -> Option<String> {
 /// The name half of [`ctor_class_in`], split out so the rule is testable without a
 /// binary: is `qualified` the name of a constructor or destructor, and of what?
 pub(crate) fn ctor_class_of(qualified: &str) -> Option<&str> {
-    let (class, method) = qualified.rsplit_once("::")?;
+    // Cut outside template arguments: the last `::` of `Map::put<ns::tuple<int>, ns::tuple<> >`
+    // is in them, and what is around it repeats itself as a constructor does.
+    let (class, method) = crate::demangle::last_scope(qualified)?;
     if class.is_empty() {
         return None;
     }
@@ -1053,6 +1055,7 @@ mod tests {
         assert_eq!(ctor_class_of("Callback<void run(int)::{lambda()#4}>::~Callback"), Some("Callback<void run(int)::{lambda()#4}>"), "a `::` of a template argument is not the class's");
         assert_eq!(ctor_class_of("QPixmap::isNull"), None, "an ordinary method is not a constructor");
         assert_eq!(ctor_class_of("Ui::doSomething"), None, "a namespaced free function has no this");
+        assert_eq!(ctor_class_of("Map::put<ns::tuple<int>, ns::tuple<> >"), None, "two template arguments of one name are no class and its constructor");
         assert_eq!(ctor_class_of("main"), None);
         assert_eq!(ctor_class_of("::foo"), None);
     }
