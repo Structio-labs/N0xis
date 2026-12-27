@@ -84,6 +84,7 @@ mod origin;
 mod valueset;
 mod itanium_structure;
 mod xref;
+mod xref_edges;
 mod xref_string;
 mod sweep;
 mod literals;
@@ -167,6 +168,7 @@ pub use trampoline::{build_trampoline, near_jmp};
 pub use unnamed::{function_name, function_name_and_source, listed_name, unnamed_at, unnamed_function_name, UnnamedFunction};
 pub use valueset::{alias, AliasResult, ValueSet, ValueSetArtifact, ValueSetPass};
 pub use itanium_structure::{ImageWords, method_owners, read_slots, scan_itanium_structure};
+pub use xref_edges::XrefEdges;
 pub use xref::{CodeReferences, StatedValues, build_xref_index_with, indexed_kind, not_searched,
     ElementRef, HeldIn, InFunction, IndexedDispatch, LandsOn, IndexedJump, JumpTableAnswer, JumpTableReferences, SearchedCode, SearchedData, SearchedElements, SearchedJumps, XrefArtifact, XrefDir, XrefEntry, XrefIndex, XrefInput, XrefPass, XrefSearched, build_xref_index, held_references, jump_table_from, jump_table_references, xref_entry, xref_kind};
 pub use strings::{find_strings, utf16_strings, utf8_strings, FoundString, StringEncoding};

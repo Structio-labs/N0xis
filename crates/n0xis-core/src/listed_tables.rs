@@ -278,7 +278,7 @@ impl CodeTables {
     pub fn of_index(ctx: &Ctx, idx: &XrefIndex, from: Va, to: Va) -> Self {
         let near = from.0.saturating_sub(TABLE_REACH)..to.0.saturating_add(2 * TABLE_REACH);
         let tables = idx.jumps.iter().filter_map(|j| j.dispatch.as_ref()?.table).filter(|t| near.contains(t));
-        let bases = TableBases::new(idx.edges.range(near.clone()).map(|(&at, _)| at), tables);
+        let bases = TableBases::new(idx.edges.targets_in(near.clone()).iter().copied(), tables);
         Self::read(
             ctx,
             idx.jumps.iter().filter_map(|j| Some((Va(j.at), j.dispatch?))).filter(|(_, d)| d.table.is_some_and(|t| reaches(t, from, to))),

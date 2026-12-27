@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::switch::{Dispatch, TableBases};
 use crate::sweep::{SWEEP_CHUNK, sweep_bare, sweep_code};
+use crate::xref_edges::XrefEdges;
 use crate::{Ctx, CoreError, Pass};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -990,17 +991,15 @@ impl XrefPass {
 /// instruction at query time (see [`xref_kind`]). It is a *cache of a
 /// deterministic pass*, keyed on the actual bytes by the caller
 /// (`n0xis-pipeline`), never a mutable source of truth (CONCEPT §3 rule 6).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct XrefIndex {
     /// Referenced address (raw VA) → the VAs of instructions that reference it.
-    pub edges: BTreeMap<u64, Vec<u64>>,
+    pub edges: XrefEdges,
     /// How many instructions were decoded to build this index (for `meta`).
     pub insns: usize,
     /// Every indirect jump of the code, in address order.
-    #[serde(default)]
     pub jumps: Vec<IndexedJump>,
     /// [`XrefIndex::table_bases`], once asked for.
-    #[serde(skip)]
     bases: Kept,
 }
 
@@ -1017,6 +1016,11 @@ impl Clone for Kept {
 }
 
 impl XrefIndex {
+    /// The index of what a file kept of one.
+    pub fn new(edges: XrefEdges, insns: usize, jumps: Vec<IndexedJump>) -> Self {
+        Self { edges, insns, jumps, bases: Kept::default() }
+    }
+
     /// The image's table bases ([`TableBases::of_index`]), made once for the index: a
     /// session asks for them with every function that has a table, and sorting the addresses
     /// of an image of 86 MB anew each time was a fifth of its decompilation.
@@ -1026,7 +1030,7 @@ impl XrefIndex {
 
     /// The addresses of every instruction that references `addr`.
     pub fn to(&self, addr: Va) -> Vec<Va> {
-        self.edges.get(&addr.0).map(|v| v.iter().map(|&f| Va(f)).collect()).unwrap_or_default()
+        self.edges.of(addr.0).iter().map(|&f| Va(f)).collect()
     }
 }
 
@@ -1076,6 +1080,8 @@ pub fn build_xref_index_with(ctx: &Ctx, ranges: &[(Va, u64)], refs: &CodeReferen
 /// [`build_xref_index`] with the sweep's window size given.
 pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, refs: &CodeReferences) -> XrefIndex {
     let mut idx = XrefIndex::default();
+    // Every address with the instruction that names it, as the sweep meets them.
+    let mut named = Vec::new();
     let mut scan = CodeScan::new(refs);
     let recognizes = ctx.arch.recognizes_jump_tables();
     let mut sites = Vec::new();
@@ -1092,7 +1098,7 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
                 sites.push(ins.va);
             }
             for t in addresses_named(ctx, &mut scan, ins) {
-                idx.edges.entry(t.0).or_default().push(ins.va.0);
+                named.push((t.0, ins.va.0));
             }
             ControlFlow::Continue(())
         });
@@ -1107,6 +1113,7 @@ pub(crate) fn build_xref_index_in(ctx: &Ctx, ranges: &[(Va, u64)], chunk: u64, r
             IndexedJump { at: at.0, dispatch: passed.remove(&at.0).or_else(|| dispatch_of(ctx, at, &mut hand).ok()) }
         })
         .collect();
+    idx.edges = XrefEdges::of_pairs(named);
     idx
 }
 
@@ -1152,14 +1159,35 @@ mod tests {
     /// a clone, which alone can be changed, makes its own.
     #[test]
     fn an_index_keeps_its_table_bases_and_a_clone_does_not() {
-        let edges = [(0x3000, vec![0x1000]), (0x2000, vec![0x1004])].into_iter().collect();
+        let edges = XrefEdges::of_pairs(vec![(0x3000, 0x1000), (0x2000, 0x1004)]);
         let idx = XrefIndex { edges, insns: 2, ..Default::default() };
         let kept = idx.table_bases();
         assert_eq!((kept.after(0x1fff), kept.after(0x2000), kept.after(0x3000)), (Some(0x2000), Some(0x3000), None));
         assert!(std::sync::Arc::ptr_eq(&kept, &idx.table_bases()));
         let mut changed = idx.clone();
-        changed.edges.insert(0x2800, vec![0x1008]);
+        changed.edges = XrefEdges::of_pairs(vec![(0x3000, 0x1000), (0x2000, 0x1004), (0x2800, 0x1008)]);
         assert_eq!(changed.table_bases().after(0x2000), Some(0x2800));
+    }
+
+    /// The bases are the addresses code names and the jumps' tables together, as they are when
+    /// all of them are sorted at once: a table before, between and after them, one code names
+    /// too, one two jumps go through, and a jump with no table.
+    #[test]
+    fn the_tables_of_the_jumps_are_put_in_order_among_the_named() {
+        let named = [0x2000, 0x3000, 0x4000];
+        let jump = |table: Option<u64>| IndexedJump { at: 0x1000, dispatch: Some(IndexedDispatch { table, entries: None, bound: None }) };
+        for tables in [&[][..], &[0x5000, 0x2800, 0x1800, 0x3000, 0x2800, 0x2900], &[0x4000], &[0x2000, 0x1000]] {
+            let mut jumps: Vec<IndexedJump> = tables.iter().map(|&t| jump(Some(t))).collect();
+            jumps.extend([jump(None), IndexedJump { at: 0x1008, dispatch: None }]);
+            for named in [&named[..], &[]] {
+                let idx = XrefIndex::new(XrefEdges::of_pairs(named.iter().map(|&t| (t, 0x1000)).collect()), 0, jumps.clone());
+                let all = |bases: &TableBases| std::iter::successors(bases.after(0), |&at| bases.after(at)).collect::<Vec<u64>>();
+                let expected: Vec<u64> = named.iter().chain(tables).copied().collect::<std::collections::BTreeSet<u64>>().into_iter().collect();
+                assert_eq!(all(&idx.table_bases()), expected, "{tables:x?} among {named:x?}");
+                let sorted = TableBases::new(named.iter().copied(), tables.iter().copied());
+                assert_eq!(format!("{:?}", idx.table_bases()), format!("{sorted:?}"), "each once");
+            }
+        }
     }
 
     /// What the index and `xref to` read of a function with tables grows with its length and
@@ -1265,18 +1293,5 @@ mod tests {
         assert_eq!(hits[0], Va(0x1000));
         // an address nothing references yields nothing
         assert!(idx.to(Va(0x1005)).is_empty());
-    }
-
-    #[test]
-    fn reverse_index_round_trips_through_json() {
-        let code = vec![0xE8, 0x03, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0xC3];
-        let snap = Snapshot::builder().region(Va(0x1000), code).build();
-        let arch = X64::new();
-        let ctx = Ctx::new(&snap, &arch);
-        let idx = build_xref_index(&ctx, &[(Va(0x1000), 64)]);
-        let json = serde_json::to_string(&idx).unwrap();
-        let back: XrefIndex = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.to(Va(0x1008)).len(), 1);
-        assert_eq!(back.insns, idx.insns);
     }
 }

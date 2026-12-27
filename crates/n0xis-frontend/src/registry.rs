@@ -2910,7 +2910,7 @@ impl Plugin for AnalysisPasses {
                                 let bases: Vec<u64> = held
                                     .ranges
                                     .iter()
-                                    .flat_map(|&(start, size)| idx.edges.range(start.0..start.0.saturating_add(size)).map(|(&base, _)| base))
+                                    .flat_map(|&(start, size)| idx.edges.targets_in(start.0..start.0.saturating_add(size)).iter().copied())
                                     .chain(tables.iter().map(|&(base, _)| base))
                                     .collect::<std::collections::BTreeSet<u64>>()
                                     .into_iter()

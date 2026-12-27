@@ -257,7 +257,24 @@ impl TableBases {
     /// The image's: every address its index recorded code taking, and each jump's
     /// own table.
     pub(crate) fn of_index(idx: &crate::xref::XrefIndex) -> Self {
-        Self::new(idx.edges.keys().copied(), idx.jumps.iter().filter_map(|j| j.dispatch.as_ref()?.table))
+        let named = idx.edges.targets();
+        let mut tables: Vec<u64> = idx.jumps.iter().filter_map(|j| j.dispatch.as_ref()?.table).collect();
+        tables.sort_unstable();
+        tables.dedup();
+        // The addresses named are in order already, and are all but a few of the bases:
+        // each table goes in between them, where none of them is it.
+        let mut sorted = Vec::with_capacity(named.len() + tables.len());
+        let mut rest = named;
+        for table in tables {
+            let (before, from) = rest.split_at(rest.partition_point(|&at| at < table));
+            sorted.extend_from_slice(before);
+            if from.first() != Some(&table) {
+                sorted.push(table);
+            }
+            rest = from;
+        }
+        sorted.extend_from_slice(rest);
+        Self { sorted }
     }
 
     /// The table bases one stretch of code states: what its instructions name, by

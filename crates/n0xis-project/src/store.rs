@@ -7,8 +7,9 @@
 //! of entry has its own directory, so one kind's generation sweep never
 //! deletes another's.
 //!
-//! The IR cache, the decompile cache and the reference index each carry their
-//! own copy of this code; new kinds use this one.
+//! The IR cache and the decompile cache each carry their own copy of this code,
+//! and the reference index, which is not JSON, its own form of it; new kinds use
+//! this one.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,9 +26,9 @@ use crate::resolve;
 /// interrupted between the truncation and the last write leaves an empty or
 /// a partial file — for the plugin registry, an empty `plugins.json`.
 ///
-/// The rule is stated once, here; [`Store::put`] and the plugin registry use
-/// it. (The IR cache, the decompile cache and the reference index still
-/// carry their own copies, as this module's doc says.)
+/// The rule is stated once, here; [`Store::put`], the reference index and the
+/// plugin registry use it. (The IR cache and the decompile cache still carry
+/// their own copies, as this module's doc says.)
 ///
 /// What an in-place write did that a rename would not, and is kept:
 /// - a symbolic link at `path` is written through, as `fs::write` follows
@@ -63,7 +64,7 @@ pub(crate) fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
     }
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = target.with_file_name(format!(
-        ".{name}.tmp-{}-{}",
+        ".{name}{TEMPORARY}{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -81,6 +82,16 @@ pub(crate) fn write_replacing(path: &Path, contents: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     written
+}
+
+/// What the name of a temporary file of [`write_replacing`] has between the name
+/// it is written for and the numbers of its writer.
+const TEMPORARY: &str = ".tmp-";
+
+/// Whether a file of this name is one [`write_replacing`] had not finished: of a
+/// command still writing it, or of one that was killed.
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.starts_with('.') && name.contains(TEMPORARY)
 }
 
 /// One kind of stored entry, by its directory under `.n0x/`.

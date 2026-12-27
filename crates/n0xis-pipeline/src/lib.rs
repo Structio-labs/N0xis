@@ -20,6 +20,8 @@ pub use n0xis_core as core;
 pub use n0xis_project as project;
 pub use n0xis_sources as sources;
 
+mod xref_file;
+
 use std::hash::{Hash, Hasher};
 
 use n0xis_arch::Arch;
@@ -574,8 +576,8 @@ pub fn xref_index_for(ctx: &Ctx, ranges: &[(Va, u64)], label: &str, refs: &n0xis
     sweep_stale_xref_once();
     place.on_disk().unwrap_or_else(|| {
         let built = n0xis_core::build_xref_index_with(ctx, ranges, refs);
-        if let Ok(json) = serde_json::to_string(&built) {
-            let _ = n0xis_project::xref_index::put(&place.key, &json);
+        if let Ok(file) = xref_file::written(&place.key, &built) {
+            let _ = n0xis_project::xref_index::put(&place.key, &file);
         }
         place.remember(built)
     })
@@ -621,8 +623,8 @@ impl XrefPlace {
     }
 
     fn on_disk(&self) -> Option<std::sync::Arc<n0xis_core::XrefIndex>> {
-        let json = n0xis_project::xref_index::get(&self.key).ok()??;
-        Some(self.remember(serde_json::from_str(&json).ok()?))
+        let file = n0xis_project::xref_index::get(&self.key).ok()??;
+        Some(self.remember(xref_file::read(&self.key, &file)?))
     }
 
     fn remember(&self, idx: n0xis_core::XrefIndex) -> std::sync::Arc<n0xis_core::XrefIndex> {
@@ -930,6 +932,37 @@ mod tests {
             std::fs::copy(&other, &ours).unwrap();
             let refs = literal_refs_kept(&image(1), || Some(planted_refs()));
             assert_eq!(refs, Some(planted_refs()), "another image's entry under this one's name was believed");
+        });
+    }
+
+    /// An index kept on the disk is the one built; one that is damaged is not there for
+    /// `disasm`, which only asks, and is built and written again for the rest.
+    #[test]
+    fn a_damaged_reference_index_is_built_anew() {
+        in_temp_project(|| {
+            // 0x1000: call 0x1008, and a `ret` there.
+            let image = Snapshot::builder().region(Va(0x1000), vec![0xe8, 0x03, 0, 0, 0, 0x90, 0x90, 0x90, 0xc3]).build();
+            let arch = X64::new();
+            let ctx = Ctx::new(&image, &arch);
+            let (ranges, refs) = ([(Va(0x1000), 9)], n0xis_core::CodeReferences::default());
+            let place = XrefPlace::of(&ctx, &ranges, "planted", &refs);
+            assert!(place.on_disk().is_none() && !std::path::Path::new(".n0x/xref-index").exists(), "asking leaves nothing behind");
+            // As a later process asks: with nothing in memory.
+            let asked = || {
+                *XREF_MEMO.lock().unwrap() = None;
+                xref_index_for(&ctx, &ranges, "planted", &refs).to(Va(0x1008))
+            };
+            assert_eq!(asked(), [Va(0x1000)]);
+            let files: Vec<_> = std::fs::read_dir(".n0x/xref-index").unwrap().map(|e| e.unwrap().path()).collect();
+            let [file] = &files[..] else { panic!("one file an index: {files:?}") };
+            let whole = std::fs::read(file).unwrap();
+            assert_eq!(place.on_disk().expect("kept").to(Va(0x1008)), [Va(0x1000)]);
+            for damaged in [&[][..], &whole[..whole.len() / 2], br#"{"edges":{"4104":[4097]},"insns":5}"#] {
+                std::fs::write(file, damaged).unwrap();
+                assert!(place.on_disk().is_none(), "a damaged index was an answer");
+                assert_eq!(asked(), [Va(0x1000)]);
+                assert_eq!(std::fs::read(file).unwrap(), whole, "the index is written again");
+            }
         });
     }
 

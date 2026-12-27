@@ -156,7 +156,7 @@ fn an_image_relative_table_dispatches_where_the_processor_dispatches() {
         let out_of_table: Vec<String> =
             cfg.blocks.iter().flat_map(|b| &b.insns).filter(|i| i.va.0 < to && i.va.0 + u64::from(i.len) > from).map(|i| format!("{} {}", i.va, i.text)).collect();
         assert!(out_of_table.is_empty(), "{name}: instructions read out of the table at {from:#x}..{to:#x}: {out_of_table:?}");
-        let swept: Vec<u64> = index.edges.values().flatten().copied().filter(|a| (from..to).contains(a)).collect();
+        let swept: Vec<u64> = index.edges.iter().flat_map(|(_, from)| from).copied().filter(|a| (from..to).contains(a)).collect();
         assert!(swept.is_empty(), "{name}: references read out of the table at {from:#x}..{to:#x}: {swept:x?}");
 
         // `xref from` the jump says the same targets, one for each entry of the table.
