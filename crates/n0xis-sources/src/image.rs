@@ -61,8 +61,8 @@ impl<T> Answer<T> {
 ///
 /// `not_read` empty means the reader read every part it knows the answer has.
 /// Not an [`Answer`]: a list that misses a part is still worth serving (the
-/// exports of a PE are its names even while its COFF symbol table is not
-/// read), but a consumer that takes `read` for the whole answer has to be able
+/// exports of a PE are its names even where its COFF symbol table is damaged),
+/// but a consumer that takes `read` for the whole answer has to be able
 /// to see that it is not. Before this type the parts were left out silently,
 /// and the list read as complete.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -413,9 +413,10 @@ pub fn pe_section_extent(virtual_size: u32, size_of_raw_data: u32) -> (u64, usiz
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SymbolKind {
-    /// ELF `STT_FUNC`.
+    /// ELF `STT_FUNC`; a COFF symbol whose type is a function's.
     Function,
-    /// ELF `STT_OBJECT`.
+    /// ELF `STT_OBJECT`; a COFF symbol of a section that holds no code, whose
+    /// type says nothing (the linkers type functions alone).
     Object,
     /// The table does not say: a PE export names code or a variable alike.
     NotStated,
@@ -442,8 +443,12 @@ pub enum SymbolTable {
     /// ELF `.dynsym`.
     Dynamic,
     /// A PE's export table: its named exports, and its unnamed ones that land
-    /// in code as `Ordinal<n>`. A PE's COFF symbol table is not read.
+    /// in code as `Ordinal<n>`.
     Exports,
+    /// A PE's COFF symbol table, which an image keeps when it is not stripped.
+    /// Names on i386 carry what the calling convention adds (`_main`,
+    /// `_Sleep@4`).
+    Coff,
     /// A WebAssembly module's `name` section: the function names it gives the
     /// functions the module defines, each at its body.
     NameSection,
@@ -658,13 +663,15 @@ pub struct Imports {
 pub enum StartReason {
     /// A PE export that lands in an executable section.
     Export,
-    /// An ELF `STT_FUNC` symbol, and the table it was read from: `n0xis why`
+    /// A function's symbol (ELF `STT_FUNC`, a COFF symbol typed as a
+    /// function), and the table it was read from: `n0xis why`
     /// names the table, so the reason is recorded where the table is read.
     Symbol { table: SymbolTable },
     /// A PE32+ `.pdata` `RUNTIME_FUNCTION`.
     UnwindEntry,
     /// A stub that only jumps through `slot` (an x86-64 ELF PLT entry whose
-    /// slot an import or a self-bound `JUMP_SLOT` relocation names).
+    /// slot an import or a self-bound `JUMP_SLOT` relocation names, a PE's import
+    /// stub its COFF symbol table names after the import).
     Stub { slot: Va },
     /// A WebAssembly function body in the code section, of function `function`
     /// (its index, the identity; the start is its position). A body starts at
@@ -892,7 +899,7 @@ pub trait Image: std::fmt::Debug + Send + Sync {
     fn segments(&self) -> &Segments;
     fn sections(&self) -> &[Section];
     /// The names the image gives addresses, and the tables of names that were
-    /// not read (a PE's COFF symbol table, ELF symbols of a type not read).
+    /// not read (a damaged COFF symbol table, ELF symbols of a type not read).
     fn symbols(&self) -> &Answer<Partial<Vec<ImageSymbol>>>;
     fn imports(&self) -> &Answer<Imports>;
     fn exports(&self) -> &Answer<Vec<Export>>;

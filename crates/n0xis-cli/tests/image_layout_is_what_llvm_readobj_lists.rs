@@ -25,8 +25,9 @@
 //!   marked executable, as `Ordinal<n>`.
 //!
 //! And what the symbols and the declared starts say they did **not** read
-//! (`Partial::not_read`), against the same recordings: a PE's COFF symbol
-//! table where its header states one (`SymbolCount`), the entry point where
+//! (`Partial::not_read`), against the same recordings: nothing of a PE's COFF
+//! symbol table where its header states one (`SymbolCount`; what it names is
+//! `coff_names_are_what_objdump_lists.rs`'s), the entry point where
 //! the header states one (`AddressOfEntryPoint`, an ELF's `Entry`), a PE's
 //! `.eh_frame` where its section table has one with bytes, and an ELF's
 //! defined dynamic symbols of a type that is not read (`--dyn-syms` in
@@ -37,7 +38,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use n0xis_contracts::Va;
-use n0xis_sources::{Answer, ExportTo, ImageSource, StartReason, Unread};
+use n0xis_sources::{Answer, ExportTo, ImageSource, StartReason, SymbolTable, Unread};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -215,12 +216,9 @@ fn what_the_symbols_and_starts_did_not_read_is_what_the_headers_state() {
         entries += usize::from(entry != 0);
         if pe {
             let count = header("SymbolCount:").unwrap_or_else(|| panic!("{fixture}: no SymbolCount"));
-            let want: Vec<&str> = if count > 0 { vec!["the COFF symbol table"] } else { vec![] };
-            assert_eq!(parts(&symbols.not_read), want, "{fixture}: SymbolCount {count}");
-            if let Some(u) = symbols.not_read.first() {
-                assert!(u.why.contains(&format!("states {count} entries")), "{fixture}: {}", u.why);
-            }
-            assert_eq!(starts.contains(&"the COFF symbol table"), count > 0, "{fixture}: {starts:?}");
+            assert_eq!(parts(&symbols.not_read), Vec::<&str>::new(), "{fixture}: SymbolCount {count}");
+            assert_eq!(symbols.read.iter().any(|s| s.table == SymbolTable::Coff), count > 0, "{fixture}: SymbolCount {count}");
+            assert!(!starts.iter().any(|s| s.contains("COFF")), "{fixture}: {starts:?}");
             coff += usize::from(count > 0);
             let eh_frame = blocks(&text, "  ", "Section")
                 .iter()

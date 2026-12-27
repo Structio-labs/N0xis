@@ -733,9 +733,9 @@ fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
 /// Everything the image states about where its functions are, as
 /// `Ctx::functions` wants it: `.eh_frame` FDEs on an ELF (but the linker's
 /// over its PLT sections), the `.pdata` table on a PE, the functions of a PE's
-/// matching PDB, every exported entry point, and every ELF `STT_FUNC` symbol
-/// with a size in code. Shares `eh_map`'s memo, so asking for this costs one
-/// scan per binary.
+/// matching PDB, every exported entry point, every ELF `STT_FUNC` symbol with a
+/// size in code, and every function of a PE's COFF symbol table. Shares
+/// `eh_map`'s memo, so asking for this costs one scan per binary.
 ///
 /// A pair with `end <= start` is a declared *start* of unknown length.
 /// `DiscoverPass` seeds it and leaves the extent to be inferred, which is

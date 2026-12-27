@@ -114,7 +114,7 @@ pub use listed_tables::{list_with_tables, CodeTables, DataRow, ListedAs, Listing
 pub use decomp::{DecompInput, DecompPass, DecompStyle, PseudoFunction};
 pub use callee::{with_kept_answers, AnswerStore, KeptAnswers};
 pub use deobfuscate::{DeobfuscateArtifact, DeobfuscatePass, JunkInsn, OpaqueBranch};
-pub use demangle::{demangle, elf_unversioned, qualified_name_only};
+pub use demangle::{demangle, elf_unversioned, i386_coff_undecorated, i386_unsized, qualified_name_only};
 pub use diff::{DiffArtifact, DiffHunk, DiffInput, DiffOp, DiffPass};
 pub use klass::{ClassScanArtifact, ClassScanInput, ClassScanPass, ClassSummary, KlassArtifact, KlassField, KlassInput, KlassPass, LayoutEvidence};
 pub use icalls::{Icall, IcallArtifact, IcallInput, IcallPass, ResolverCount};

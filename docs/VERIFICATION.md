@@ -2597,7 +2597,8 @@ of a shared object's 33 functions; data references held in absolute immediates (
 `adrp`+`add` (0 of 2) or `adr` (0 of 2), or through the i386 GOT; Itanium secondary
 vtables (6 of 7 on every ELF); every Itanium class of a stripped image (gcc and clang
 `-O2`: 0 classes, no note, against 3 of 3 unstripped); names that only the COFF symbol
-table holds (10 to 90 functions `sub_` per image); PLT stubs and GOT slots; a big-endian
+table holds (10 to 90 functions `sub_` per image; read since 2026-12-27,
+[ledger: pe.names.coff]); PLT stubs and GOT slots; a big-endian
 UTF-16 string; A32 functions never called directly (4 of 21); code after the first ARM
 NEON instruction.
 

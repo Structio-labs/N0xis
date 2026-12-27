@@ -15,12 +15,13 @@
 //! then to [`Image`] (IMAGE_FORMATS.md §5 step 3) without changing what it
 //! parses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use goblin::pe::PE;
 use n0xis_contracts::Va;
 
+use crate::coff_symbols::{self, CoffSymbols};
 use crate::image::{
     Access, AddressModel, Answer, Binding, ByteOrder, CodeView, DeclaredStart, Export, Extent, Finding, FormatTables, Image, ImageSymbol,
     ImportBinding, ImportName, ImportRef, ImportReference, Imports, Isa, ItemKind, Library, LibraryRef, LibrarySource, LoadedBytes, Machine,
@@ -31,15 +32,23 @@ use crate::MemorySource;
 use crate::{try_read_export_table, ExportDirectory, ExportTarget, PeExport, RelocatedWords, RelocationsNotRead};
 
 #[derive(Debug, Clone)]
-struct SectionRange {
+pub(crate) struct SectionRange {
     name: String,
-    va_start: u64,
-    va_end: u64,
+    pub(crate) va_start: u64,
+    pub(crate) va_end: u64,
     file_offset: usize,
     file_size: usize,
     /// `IMAGE_SCN_MEM_EXECUTE`. See [`crate::MemorySource::code_ranges`] for why one
     /// `.text` is not enough on this corpus.
-    executable: bool,
+    pub(crate) executable: bool,
+}
+
+#[cfg(test)]
+impl SectionRange {
+    /// A section with no bytes in the file.
+    pub(crate) fn of(name: &str, va_start: u64, va_end: u64, executable: bool) -> Self {
+        SectionRange { name: name.into(), va_start, va_end, file_offset: 0, file_size: 0, executable }
+    }
 }
 
 /// The read view's placements: each section's file bytes, then its zero fill.
@@ -193,25 +202,34 @@ impl StaticPe {
         // the adapter serves once the image is built.
         let view = LoadedBytes { file: &bytes, placed: &placed, written_by_loader: &relocated };
         let table = export_table(&view, &bytes, image_base);
-        // The COFF symbol table, where the header states one (a mingw image
-        // not stripped), is not read: its names are not among the symbols,
-        // and its functions are not among the starts. Said where the header
-        // states it, so an image with none is not told it has one.
+        let delay_loads = oh.data_directories.get_delay_import_descriptor().is_some();
+        let (iat, imports, unlisted) = read_imports(&pe, &view, image_base, degraded.as_deref(), delay_loads);
+
+        // The COFF symbol table, where the header states one: a mingw image not
+        // stripped. The headers' pseudo-section is not of the section table its
+        // records number.
         let coff = &pe.header.coff_header;
-        let coff_symbols = (coff.number_of_symbol_table > 0).then(|| Unread {
-            part: "the COFF symbol table".into(),
-            why: format!(
-                "the header states {} entries at file offset {:#x}, and this reader reads only the export table",
-                coff.number_of_symbol_table, coff.pointer_to_symbol_table
-            ),
-        });
+        let coff = match coff.number_of_symbol_table {
+            0 => CoffSymbols::default(),
+            count => coff_symbols::read(&bytes, coff.pointer_to_symbol_table, count, &sections[sections.len() - pe.sections.len()..]),
+        };
+        let CoffNames { symbols: coff_names, stubs } = beside_imports(coff.symbols, &iat, &view, is_64);
+        let coff_unread: Vec<Unread> = coff.damaged.iter().cloned().chain(coff.of_no_kind).collect();
+        let coff_starts: Vec<DeclaredStart> = coff_names
+            .iter()
+            .filter(|s| s.kind == SymbolKind::Function)
+            .map(|s| DeclaredStart { va: s.va, why: StartReason::Symbol { table: s.table }, extent: s.extent })
+            .chain(stubs)
+            .collect();
         // A directory the header states and nobody could read is not an empty
-        // export table, and the symbols, which are the exports, are not read
-        // either; the names the adapter serves are the same nothing as before.
+        // export table. The symbols are then those of the COFF table, and where
+        // it gives none, not read either.
         let exports_unread = table.as_ref().err().map(|why| Unread { part: "the exports".into(), why: why.to_string() });
         let (exports, symbols, named) = match table {
             Ok(table) => {
                 let named = export_symbols(&table, &sections);
+                // The exports first: an address both tables name is called by
+                // the name the image gives it for others to use.
                 let symbols = named
                     .iter()
                     .map(|(&va, name)| ImageSymbol {
@@ -221,22 +239,27 @@ impl StaticPe {
                         extent: Extent::Unknown,
                         table: SymbolTable::Exports,
                     })
+                    .chain(coff_names)
                     .collect();
                 // A PE export names an address, code or a variable alike.
                 let exports = table
                     .into_iter()
                     .map(|e| Export { name: e.name, ordinal: Some(e.ordinal), kind: ItemKind::NotStated, target: e.target.into() })
                     .collect();
-                (Answer::Read(exports), Answer::Read(Partial { read: symbols, not_read: coff_symbols.iter().cloned().collect() }), named)
+                (Answer::Read(exports), Answer::Read(Partial { read: symbols, not_read: coff_unread }), named)
             }
-            Err(why) => (Answer::NotRead { why: why.to_string() }, Answer::NotRead { why: why.to_string() }, BTreeMap::new()),
+            Err(why) => {
+                let symbols = match coff_names.is_empty() {
+                    true => Answer::NotRead { why: why.to_string() },
+                    false => Answer::Read(Partial { read: coff_names, not_read: exports_unread.iter().cloned().chain(coff_unread).collect() }),
+                };
+                (Answer::NotRead { why: why.to_string() }, symbols, BTreeMap::new())
+            }
         };
 
-        let delay_loads = oh.data_directories.get_delay_import_descriptor().is_some();
-        let (iat, imports, unlisted) = read_imports(&pe, &view, image_base, degraded.as_deref(), delay_loads);
-
         // Where code starts, as the image states it: every export that lands
-        // in an executable section, then every `.pdata` entry with its extent.
+        // in an executable section, then every `.pdata` entry with its extent,
+        // then the functions of the COFF symbol table.
         //
         // A PE for i386 has no `.pdata`, so exports are the only thing the file
         // states about where its functions begin — and discovery was not using
@@ -265,10 +288,12 @@ impl StaticPe {
             why: StartReason::UnwindEntry,
             extent: Extent::Stated(end.saturating_sub(begin)),
         }));
+        starts.extend(coff_starts);
         // What the image states about where code starts that is not read
         // here: the entry point (a header field no start is made from), the
-        // exports where their table was not read, the COFF symbol table, and
-        // the DWARF unwind table a mingw image carries in `.eh_frame`.
+        // exports where their table was not read, what of the COFF symbol table
+        // could not be, and the DWARF unwind table a mingw image carries in
+        // `.eh_frame`.
         let mut starts_unread: Vec<Unread> = Vec::new();
         if oh.standard_fields.address_of_entry_point != 0 {
             starts_unread.push(Unread {
@@ -280,7 +305,7 @@ impl StaticPe {
             });
         }
         starts_unread.extend(exports_unread);
-        starts_unread.extend(coff_symbols);
+        starts_unread.extend(coff.damaged);
         starts_unread.extend(eh_frame_unread(sections.iter().map(|s| (s.name.as_str(), s.file_size))));
         let starts = Partial { read: starts, not_read: starts_unread };
 
@@ -328,6 +353,52 @@ impl StaticPe {
             image_base,
         })
     }
+}
+
+/// The names of the COFF symbol table that are the image's own, and the import
+/// stubs among its functions.
+struct CoffNames {
+    symbols: Vec<ImageSymbol>,
+    stubs: Vec<DeclaredStart>,
+}
+
+/// Take from the COFF symbol table's names those the import table names better.
+///
+/// - **An import slot** (`__imp_Sleep`) is the import's, which has the library
+///   as well.
+/// - **An import stub**, `jmp [slot]`, is a function to the table, under the
+///   import's name (`Sleep` for the slot `__imp_Sleep`; on i386 `_Sleep@4` for
+///   `__imp__Sleep@4`). It is a stub of that slot, as a PLT entry is, and named
+///   through it. The bytes alone do not say so: on i386 a function that ends in
+///   a call to an import, and does nothing before it, is the same jump under a
+///   name of its own.
+fn beside_imports(symbols: Vec<ImageSymbol>, iat: &BTreeMap<u64, ImportRef>, view: &LoadedBytes<'_>, is_64: bool) -> CoffNames {
+    let (slots, symbols): (Vec<ImageSymbol>, Vec<ImageSymbol>) = symbols.into_iter().partition(|s| s.kind == SymbolKind::Object && iat.contains_key(&s.va.0));
+    let imported: BTreeSet<(&str, Va)> = slots.iter().filter_map(|s| Some((s.name.strip_prefix("__imp_")?, s.va))).collect();
+    let mut stubs = Vec::new();
+    let symbols = symbols
+        .into_iter()
+        .filter(|s| {
+            let slot = (s.kind == SymbolKind::Function).then(|| jump_slot(view, s.va, is_64)).flatten();
+            match slot.filter(|&slot| imported.contains(&(s.name.as_str(), slot))) {
+                Some(slot) => {
+                    stubs.push(DeclaredStart { va: s.va, why: StartReason::Stub { slot }, extent: Extent::Unknown });
+                    false
+                }
+                None => true,
+            }
+        })
+        .collect();
+    CoffNames { symbols, stubs }
+}
+
+/// The slot the x86 instruction at `va` jumps through, where it is `FF 25`: at a
+/// distance from the next instruction in 64-bit code, at an address in 32-bit.
+fn jump_slot(view: &LoadedBytes<'_>, va: Va, is_64: bool) -> Option<Va> {
+    let code = view.read(va, 6).ok()?;
+    let &[0xff, 0x25, a, b, c, d] = code.as_slice() else { return None };
+    let operand = u32::from_le_bytes([a, b, c, d]);
+    Some(Va(if is_64 { va.0.wrapping_add(6).wrapping_add_signed(i64::from(operand as i32)) } else { u64::from(operand) }))
 }
 
 /// `.eh_frame`, where the image has one with bytes in the file: a mingw PE
@@ -1056,6 +1127,40 @@ mod tests {
             executable: false,
         }];
         (b, sections)
+    }
+
+    /// What the import table names is taken from the COFF symbol table's names: a
+    /// slot, and the stub that jumps through it under the import's own name. The
+    /// same jump under another name is a function that does nothing but call the
+    /// import, and `__imp_own`, a pointer the linker made to a function of this
+    /// image, is no import.
+    #[test]
+    fn an_import_keeps_its_name_beside_the_coff_symbols() {
+        const CODE: u64 = 0x40_1000;
+        const SLOT: u64 = 0x40_3000;
+        for (is_64, decorated) in [(true, "Sleep"), (false, "_Sleep@4")] {
+            let jump = |at: u64| {
+                let operand = if is_64 { (SLOT as i64 - at as i64 - 6) as u32 } else { SLOT as u32 };
+                [&[0xff, 0x25][..], &operand.to_le_bytes()].concat()
+            };
+            let file: Vec<u8> = [jump(CODE), vec![0x90; 2], jump(CODE + 8)].concat();
+            let sections = [SectionRange { file_size: file.len(), ..SectionRange::of(".text", CODE, CODE + 0x100, true) }];
+            let placed = placements(&sections);
+            let relocated = RelocatedWords::NotRead(RelocationsNotRead::FormatNotRead);
+            let view = LoadedBytes { file: &file, placed: &placed, written_by_loader: &relocated };
+            let iat = BTreeMap::from([(SLOT, ImportRef { name: ImportName::Named("Sleep".into()), library: Some("KERNEL32.dll".into()) })]);
+            let symbol = |va: u64, name: &str, kind| ImageSymbol { va: Va(va), name: name.into(), kind, extent: Extent::Unknown, table: SymbolTable::Coff };
+            let names = vec![
+                symbol(CODE, decorated, SymbolKind::Function),
+                symbol(CODE + 8, "wait", SymbolKind::Function),
+                symbol(SLOT, "fthunk", SymbolKind::Object),
+                symbol(SLOT, &format!("__imp_{decorated}"), SymbolKind::Object),
+                symbol(SLOT + 0x10, "__imp_own", SymbolKind::Object),
+            ];
+            let CoffNames { symbols, stubs } = beside_imports(names, &iat, &view, is_64);
+            assert_eq!(symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["wait", "__imp_own"], "64-bit: {is_64}");
+            assert_eq!(stubs, [DeclaredStart { va: Va(CODE), why: StartReason::Stub { slot: Va(SLOT) }, extent: Extent::Unknown }]);
+        }
     }
 
     #[test]

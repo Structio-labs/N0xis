@@ -1,0 +1,76 @@
+
+../literals/win64.exe:     file format pei-x86-64
+
+Sections:
+Idx Name          Size      VMA               LMA               File off  Algn
+  0 .text         00000030  0000000140001000  0000000140001000  00000400  2**4
+                  CONTENTS, ALLOC, LOAD, READONLY, CODE
+  1 .rdata        000000a0  0000000140002000  0000000140002000  00000600  2**4
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  2 .idata        00000018  0000000140003000  0000000140003000  00000800  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+SYMBOL TABLE:
+[  0](sec -2)(fl 0x00)(ty    0)(scl 103) (nx 1) 0x000000000000000d fake
+File 
+[  2](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x0000000000000049 reg_true_a
+[  3](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x0000000000000051 reg_true_b
+[  4](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x000000000000005b reg_false
+[  5](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x000000000000006d reg_other_abi
+[  6](sec  1)(fl 0x00)(ty    0)(scl   6) (nx 0) 0x0000000000000001 code_pair_reg_true
+[  7](sec  1)(fl 0x00)(ty    0)(scl   6) (nx 0) 0x000000000000000e code_false_reg
+[  8](sec  1)(fl 0x00)(ty    0)(scl   6) (nx 0) 0x000000000000001c code_other_abi
+[  9](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x0000000000000000 .text
+AUX scnlen 0x29 nreloc 3 nlnno 0
+[ 11](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x0000000000000000 .rdata
+AUX scnlen 0x7c nreloc 0 nlnno 0
+[ 13](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 ___RUNTIME_PSEUDO_RELOC_LIST__
+[ 14](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __data_start__
+[ 15](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000090 ___DTOR_LIST__
+[ 16](sec  1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 ___tls_start__
+[ 17](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __rt_psrelocs_start
+[ 18](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000160 __dll_characteristics__
+[ 19](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000001000 __size_of_stack_commit__
+[ 20](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000200000 __size_of_stack_reserve__
+[ 21](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000005 __major_subsystem_version__
+[ 22](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xl_start__
+[ 23](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xi_start__
+[ 24](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xi_end__
+[ 25](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __bss_start__
+[ 26](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 ___RUNTIME_PSEUDO_RELOC_LIST_END__
+[ 27](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000001000 __size_of_heap_commit__
+[ 28](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xd_end__
+[ 29](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xp_start__
+[ 30](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xp_end__
+[ 31](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __dll__
+[ 32](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __minor_os_version__
+[ 33](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000001000 __section_alignment__
+[ 34](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xd_start__
+[ 35](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000018 __IAT_end__
+[ 36](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __RUNTIME_PSEUDO_RELOC_LIST__
+[ 37](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __data_end__
+[ 38](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __CTOR_LIST__
+[ 39](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __bss_end__
+[ 40](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xc_end__
+[ 41](sec  1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 _start
+[ 42](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xc_start__
+[ 43](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 ___CTOR_LIST__
+[ 44](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000200 __file_alignment__
+[ 45](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000004 __major_os_version__
+[ 46](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000018 __IAT_start__
+[ 47](sec  1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __end__
+[ 48](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000090 __DTOR_LIST__
+[ 49](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __DELAY_IMPORT_DIRECTORY_start__
+[ 50](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000100000 __size_of_heap_reserve__
+[ 51](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xt_start__
+[ 52](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000003 __subsystem__
+[ 53](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __DELAY_IMPORT_DIRECTORY_end__
+[ 54](sec  1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 ___tls_end__
+[ 55](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __major_image_version__
+[ 56](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __loader_flags__
+[ 57](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __rt_psrelocs_end
+[ 58](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000002 __minor_subsystem_version__
+[ 59](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000000 __minor_image_version__
+[ 60](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x0000000000000080 __RUNTIME_PSEUDO_RELOC_LIST_END__
+[ 61](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000000000a0 ___crt_xt_end__
+
+

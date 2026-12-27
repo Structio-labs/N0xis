@@ -227,8 +227,9 @@ pub struct ComparedName {
     pub name: String,
     /// What was compared: a WebAssembly function's name as the module states
     /// it; a native name with an ELF version suffix cut off (`.symtab` and
-    /// `.dynsym` only), and a mangled one as the qualified name it stands for,
-    /// with no return type and no parameter list.
+    /// `.dynsym` only) and with what an i386 calling convention adds to it
+    /// (a PE's COFF symbol and export tables only), and a mangled one as the
+    /// qualified name it stands for, with no return type and no parameter list.
     pub compared_as: String,
 }
 
@@ -291,6 +292,7 @@ pub fn answer(inputs: &Inputs, offset: usize, limit: usize) -> (ContradictionsAr
     let mut not_compared: Vec<NotCompared> = Vec::new();
     let mut overrides: Vec<Override> = Vec::new();
     let stated_exports = stated_export_names(inputs.image);
+    let i386 = inputs.image.is_some_and(|img| img.image().machine().isa == n0xis_sources::Isa::X86);
 
     for &va in &addresses {
         let va = Va(va);
@@ -320,7 +322,7 @@ pub fn answer(inputs: &Inputs, offset: usize, limit: usize) -> (ContradictionsAr
                 }
                 _ => {
                     push_once(&mut name_sources, NameSort::from(source));
-                    compared.push(ComparedName { source, name: n.name.clone(), compared_as: compared_as(n, verbatim) });
+                    compared.push(ComparedName { source, name: n.name.clone(), compared_as: compared_as(n, verbatim, i386) });
                 }
             }
         }
@@ -438,12 +440,15 @@ fn overlaps(extents: &mut [Extent]) -> Vec<Contradiction> {
 }
 
 /// The form a name is compared in (see [`ComparedName::compared_as`]).
-fn compared_as(n: &LayerName, verbatim: bool) -> String {
+/// `i386`: the image is for 32-bit x86, where a PE's tables decorate a name.
+fn compared_as(n: &LayerName, verbatim: bool, i386: bool) -> String {
     if verbatim {
         return n.name.clone();
     }
     let bare = match n.layer {
         NameLayer::Image(ImageName::Table(SymbolTable::Static | SymbolTable::Dynamic)) => n0xis_core::elf_unversioned(&n.name),
+        NameLayer::Image(ImageName::Table(SymbolTable::Coff)) if i386 => n0xis_core::i386_coff_undecorated(&n.name),
+        NameLayer::Image(ImageName::Table(SymbolTable::Exports)) if i386 => n0xis_core::i386_unsized(&n.name),
         _ => n.name.as_str(),
     };
     n0xis_core::qualified_name_only(bare).unwrap_or_else(|| bare.to_string())
@@ -513,8 +518,12 @@ mod tests {
     }
 
     fn named(table: SymbolTable, name: &str) -> ComparedName {
+        named_on(table, name, false)
+    }
+
+    fn named_on(table: SymbolTable, name: &str, i386: bool) -> ComparedName {
         let n = LayerName { layer: NameLayer::Image(ImageName::Table(table)), name: name.into() };
-        ComparedName { source: crate::why::name_source(n.layer), name: n.name.clone(), compared_as: compared_as(&n, false) }
+        ComparedName { source: crate::why::name_source(n.layer), name: n.name.clone(), compared_as: compared_as(&n, false, i386) }
     }
 
     /// An alias is not a disagreement, a version suffix is not one, a mangled
@@ -533,5 +542,26 @@ mod tests {
         assert!(disagree(&different));
         let one_source = [named(SymbolTable::Static, "foo"), named(SymbolTable::Static, "bar")];
         assert!(!disagree(&one_source), "two names in one table are aliases");
+    }
+
+    /// On i386 the COFF symbol table and the export table of one image spell
+    /// one function differently, by its calling convention, and `ld` exports a
+    /// `__stdcall` one with the size of its arguments or, asked to, without.
+    #[test]
+    fn a_calling_convention_on_i386_is_no_disagreement() {
+        let pair = |export, coff, i386| disagree(&[named_on(SymbolTable::Exports, export, i386), named_on(SymbolTable::Coff, coff, i386)]);
+        for (export, coff) in [
+            ("add", "_add"),
+            ("_exit", "__exit"),
+            ("Reset@8", "_Reset@8"),
+            ("Reset", "_Reset@8"),
+            ("@quick@4", "@quick@4"),
+            ("_Z3addii", "__Z3addii"),
+        ] {
+            assert!(!pair(export, coff, true), "{export} and {coff} are one name");
+        }
+        assert!(pair("exit", "__exit", true), "one `_` is the convention's, the other the name's");
+        assert!(pair("add", "_sub", true));
+        assert!(pair("add", "_add", false), "x86-64 adds nothing to a name");
     }
 }

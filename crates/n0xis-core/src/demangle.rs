@@ -64,6 +64,25 @@ pub fn elf_unversioned(name: &str) -> &str {
     name.split('@').next().unwrap_or(name)
 }
 
+/// `name` without the size of its arguments, which an i386 `__stdcall` or
+/// `__fastcall` function carries wherever it is named, in an export table as in
+/// an object file: `f@8` and `@f@8` are `f`.
+pub fn i386_unsized(name: &str) -> &str {
+    let Some((head, size)) = name.rsplit_once('@') else { return name };
+    if head.is_empty() || size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
+        return name;
+    }
+    head.strip_prefix('@').unwrap_or(head)
+}
+
+/// The C name of a symbol an i386 PE's COFF symbol table stores: `_f`, `_f@8`
+/// and `@f@8` are `f`, by the calling convention. Every name but a fastcall
+/// one has a `_` in front of it, so one is cut and no more: `__exit` is `_exit`.
+pub fn i386_coff_undecorated(stored: &str) -> &str {
+    let name = i386_unsized(stored);
+    if stored.starts_with('@') { name } else { name.strip_prefix('_').unwrap_or(name) }
+}
+
 /// A demangled name cut in two at its own parameter list: `ns::f(int) const` is
 /// `("ns::f", "int")`. `None` for a name that carries none.
 ///

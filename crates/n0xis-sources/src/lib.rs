@@ -75,6 +75,8 @@ mod pdata;
 pub use pdata::{pe_isa, read_unwind_table, FunctionPart, UnwindFunction, UnwindTable, MAX_EXCEPTION_TABLE};
 
 #[cfg(feature = "static-pe")]
+mod coff_symbols;
+#[cfg(feature = "static-pe")]
 mod static_pe;
 #[cfg(feature = "static-pe")]
 mod static_elf;

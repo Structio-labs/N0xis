@@ -18,7 +18,8 @@
 //! - a start from a `symbol`, an end from `st_size`, a name from `.symtab` or
 //!   `.dynsym` — a defined symbol at that address (of that size; of a size,
 //!   for a start) in `llvm-nm` (`-D` for `.dynsym`), in the table the claim
-//!   names;
+//!   names; on a PE, a start or a name from its COFF symbol table — a defined
+//!   symbol at that address in `llvm-nm`, of that name;
 //! - on a WebAssembly module, a `body` start or end — a body of that function
 //!   at that offset (`wasm-objdump -d`) of that size (`-x`), and a name from
 //!   its exports or its name section — an export of that function (`-x`), a
@@ -77,6 +78,8 @@ struct Tables {
     symtab: BTreeMap<u64, Vec<(String, Option<u64>)>>,
     /// `.dynsym` symbols (`llvm-nm -D`).
     dynsym: BTreeMap<u64, Vec<(String, Option<u64>)>>,
+    /// The symbols of a PE's COFF symbol table (`llvm-nm`).
+    coff: BTreeMap<u64, Vec<String>>,
     /// A module's bodies, `offset → (function index, exclusive end)`
     /// (`wasm-objdump -d` and `-x`).
     bodies: BTreeMap<u64, (u64, u64)>,
@@ -192,6 +195,16 @@ fn read_tables(file: &Path, kind: Kind) -> Tables {
                     name = n.trim().to_string();
                 } else if let Some(rva) = line.strip_prefix("RVA:").and_then(hex) {
                     t.exports.entry(base + rva).or_default().push(std::mem::take(&mut name));
+                }
+            }
+        }
+        // `-a`: without it a static function with an auxiliary record is taken for a section's symbol.
+        if let Some(text) = tool("llvm-nm", &["-a", "--defined-only"], file) {
+            for line in text.lines() {
+                if let [addr, _, name] = line.split_whitespace().collect::<Vec<_>>()[..]
+                    && let Some(addr) = hex(addr)
+                {
+                    t.coff.entry(addr).or_default().push(name.to_string());
                 }
             }
         }
@@ -323,6 +336,7 @@ fn check_image(file: &Path, work: &Path) -> Option<Tally> {
                         || format!("{va:#x}: no symbol of a size there in the {table} table"),
                     )
                 }
+                (Some("symbol"), Some("coff")) => tally.claim("start: symbol coff", tables.coff.contains_key(&va), || format!("{va:#x}: no COFF symbol there")),
                 (Some("body"), _) => tally.claim(
                     "start: body",
                     tables.bodies.get(&va).is_some_and(|(index, _)| s["function"].as_u64() == Some(*index)),
@@ -358,6 +372,15 @@ fn check_image(file: &Path, work: &Path) -> Option<Tally> {
                 (Some("image"), Some("static")) => tally.claim("name: image .symtab", tables.symtab.contains_key(&va), || format!("{va:#x} `{}`: no .symtab symbol there", n["name"])),
                 (Some("image"), Some("dynamic")) => tally.claim("name: image .dynsym", tables.dynsym.contains_key(&va), || format!("{va:#x} `{}`: no .dynsym symbol there", n["name"])),
                 (Some("image"), Some("exports")) => tally.claim("name: image exports", tables.exports.contains_key(&va), || format!("{va:#x} `{}`: no export there", n["name"])),
+                (Some("image"), Some("coff")) => {
+                    // Printed as C can spell it, and a mangled one as what it stands for.
+                    let printed = n["name"].as_str().unwrap_or("");
+                    let spelled = |stored: &str| stored.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+                    let is_it = |stored: &String| ["_Z", "__Z", "_R"].iter().any(|z| stored.starts_with(z)) || spelled(stored) == printed;
+                    tally.claim("name: image coff", tables.coff.get(&va).is_some_and(|names| names.iter().any(is_it)), || {
+                        format!("{va:#x} `{printed}`: the COFF symbols there are {:?}", tables.coff.get(&va))
+                    })
+                }
                 (Some("image"), Some("name_section")) => {
                     tally.claim("name: image name section", tables.named_bodies.contains(&va), || format!("{va:#x} `{}`: wasm-objdump names no body there", n["name"]))
                 }

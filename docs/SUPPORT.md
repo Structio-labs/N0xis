@@ -40,8 +40,8 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
 - **Missed, answered `ok` with less**: without unwind tables, functions reached only through vtables,
   the MSVC-ABI entry point and most of an ELF shared object; references held in absolute immediates,
   AArch64 `adrp`+`add` or `adr`, or the i386 GOT; Itanium secondary vtables, and every Itanium class
-  of a stripped image, and of a MinGW PE (`rtti scan` answers 0 and says they are not read); names that only the COFF symbol table holds. A PDB beside an x64 PE gave every
-  start, name and end on the two lld-link images measured (35 of 35, 18 of 18).
+  of a stripped image, and of a MinGW PE (`rtti scan` answers 0 and says they are not read). A PDB
+  beside an x64 PE gave every start, name and end on the two lld-link images measured (35 of 35, 18 of 18).
 - **Live** (Linux): `provenance trace` prints a written address as a string literal when the bytes
   there happen to be printable, and gives the function's address without its name;
   `scan dissect` guesses field types; Windows-only commands refuse elsewhere.

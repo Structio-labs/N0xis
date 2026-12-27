@@ -86,8 +86,8 @@ pub enum UnwindTable {
 pub enum Declared {
     /// A PE export in an executable section.
     Export,
-    /// An ELF `STT_FUNC` symbol with a size, in code, and the table it was
-    /// read from.
+    /// An ELF `STT_FUNC` symbol with a size, or a function of a PE's COFF symbol
+    /// table, in code, and the table it was read from.
     Symbol { table: SymbolTable },
     /// An unwind table entry.
     Unwind { table: UnwindTable },

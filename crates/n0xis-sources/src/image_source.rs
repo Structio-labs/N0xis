@@ -675,16 +675,18 @@ impl ImageSource {
         self.entry_points.clone()
     }
 
-    /// The functions the image's symbol tables declare with an extent: every
-    /// ELF `STT_FUNC` symbol with a nonzero `st_size` whose address lies in an
-    /// executable section, each with the table it was read from — a declared
-    /// start with its end, as an unwind table's entry is (the lead's decision,
-    /// docs/design/WHY.md §5). One entry per table that states it: a function
+    /// The functions the image's symbol tables declare: every ELF `STT_FUNC`
+    /// symbol with a nonzero `st_size` whose address lies in an executable
+    /// section, each with the table it was read from — a declared start with its
+    /// end, as an unwind table's entry is (the lead's decision,
+    /// docs/design/WHY.md §5) — and every function of a PE's COFF symbol table,
+    /// which states no length: `(start, start)`, the form of a start with no
+    /// end. One entry per table that states it: a function
     /// `.symtab` and `.dynsym` both list is two, of one extent, which the
     /// stated-function list folds into one with two sources.
     ///
     /// Left out, each on purpose:
-    /// - a symbol of size 0: it states a start and nothing about an end, and
+    /// - an ELF symbol of size 0: it states a start and nothing about an end, and
     ///   the assembler gives a label inside other code the same shape (the
     ///   C runtime's `_init` pieces). Its size, where it has one, still ends a
     ///   listed function through the symbol seam.
@@ -695,8 +697,7 @@ impl ImageSource {
     ///   the start would be one byte past the first instruction. Until the
     ///   reader reads the Thumb bit, such a symbol declares no start here.
     ///
-    /// Empty on a PE (its COFF symbol table is not read) and on a WebAssembly
-    /// module (whose bodies are already every function).
+    /// Empty on a WebAssembly module, whose bodies are already every function.
     pub fn symbol_functions(&self) -> Vec<DeclaredFunction> {
         let code: Vec<(u64, u64)> =
             self.image.sections().iter().filter(|s| s.executable && s.in_image && s.size > 0).map(|s| (s.va.0, s.va.0.saturating_add(s.size))).collect();
@@ -707,6 +708,7 @@ impl ImageSource {
             .iter()
             .filter_map(|s| match (s.why, s.extent) {
                 (StartReason::Symbol { .. }, Extent::Stated(n)) if n > 0 => Some((s, n)),
+                (StartReason::Symbol { table: SymbolTable::Coff }, Extent::Unknown) => Some((s, 0)),
                 _ => None,
             })
             .filter(|(s, _)| code.iter().any(|&(lo, hi)| s.va.0 >= lo && s.va.0 < hi))

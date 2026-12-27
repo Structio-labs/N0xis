@@ -447,6 +447,8 @@ runs no discovery of its own. Through the registry (`why`), so `serve` and an MC
     section), `{"source": "symbol", "table": "static" | "dynamic"}` (an ELF `STT_FUNC` symbol
     with a nonzero `st_size` in an executable section, from `.symtab` or `.dynsym`; not a
     symbol of size 0, and not, on 32-bit ARM, one whose `st_value` has the Thumb bit set),
+    `{"source": "symbol", "table": "coff"}` (a function of a PE's COFF symbol table, in an
+    executable section; the table states no length),
     `{"source": "unwind", "table": "pdata"}` (a PE32+ `RUNTIME_FUNCTION`),
     `{"source": "unwind", "table": "eh_frame"}` (an FDE; not one that starts in a PLT section,
     `.plt`/`.plt.got`/`.plt.sec`, which the linker writes over the section's stubs and is no
@@ -479,7 +481,7 @@ runs no discovery of its own. Through the registry (`why`), so `serve` and an MC
   - `name` — the name the function list gives, and the layer that gave it: `user` (a rename),
     `rtti`, `flirt` with `given_by` `project` (kept by `analyze --flirt`) or `argument`
     (`--flirt`), `pdb`, `managed`, `image` with its `table` (`static`: `.symtab`; `dynamic`:
-    `.dynsym`; `exports`; `name_section`), `stub` with the `slot` it jumps through (named after
+    `.dynsym`; `exports`; `coff`: a PE's COFF symbol table; `name_section`), `stub` with the `slot` it jumps through (named after
     the import the slot is bound to), or `fallback` (`sub_…`, `func_N`). `also` — every other
     layer that names the start, most trusted first, each with the name it gives; empty when none
     does.
@@ -902,8 +904,8 @@ The whole image once: its functions, the class names in its RTTI, the index behi
 - Schema: `n0xis.analyze.v1`
 
 ### `sig gen --file <image>`
-Make a signature file from an image that still has its names (an ELF with symbols, or a PE with exports), for `--flirt` to
-name the same functions in an image that has none.
+Make a signature file from an image that still has its names (an ELF with symbols, or a PE with exports or a COFF symbol
+table), for `--flirt` to name the same functions in an image that has none.
 - `--window` — bytes of each function to use (default 32).
 - `--min-fixed` — leave out a signature with fewer fixed bytes than this. The default is the number the reading side asks for.
 - `--include-glue` — keep the functions compilers add to every program (`_init`, `frame_dummy`, …). They are left out
@@ -1810,7 +1812,7 @@ sections above document a subset in depth; every command has `--help`, and
 | `n0xis const identify` | Recognize magic constants. Provide `--value`, or a function (`--file/--pid/--snapshot` + `--addr`), or a Lua chunk (`--lua`) |
 | `n0xis input probe` | Try each actuation method and report which the OS input stack registers and whether each carries the `LLKHF_INJECTED` flag a target may filter |
 | `n0xis locate by-transition` | Snapshot → operator toggles one thing → rescan → keep only what changed |
-| `n0xis sig gen` | Generate a FLIRT-class `.npat` signature database from a *symbolized* image: fingerprint each named function's leading bytes, wildcarding the displacements a linker varies (relative call/jump targets, RIP-relative offsets). An image that names no function this reader reads is refused (`no-named-functions`), with the name tables it states and were not read (a PE's COFF symbol table). Feed the output back with `decomp … --flirt` to name the same functions in a *stripped* binary that statically links them |
+| `n0xis sig gen` | Generate a FLIRT-class `.npat` signature database from a *symbolized* image: fingerprint each named function's leading bytes, wildcarding the displacements a linker varies (relative call/jump targets, RIP-relative offsets). An image that names no function this reader reads is refused (`no-named-functions`), with the name tables it states and were not read (a PE's COFF symbol table that does not lie whole in the file). Feed the output back with `decomp … --flirt` to name the same functions in a *stripped* binary that statically links them |
 | `n0xis sig validate` | Report which bytes are invariant across samples; refuse to bless a signature from <3 deliberately-varied samples |
 
 ### UI-layer localization (not validated) (4)

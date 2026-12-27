@@ -1,0 +1,159 @@
+
+names-i686.exe:     file format pei-i386
+
+Sections:
+Idx Name          Size      VMA       LMA       File off  Algn
+  0 .text         00000130  00401000  00401000  00000400  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, CODE
+  1 .data         00000008  00402000  00402000  00000600  2**2
+                  CONTENTS, ALLOC, LOAD, DATA
+  2 .rdata        00000010  00403000  00403000  00000800  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  3 .eh_fram      000000bc  00404000  00404000  00000a00  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  4 .bss          00000010  00405000  00405000  00000000  2**2
+                  ALLOC
+  5 .idata        00000070  00406000  00406000  00000c00  2**2
+                  CONTENTS, ALLOC, LOAD, READONLY, DATA
+  6 .reloc        00000024  00407000  00407000  00000e00  2**2
+                  CONTENTS, LOAD, READONLY, DATA
+SYMBOL TABLE:
+[  0](sec -2)(fl 0x00)(ty    0)(scl 103) (nx 1) 0x0000001b names.c
+File 
+[  2](sec  1)(fl 0x00)(ty   20)(scl   3) (nx 1) 0x00000000 _inner
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 5
+[  4](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000000 _step
+[  5](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000010 _outer
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 7
+[  7](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000010 _same_as_outer
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 9
+[  9](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000030 _ticks
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 11
+[ 11](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000040 _two_words@8
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 13
+[ 13](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000060 @in_registers@4
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 15
+[ 15](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x00000070 _init
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 17
+[ 17](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 1) 0x000000a0 _entry
+AUX tagndx 0 ttlsiz 0x0 lnnos 0 next 0
+[ 19](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000000 .text
+AUX scnlen 0x11b nreloc 13 nlnno 0
+[ 21](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000000 .data
+AUX scnlen 0x8 nreloc 0 nlnno 0
+[ 23](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000000 .bss
+AUX scnlen 0x10 nreloc 0 nlnno 0
+[ 25](sec  4)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000000 .eh_frame
+AUX scnlen 0xbc nreloc 7 nlnno 0
+[ 27](sec -2)(fl 0x00)(ty    0)(scl 103) (nx 1) 0x0000002a fake
+File 
+[ 29](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000120 .text
+AUX scnlen 0x8 nreloc 0 nlnno 0
+[ 31](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000008 .data
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 33](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000010 .bss
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 35](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000128 .text
+[ 36](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000008 .data
+[ 37](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000010 .bss
+[ 38](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x0000005c .idata$7
+[ 39](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000038 .idata$5
+[ 40](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x0000002c .idata$4
+[ 41](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000050 .idata$6
+[ 42](sec -2)(fl 0x00)(ty    0)(scl 103) (nx 1) 0x00000038 fake
+File 
+[ 44](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000028 hname
+[ 45](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000034 fthunk
+[ 46](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000130 .text
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 48](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000008 .data
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 50](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000010 .bss
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 52](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000000 .idata$2
+AUX scnlen 0x14 nreloc 3 nlnno 0
+[ 54](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000028 .idata$4
+[ 55](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000034 .idata$5
+[ 56](sec -2)(fl 0x00)(ty    0)(scl 103) (nx 1) 0x0000004d fake
+File 
+[ 58](sec  1)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000130 .text
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 60](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000008 .data
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 62](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000010 .bss
+AUX scnlen 0x0 nreloc 0 nlnno 0
+[ 64](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000030 .idata$4
+AUX scnlen 0x4 nreloc 0 nlnno 0
+[ 66](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x0000003c .idata$5
+AUX scnlen 0x4 nreloc 0 nlnno 0
+[ 68](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 1) 0x00000060 .idata$7
+AUX scnlen 0xd nreloc 0 nlnno 0
+[ 70](sec  0)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000000 .text
+[ 71](sec  2)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000008 .data
+[ 72](sec  5)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000010 .bss
+[ 73](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000058 .idata$7
+[ 74](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000034 .idata$5
+[ 75](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000028 .idata$4
+[ 76](sec  6)(fl 0x00)(ty    0)(scl   3) (nx 0) 0x00000040 .idata$6
+[ 77](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 ___RUNTIME_PSEUDO_RELOC_LIST__
+[ 78](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __data_start__
+[ 79](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000008 ___DTOR_LIST__
+[ 80](sec  0)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 ___tls_start__
+[ 81](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __rt_psrelocs_start
+[ 82](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000004 _counter
+[ 83](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000140 __dll_characteristics__
+[ 84](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00001000 __size_of_stack_commit__
+[ 85](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00200000 __size_of_stack_reserve__
+[ 86](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000004 __major_subsystem_version__
+[ 87](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xl_start__
+[ 88](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xi_start__
+[ 89](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xi_end__
+[ 90](sec  5)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 _zeroed
+[ 91](sec  5)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __bss_start__
+[ 92](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 ___RUNTIME_PSEUDO_RELOC_LIST_END__
+[ 93](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00001000 __size_of_heap_commit__
+[ 94](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xd_end__
+[ 95](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xp_start__
+[ 96](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xp_end__
+[ 97](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __dll__
+[ 98](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __minor_os_version__
+[ 99](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 _GetTickCount@0
+[100](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00400000 __image_base__
+[101](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00001000 __section_alignment__
+[102](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xd_start__
+[103](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000040 __IAT_end__
+[104](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __RUNTIME_PSEUDO_RELOC_LIST__
+[105](sec  2)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000008 __data_end__
+[106](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __CTOR_LIST__
+[107](sec  5)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 __bss_end__
+[108](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xc_end__
+[109](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000034 __imp__GetTickCount@0
+[110](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xc_start__
+[111](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000060 __lib32_libkernel32_a_iname
+[112](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 ___CTOR_LIST__
+[113](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000200 __file_alignment__
+[114](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000004 __major_os_version__
+[115](sec  0)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __pei386_runtime_relocator
+[116](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000034 __IAT_start__
+[117](sec  0)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __end__
+[118](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000008 __DTOR_LIST__
+[119](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __DELAY_IMPORT_DIRECTORY_start__
+[120](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00100000 __size_of_heap_reserve__
+[121](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xt_start__
+[122](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00400000 ___ImageBase
+[123](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000003 __subsystem__
+[124](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __DELAY_IMPORT_DIRECTORY_end__
+[125](sec  0)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 ___tls_end__
+[126](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000001 __major_image_version__
+[127](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __loader_flags__
+[128](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __head_lib32_libkernel32_a
+[129](sec  1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000120 _untyped
+[130](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __rt_psrelocs_end
+[131](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __minor_subsystem_version__
+[132](sec -1)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __minor_image_version__
+[133](sec  6)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000038 __imp__Sleep@4
+[134](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000000 __RUNTIME_PSEUDO_RELOC_LIST_END__
+[135](sec  1)(fl 0x00)(ty   20)(scl   2) (nx 0) 0x00000128 _Sleep@4
+[136](sec  3)(fl 0x00)(ty    0)(scl   2) (nx 0) 0x00000010 ___crt_xt_end__
+
+

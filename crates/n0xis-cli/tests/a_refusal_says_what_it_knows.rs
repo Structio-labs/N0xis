@@ -58,8 +58,7 @@ fn analyze_on_what_it_does_not_take_does_not_ask_for_a_pe() {
 }
 
 /// `sig gen` on an image that names no function is not a library of none: a
-/// PE whose names are in no table this reader reads (here no export table and
-/// no COFF symbols; on the audit's mingw image, a COFF symbol table) answered
+/// PE with no export table and no COFF symbol table answered
 /// `functions_total: 0, ok: true` over the functions its `.text` holds.
 #[test]
 fn sig_gen_on_an_image_that_names_nothing_refuses() {
