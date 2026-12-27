@@ -390,7 +390,17 @@ fn reg_name(r: Register) -> String {
     if r == Register::None {
         return String::new();
     }
-    format!("{:?}", r.full_register()).to_lowercase()
+    in_lower_case(&r.full_register())
+}
+
+/// The decoder's own name of a register or a mnemonic, as the tool writes them. It is asked
+/// for with every instruction, so in the one string it is returned in.
+pub(crate) fn in_lower_case(name: &dyn std::fmt::Debug) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(8);
+    let _ = write!(out, "{name:?}");
+    out.make_ascii_lowercase();
+    out
 }
 
 /// The **vector** registers under the name the rest of the tool uses.
@@ -499,8 +509,10 @@ static X86_DISPLAY_REGS: &[(&str, &str)] = &[
 /// width. Mirrors the naming `reg_name` produces (iced's `full_register`), but
 /// works from a string since a query register never comes from a decode.
 fn normalize_reg_x64(reg: &str) -> String {
-    let r = reg.trim().to_ascii_lowercase();
-    match r.as_str() {
+    let r = reg.trim();
+    // Nearly always lower case already, and asked for with every register of every expression.
+    let r = if r.bytes().any(|b| b.is_ascii_uppercase()) { std::borrow::Cow::Owned(r.to_ascii_lowercase()) } else { r.into() };
+    match r.as_ref() {
         "rax" | "eax" | "ax" | "al" | "ah" => "rax".into(),
         "rbx" | "ebx" | "bx" | "bl" | "bh" => "rbx".into(),
         "rcx" | "ecx" | "cx" | "cl" | "ch" => "rcx".into(),
@@ -540,7 +552,7 @@ fn normalize_reg_x64(reg: &str) -> String {
                     return format!("r{stem}");
                 }
             }
-            r
+            r.into_owned()
         }
     }
 }
@@ -1125,14 +1137,14 @@ fn build_insn(
 ) -> DecodedInsn {
     #[cfg(test)]
     FORMATTED.with(|n| n.set(n.get() + 1));
-    let mut text = String::new();
+    let mut text = String::with_capacity(32);
     fmt.format(instr, &mut text);
     let bare = bare_insn(instr, all_bytes, base_va);
     DecodedInsn {
         va: bare.va,
         len: bare.len,
         bytes: bare.bytes.to_vec(),
-        mnemonic: format!("{:?}", instr.mnemonic()).to_lowercase(),
+        mnemonic: in_lower_case(&instr.mnemonic()),
         text,
         kind: bare.kind,
         target: bare.target,

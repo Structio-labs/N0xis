@@ -222,7 +222,7 @@ fn reads_of<'e>(e: &'e MicroExpr, read: &mut BTreeSet<&'e str>, addressed: &mut 
             read.insert(v);
         }
         MicroExpr::Load { addr, .. } => place_of(addr, read, addressed),
-        _ => crate::typeinfer::expr_children(e).into_iter().for_each(|c| reads_of(c, read, addressed)),
+        _ => crate::typeinfer::expr_children(e).for_each(|c| reads_of(c, read, addressed)),
     }
 }
 
@@ -375,7 +375,7 @@ impl<'b> Values<'b> {
                         place_of(addr, &mut read, &mut addressed);
                         reads_of(value, &mut read, &mut addressed);
                     }
-                    other => crate::optimize::stmt_read_exprs(other).into_iter().for_each(|e| reads_of(e, &mut read, &mut addressed)),
+                    other => crate::optimize::stmt_read_exprs(other).for_each(|e| reads_of(e, &mut read, &mut addressed)),
                 }
                 made_at.push((addressed.len(), bi, si));
             }
@@ -922,7 +922,7 @@ fn widest_store(blocks: &[SsaBlock], frame: &crate::ssa::Frame, want: i128) -> O
 }
 
 fn reads_memory(e: &MicroExpr) -> bool {
-    matches!(e, MicroExpr::Load { .. } | MicroExpr::Call { .. } | MicroExpr::Unknown(_)) || crate::typeinfer::expr_children(e).into_iter().any(reads_memory)
+    matches!(e, MicroExpr::Load { .. } | MicroExpr::Call { .. } | MicroExpr::Unknown(_)) || crate::typeinfer::expr_children(e).any(reads_memory)
 }
 
 /// One call, and what is asked to say what it passes.
@@ -1165,7 +1165,7 @@ fn vars_of<'e>(e: &'e MicroExpr, out: &mut BTreeSet<&'e str>) {
     if let MicroExpr::Var(v) = e {
         out.insert(v);
     }
-    crate::typeinfer::expr_children(e).into_iter().for_each(|c| vars_of(c, out));
+    crate::typeinfer::expr_children(e).for_each(|c| vars_of(c, out));
 }
 
 #[cfg(test)]

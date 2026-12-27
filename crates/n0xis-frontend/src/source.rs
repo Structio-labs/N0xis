@@ -399,9 +399,14 @@ impl Src {
 
     /// What code in this source names besides branches and RIP-relative operands
     /// ([`n0xis_core::CodeReferences`]), by the image's own relocations. Nothing for a
-    /// source that is not an image.
-    pub fn code_references(&self) -> n0xis_core::CodeReferences {
+    /// source that is not an image. A session asks with every function that has a jump table.
+    pub fn code_references(&self) -> std::sync::Arc<n0xis_core::CodeReferences> {
+        static KEPT: crate::kept::Kept<n0xis_sources::SourceId, n0xis_core::CodeReferences> = crate::kept::Kept::new();
         let Src::Static(img) = self else { return Default::default() };
+        KEPT.or_make(img.identity(), || self.read_code_references(img))
+    }
+
+    fn read_code_references(&self, img: &n0xis_sources::ImageSource) -> n0xis_core::CodeReferences {
         if img.pointer_size().is_none() {
             return Default::default();
         }

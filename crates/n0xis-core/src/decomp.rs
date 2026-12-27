@@ -942,7 +942,7 @@ fn unsaid_in_body(blocks: &[SsaBlock], names: &RenderNames, phis: PhiGivesValue)
     for b in blocks {
         let prints_no_value = |s: &n0xis_arch::MicroStmt| matches!(s, n0xis_arch::MicroStmt::Return(Some(e)) if names.returns_nothing(e));
         for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names) && !prints_no_value(&s.stmt)) {
-            crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(&mut look);
+            crate::optimize::stmt_read_exprs(&s.stmt).for_each(&mut look);
         }
         if b.terminator == "cjmp" {
             match &b.condition {

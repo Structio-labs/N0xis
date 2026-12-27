@@ -547,16 +547,18 @@ fn harvest_stack_loads(e: &MicroExpr, frames: &BTreeSet<String>, slots: &SlotNam
     }
 }
 
-/// The immediate sub-expressions of `e`, for a generic recursive walk.
-pub(crate) fn expr_children(e: &MicroExpr) -> Vec<&MicroExpr> {
-    match e {
-        MicroExpr::Load { addr, .. } => vec![addr],
-        MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => vec![v],
-        MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => vec![l, r],
-        MicroExpr::Select { cond, a, b } => vec![cond, a, b],
-        MicroExpr::Call { args, .. } => args.iter().collect(),
-        MicroExpr::Const { .. } | MicroExpr::Var(_) | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => vec![],
-    }
+/// The immediate sub-expressions of `e`, for a generic recursive walk. Every pass walks
+/// every expression, some of them many times, so the walk asks for no memory.
+pub(crate) fn expr_children(e: &MicroExpr) -> impl Iterator<Item = &MicroExpr> {
+    let (few, args): ([Option<&MicroExpr>; 3], &[MicroExpr]) = match e {
+        MicroExpr::Load { addr, .. } => ([Some(addr), None, None], &[]),
+        MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => ([Some(v), None, None], &[]),
+        MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => ([Some(l), Some(r), None], &[]),
+        MicroExpr::Select { cond, a, b } => ([Some(cond), Some(a), Some(b)], &[]),
+        MicroExpr::Call { args, .. } => ([None; 3], args),
+        MicroExpr::Const { .. } | MicroExpr::Var(_) | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => ([None; 3], &[]),
+    };
+    few.into_iter().flatten().chain(args)
 }
 
 /// Mark, in `signed`, the stack-slot offsets of any `Load` used as an operand of

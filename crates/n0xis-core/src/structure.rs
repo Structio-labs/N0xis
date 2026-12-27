@@ -821,7 +821,7 @@ fn reads_in_the_text(blocks: &[SsaBlock], goes_by_it: impl Fn(usize) -> bool) ->
 /// whether or not its result is read.
 fn gives_only_a_value(stmt: &MicroStmt) -> bool {
     fn calls(e: &MicroExpr) -> bool {
-        matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).into_iter().any(calls)
+        matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).any(calls)
     }
     matches!(stmt, MicroStmt::Assign { value, .. } if !calls(value))
 }
@@ -1209,7 +1209,7 @@ fn copies_may_join_the_body(ctx: &Ctx, latch: usize, through: Option<usize>, bod
     !ctx.blocks.iter().enumerate().filter(|(i, _)| !body.contains(i)).any(|(_, block)| {
         block.condition.as_ref().is_some_and(reads_a_copy)
             || block.phis.iter().any(|p| p.inputs.iter().any(|i| written.contains(&ctx.names.var_display(&i.value))))
-            || block.stmts.iter().any(|s| crate::optimize::stmt_read_exprs(&s.stmt).into_iter().any(reads_a_copy))
+            || block.stmts.iter().any(|s| crate::optimize::stmt_read_exprs(&s.stmt).any(reads_a_copy))
     })
 }
 

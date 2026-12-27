@@ -48,7 +48,7 @@ fn reg_name(r: Register) -> String {
     if r == Register::None {
         return String::new();
     }
-    format!("{:?}", r.full_register()).to_lowercase()
+    crate::x64::in_lower_case(&r.full_register())
 }
 
 /// The mode the instruction was decoded in. A register's *full* width is the
@@ -749,7 +749,7 @@ fn accumulator_halves(width: Bits) -> Option<(Register, Register)> {
 fn opaque_flags(mnemonic: Mnemonic) -> MicroStmt {
     MicroStmt::Assign {
         dst: FLAGS_VAR.to_string(),
-        value: MicroExpr::OpaqueFlags { mnemonic: format!("{mnemonic:?}").to_lowercase() },
+        value: MicroExpr::OpaqueFlags { mnemonic: crate::x64::in_lower_case(&mnemonic) },
     }
 }
 

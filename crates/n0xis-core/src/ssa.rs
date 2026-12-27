@@ -334,7 +334,7 @@ fn made_of_what_came<'b>(blocks: &'b [SsaBlock], ints: &[&str], regs: &[&str]) -
             MicroExpr::Binary(BinOp::Or, old, new) if matches!(old.as_ref(), MicroExpr::Binary(BinOp::And, x, keep) if matches!((x.as_ref(), keep.as_ref()), (MicroExpr::Var(_), MicroExpr::Const { .. }))) => reads(new, out),
             // What a function gives is not made of what its call lists.
             MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)) => {}
-            _ => crate::typeinfer::expr_children(e).into_iter().for_each(|c| reads(c, out)),
+            _ => crate::typeinfer::expr_children(e).for_each(|c| reads(c, out)),
         }
     }
     // Forward from each entry value to what is made of it, once over each edge. A copy and
@@ -398,7 +398,9 @@ fn stmt_dst(stmt: &MicroStmt) -> Option<&str> {
 pub(crate) fn collect_expr_vars(e: &MicroExpr, out: &mut BTreeSet<String>) {
     match e {
         MicroExpr::Var(name) => {
-            out.insert(name.clone());
+            if !out.contains(name) {
+                out.insert(name.clone());
+            }
         }
         MicroExpr::Load { addr, .. } => collect_expr_vars(addr, out),
         MicroExpr::Unary(_, v) => collect_expr_vars(v, out),
@@ -1731,7 +1733,7 @@ pub(crate) fn pointed_offsets(blocks: &[SsaBlock], at: &Frame, stack_pointer: &s
         for s in &b.stmts {
             let flags = matches!(&s.stmt, MicroStmt::Assign { dst, .. } if ssa_root(dst) == n0xis_arch::FLAGS_VAR);
             let of = if flags { &mut compared } else { &mut used };
-            crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| collect_expr_vars(e, of));
+            crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| collect_expr_vars(e, of));
         }
     }
     let bound = |v: &String| compared.contains(v) && !used.contains(v);

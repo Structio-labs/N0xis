@@ -161,7 +161,7 @@ fn read_bits<'e>(e: &'e MicroExpr, d: Bitset, arguments: Arguments, f: &mut impl
 }
 
 fn holds_a_call(e: &MicroExpr) -> bool {
-    matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).into_iter().any(holds_a_call)
+    matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).any(holds_a_call)
 }
 
 /// `e` without what cannot reach the bits `d` of it. `None` where nothing goes.
@@ -220,7 +220,7 @@ fn lane_seen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
 
 /// Whether evaluating `e` runs a function of the program.
 fn runs_code(e: &MicroExpr) -> bool {
-    matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_))) || crate::typeinfer::expr_children(e).into_iter().any(runs_code)
+    matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_))) || crate::typeinfer::expr_children(e).any(runs_code)
 }
 
 /// Whether `x` and `y` are one expression in the bits `d`: the same one, or either a

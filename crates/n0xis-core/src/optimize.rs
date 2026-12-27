@@ -74,7 +74,7 @@ fn depth_with(e: &MicroExpr, inlined: Option<(&str, usize)>) -> usize {
 
 /// The deepest expression a statement reads.
 fn stmt_read_depth(stmt: &MicroStmt) -> usize {
-    stmt_read_exprs(stmt).into_iter().map(expr_depth).max().unwrap_or(0)
+    stmt_read_exprs(stmt).map(expr_depth).max().unwrap_or(0)
 }
 
 /// One explainable change a sub-pass made. `at` anchors it to the statement's
@@ -655,19 +655,19 @@ fn expr_prop_round(
                 // stands alone takes its arguments as one inside an expression does:
                 // `signal(10, 1);`, and not two registers set above it. Where it goes when that
                 // is computed keeps its own line.
-                let given = matches!(&stmts[j].stmt, MicroStmt::Call { args, .. } if expr_uses_var(args.iter().collect(), &dst))
-                    && !matches!(&stmts[j].stmt, MicroStmt::Call { target: CallTarget::Indirect(at), .. } if expr_uses_var(vec![at], &dst));
+                let given = matches!(&stmts[j].stmt, MicroStmt::Call { args, .. } if expr_uses_var(args.iter(), &dst))
+                    && !matches!(&stmts[j].stmt, MicroStmt::Call { target: CallTarget::Indirect(at), .. } if expr_contains_var(at, &dst));
                 if stmt_is_barrier(&stmts[j].stmt) && !folds_back && !given {
                     i += 1;
                     continue 'stmts;
                 }
                 if expr_uses_var(stmt_read_exprs(&stmts[j].stmt), &dst) {
-                    if order_is_lost(&stmt_read_exprs(&stmts[j].stmt), &dst, &def_expr) {
+                    if order_is_lost(&stmts[j].stmt, &dst, &def_expr) {
                         i += 1;
                         continue 'stmts;
                     }
                     let inlined = Some((dst.as_str(), expr_depth(&def_expr)));
-                    let grown = stmt_read_exprs(&stmts[j].stmt).into_iter().map(|e| depth_with(e, inlined)).max();
+                    let grown = stmt_read_exprs(&stmts[j].stmt).map(|e| depth_with(e, inlined)).max();
                     if grown.is_some_and(|depth| depth > MAX_PROPAGATED_DEPTH) {
                         i += 1;
                         continue 'stmts;
@@ -722,22 +722,22 @@ fn expr_prop_round(
     changed
 }
 
-/// Would `def`, put where a statement that reads `exprs` uses `dst`, no longer be
+/// Would `def`, put where `stmt` uses `dst`, no longer be
 /// known to come first? The operands of one expression have no order in C, so a call
 /// put beside a read it may change, or a read beside such a call, says nothing of which
 /// happens first: `f(&v); return v[1] * 100 + x;` with `x` the call's result printed
 /// `v[1] * 100 + f(&v)`. And a call put in an arm of a choice is made on one way only.
 /// What is computed *from* the definition does come after it: `*(f() + 8)`, `g(f())`.
-fn order_is_lost(exprs: &[&MicroExpr], dst: &str, def: &MicroExpr) -> bool {
+fn order_is_lost(stmt: &MicroStmt, dst: &str, def: &MicroExpr) -> bool {
     fn has(e: &MicroExpr, what: &impl Fn(&MicroExpr) -> bool) -> bool {
-        what(e) || crate::typeinfer::expr_children(e).into_iter().any(|c| has(c, what))
+        what(e) || crate::typeinfer::expr_children(e).any(|c| has(c, what))
     }
     let is_call = |e: &MicroExpr| matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)));
     let is_load = |e: &MicroExpr| matches!(e, MicroExpr::Load { .. });
     let (calls, loads) = (has(def, &is_call), has(def, &is_load));
     let unordered = |e: &MicroExpr| (is_call(e) && (calls || loads) || is_load(e) && calls) && !expr_contains_var(e, dst);
     let on_one_way = |e: &MicroExpr| calls && matches!(e, MicroExpr::Select { a, b, .. } if expr_contains_var(a, dst) || expr_contains_var(b, dst));
-    exprs.iter().any(|e| has(e, &unordered) || has(e, &on_one_way))
+    stmt_read_exprs(stmt).any(|e| has(e, &unordered) || has(e, &on_one_way))
 }
 
 /// Statements that must not be crossed when sinking a definition forward:
@@ -753,10 +753,11 @@ fn stmt_is_barrier(stmt: &MicroStmt) -> bool {
     }
 }
 
-pub(crate) fn stmt_read_exprs(stmt: &MicroStmt) -> Vec<&MicroExpr> {
-    match stmt {
-        MicroStmt::Assign { value, .. } => vec![value],
-        MicroStmt::Store { addr, value, .. } => vec![addr, value],
+/// The expressions a statement reads. Asks for no memory, as [`crate::typeinfer::expr_children`].
+pub(crate) fn stmt_read_exprs(stmt: &MicroStmt) -> impl Iterator<Item = &MicroExpr> {
+    let (args, few): (&[MicroExpr], [Option<&MicroExpr>; 2]) = match stmt {
+        MicroStmt::Assign { value, .. } => (&[], [Some(value), None]),
+        MicroStmt::Store { addr, value, .. } => (&[], [Some(addr), Some(value)]),
         // An indirect call **reads its target**, and leaving it out of this list
         // was a silent correctness bug with a very specific victim: a C++ virtual
         // dispatch loads the vptr into a variable whose only consumer is the call
@@ -765,20 +766,18 @@ pub(crate) fn stmt_read_exprs(stmt: &MicroStmt) -> Vec<&MicroExpr> {
         // both the parameter it came from and the class it identified were gone.
         // Measured on a Qt shared library: 232 of 274 unresolved virtual
         // dispatches were exactly this.
-        MicroStmt::Call { target, args, .. } => {
-            let mut reads: Vec<&MicroExpr> = args.iter().collect();
-            if let CallTarget::Indirect(t) = target {
-                reads.push(t);
-            }
-            reads
-        }
-        MicroStmt::Return(Some(e)) => vec![e],
-        MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => vec![],
-    }
+        MicroStmt::Call { target, args, .. } => match target {
+            CallTarget::Indirect(t) => (args, [Some(t), None]),
+            _ => (args, [None; 2]),
+        },
+        MicroStmt::Return(Some(e)) => (&[], [Some(e), None]),
+        MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => (&[], [None; 2]),
+    };
+    args.iter().chain(few.into_iter().flatten())
 }
 
-fn expr_uses_var(exprs: Vec<&MicroExpr>, name: &str) -> bool {
-    exprs.into_iter().any(|e| expr_contains_var(e, name))
+fn expr_uses_var<'e>(mut exprs: impl Iterator<Item = &'e MicroExpr>, name: &str) -> bool {
+    exprs.any(|e| expr_contains_var(e, name))
 }
 
 fn expr_contains_var(e: &MicroExpr, name: &str) -> bool {
@@ -1250,9 +1249,9 @@ impl Exports {
 fn calls_inside(stmt: &MicroStmt) -> bool {
     fn calls(e: &MicroExpr) -> bool {
         matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)))
-            || crate::typeinfer::expr_children(e).into_iter().any(calls)
+            || crate::typeinfer::expr_children(e).any(calls)
     }
-    stmt_read_exprs(stmt).into_iter().any(calls)
+    stmt_read_exprs(stmt).any(calls)
 }
 
 /// What a call leaves: a callee writes the slots whose address escaped to it, and what
@@ -1562,36 +1561,16 @@ fn dead_store_round(
 
 fn count_uses(blocks: &[SsaBlock]) -> HashMap<String, usize> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    let bump = |e: &MicroExpr, counts: &mut HashMap<String, usize>| {
-        walk_expr_vars(e, &mut |name| *counts.entry(name.to_string()).or_insert(0) += 1);
-    };
-    for b in blocks {
-        for phi in &b.phis {
-            for input in &phi.inputs {
-                *counts.entry(input.value.clone()).or_insert(0) += 1;
-            }
-        }
-        for s in &b.stmts {
-            for e in stmt_read_exprs(&s.stmt) {
-                bump(e, &mut counts);
-            }
-            // An unlifted instruction's reads are names, not expressions, and
-            // each is a use: this is what keeps `r8 = r3` alive in front of
-            // `strb r8, [r1]`.
-            if let MicroStmt::Unlifted { reads, .. } = &s.stmt {
-                for r in reads.regs() {
-                    *counts.entry(r.clone()).or_insert(0) += 1;
-                }
-            }
-        }
-        if let Some(cond) = &b.condition {
-            bump(cond, &mut counts);
-        }
-    }
+    each_var(blocks, &mut |name| match counts.get_mut(name) {
+        Some(n) => *n += 1,
+        None => _ = counts.insert(name.to_string(), 1),
+    });
     counts
 }
 
-/// Every SSA name the blocks read, an unlifted instruction's included.
+/// Every SSA name the blocks read. An unlifted instruction's reads are names, not
+/// expressions, and each is a use: this is what keeps `r8 = r3` alive in front of
+/// `strb r8, [r1]`.
 pub(crate) fn each_var<'b>(blocks: &'b [SsaBlock], f: &mut impl FnMut(&'b str)) {
     for b in blocks {
         for i in b.phis.iter().flat_map(|p| &p.inputs) {
@@ -1858,7 +1837,7 @@ mod tests {
                 _ => 0,
             }
         }
-        stmt_read_exprs(stmt).into_iter().map(in_expr).sum()
+        stmt_read_exprs(stmt).map(in_expr).sum()
     }
 
     #[test]
@@ -2258,7 +2237,7 @@ mod tests {
         let call = MicroExpr::Call { target: CallTarget::Direct { va: Va(0x1000) }, args: vec![var("rdi.0")] };
         let add = |a: MicroExpr, b: MicroExpr| MicroExpr::binary(BinOp::Add, a, b);
         let choice = |a: MicroExpr, b: MicroExpr| MicroExpr::Select { cond: Box::new(var("c.1")), a: Box::new(a), b: Box::new(b) };
-        let lost = |e: MicroExpr, def: &MicroExpr| order_is_lost(&[&e], "rax.1", def);
+        let lost = |e: MicroExpr, def: &MicroExpr| order_is_lost(&MicroStmt::Return(Some(e)), "rax.1", def);
         for (case, e, def) in [
             ("a read before the call's result", add(load(var("rsp.1")), var("rax.1")), &call),
             ("a read after it", add(var("rax.1"), load(var("rsp.1"))), &call),

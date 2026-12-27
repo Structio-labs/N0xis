@@ -1323,7 +1323,7 @@ fn step_back(ctx: &Ctx, stmt: &MicroStmt, read: &mut BTreeMap<String, bool>) {
     let exprs: Vec<&MicroExpr> = match stmt {
         MicroStmt::Call { target: CallTarget::Indirect(t), .. } => vec![t],
         MicroStmt::Call { .. } | MicroStmt::Return(_) => Vec::new(),
-        other => crate::optimize::stmt_read_exprs(other),
+        other => crate::optimize::stmt_read_exprs(other).collect(),
     };
     let kept = match stmt {
         MicroStmt::Assign { value, .. } => n0xis_arch::lane_merge(value),

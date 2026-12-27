@@ -169,7 +169,7 @@ impl Places {
         let mut unset: HashSet<&str> = HashSet::new();
         for b in blocks {
             for s in &b.stmts {
-                crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| crate::optimize::walk_expr_vars(e, &mut |v| _ = unset.insert(v)));
+                crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| crate::optimize::walk_expr_vars(e, &mut |v| _ = unset.insert(v)));
             }
             b.condition.iter().for_each(|c| crate::optimize::walk_expr_vars(c, &mut |v| _ = unset.insert(v)));
             unset.extend(b.phis.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
@@ -539,7 +539,7 @@ fn frame_accesses<'b>(blocks: &'b [SsaBlock], view: &FrameView, target: &FrameTa
             let mut inner = |addr: &MicroExpr, bits| seen.extend(slot_of(addr, bits).map(|slot| Access { slot, keeps: None, load: true, used: true, at: s.va }));
             match whole {
                 Some(addr) => each_load(addr, &mut inner),
-                None => crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| each_load(e, &mut inner)),
+                None => crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| each_load(e, &mut inner)),
             }
         }
         if let Some(c) = &b.condition {
@@ -666,7 +666,7 @@ impl SlotNames {
                 if let MicroStmt::Store { addr, .. } = &s.stmt {
                     note(addr);
                 }
-                crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| each_address(e, &mut note));
+                crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| each_address(e, &mut note));
             }
             if let Some(c) = &b.condition {
                 each_address(c, &mut note);
@@ -721,7 +721,7 @@ impl SlotNames {
                 && b.stmts.iter().all(|s| match &s.stmt {
                     MicroStmt::Assign { dst, value } if self.is_move(dst, value, sp) => true,
                     MicroStmt::Assign { dst, .. } if root(dst) == n0xis_arch::FLAGS_VAR && !read.contains(dst.as_str()) => true,
-                    other => crate::optimize::stmt_read_exprs(other).into_iter().all(all_at_origin),
+                    other => crate::optimize::stmt_read_exprs(other).all(all_at_origin),
                 })
         })
     }
@@ -1111,7 +1111,7 @@ mod tests {
     /// Does the function load what it returns, and not state a value for it?
     fn returns_a_load(opt: &OptArtifact) -> bool {
         fn has_load(e: &MicroExpr) -> bool {
-            matches!(e, MicroExpr::Load { .. }) || crate::typeinfer::expr_children(e).into_iter().any(has_load)
+            matches!(e, MicroExpr::Load { .. }) || crate::typeinfer::expr_children(e).any(has_load)
         }
         opt.blocks.iter().flat_map(|b| &b.stmts).any(|s| match &s.stmt {
             MicroStmt::Return(Some(e)) => has_load(e),

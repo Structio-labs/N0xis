@@ -756,7 +756,7 @@ impl RenderNames {
 }
 
 fn has_call(e: &MicroExpr) -> bool {
-    matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).into_iter().any(has_call)
+    matches!(e, MicroExpr::Call { .. }) || crate::typeinfer::expr_children(e).any(has_call)
 }
 
 /// Recognize `base + k` (or bare `base`), the one address shape stack locals

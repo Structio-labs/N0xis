@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use n0xis_contracts::{NumberLiteral, Response, Va};
 use serde_json::{Value, json};
 
+use crate::kept::Kept;
 use crate::source::{SourceSpec, Src, resolve};
 
 /// A handler: JSON arguments in, the standard `{ok,data,meta}` envelope out.
@@ -502,8 +503,7 @@ fn rtti_vtable_map(src: &Src) -> Result<std::sync::Arc<std::collections::HashMap
 /// vtable map above. `.eh_frame` is walked once (14 355 FDEs on `libQt6Core.so.6`)
 /// and every later function looks its regions up by address, so attaching
 /// exception edges costs one scan per process rather than one per decompile.
-type EhMemo = Option<(n0xis_sources::SourceId, std::sync::Arc<EhMap>)>;
-static EH_MEMO: std::sync::Mutex<EhMemo> = std::sync::Mutex::new(None);
+static EH_KEPT: Kept<n0xis_sources::SourceId, EhMap> = Kept::new();
 
 /// A PE's preferred image base — `.pdata` and `.xdata` are written entirely in
 /// RVAs, so nothing in them can be read without it. `None` for anything that is
@@ -727,21 +727,7 @@ fn first_holders(functions: &[n0xis_core::EhFunction]) -> Vec<(u64, Option<usize
 }
 
 fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
-    let id = src.as_mem().identity();
-    if let Some(id) = id
-        && let Ok(memo) = EH_MEMO.lock()
-        && let Some((l, m)) = memo.as_ref()
-        && *l == id
-    {
-        return m.clone();
-    }
-    let arc = std::sync::Arc::new(EhMap::new(scan_unwind_stated(src)));
-    if let Some(id) = id
-        && let Ok(mut memo) = EH_MEMO.lock()
-    {
-        *memo = Some((id, arc.clone()));
-    }
-    arc
+    EH_KEPT.or_make(src.as_mem().identity(), || EhMap::new(scan_unwind_stated(src)))
 }
 
 /// Everything the image states about where its functions are, as
@@ -769,26 +755,21 @@ fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
 /// Made once for an image: a session asks with every command, and on an image of 170 MB the
 /// list takes longer than the rest of a listing's answer.
 pub fn stated_functions(src: &Src) -> std::sync::Arc<Vec<n0xis_core::StatedFunction>> {
-    let (Src::Static(image), Some(id)) = (src, src.as_mem().identity()) else { return std::sync::Arc::new(read_stated_functions(src)) };
-    let pdb = crate::pdb_syms::lookup(image);
-    if let Ok(memo) = STATED_MEMO.lock()
-        && let Some((of, by, list)) = memo.as_ref()
-        && *of == id
-        && std::sync::Arc::ptr_eq(by, &pdb)
-    {
-        return list.clone();
-    }
-    let list = std::sync::Arc::new(read_stated_functions(src));
-    if let Ok(mut memo) = STATED_MEMO.lock() {
-        *memo = Some((id, pdb, list.clone()));
-    }
-    list
+    static KEPT: Kept<(n0xis_sources::SourceId, FoundPdb), Vec<n0xis_core::StatedFunction>> = Kept::new();
+    let Src::Static(image) = src else { return std::sync::Arc::new(read_stated_functions(src)) };
+    let key = src.as_mem().identity().map(|id| (id, FoundPdb(crate::pdb_syms::lookup(image))));
+    KEPT.or_make(key, || read_stated_functions(src))
 }
 
-/// An image's functions, and the PDB some of them are from: another PDB found for it (`symbols
-/// add`) is another list.
-type StatedMemo = Option<(n0xis_sources::SourceId, std::sync::Arc<crate::pdb_syms::PdbLookup>, std::sync::Arc<Vec<n0xis_core::StatedFunction>>)>;
-static STATED_MEMO: std::sync::Mutex<StatedMemo> = std::sync::Mutex::new(None);
+/// The PDB some of an image's functions are from: another one found for it (`symbols add`) is
+/// another list.
+struct FoundPdb(std::sync::Arc<crate::pdb_syms::PdbLookup>);
+
+impl PartialEq for FoundPdb {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 fn read_stated_functions(src: &Src) -> Vec<n0xis_core::StatedFunction> {
     use n0xis_core::{StatedBy, StatedFunction};
@@ -3110,7 +3091,7 @@ impl Plugin for AnalysisPasses {
                             query: query.clone(),
                             limit,
                             held: listed,
-                            references: code_refs,
+                            references: code_refs.as_ref().clone(),
                             words,
                             strings_are_terminated: terminated,
                             string_objects: string_objects.clone(),

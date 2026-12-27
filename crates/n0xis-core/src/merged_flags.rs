@@ -40,7 +40,7 @@ fn asked(e: &MicroExpr) -> Option<(&str, &str)> {
 
 fn each<'e>(e: &'e MicroExpr, f: &mut impl FnMut(&'e MicroExpr)) {
     f(e);
-    crate::typeinfer::expr_children(e).into_iter().for_each(|c| each(c, f));
+    crate::typeinfer::expr_children(e).for_each(|c| each(c, f));
 }
 
 /// Where a version of the flags is made.

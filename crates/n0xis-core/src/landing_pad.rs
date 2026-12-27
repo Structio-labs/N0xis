@@ -135,7 +135,7 @@ pub(crate) fn drop_unread(blocks: &mut [SsaBlock]) {
     let mut read: BTreeSet<String> = BTreeSet::new();
     for b in blocks.iter() {
         for s in &b.stmts {
-            crate::optimize::stmt_read_exprs(&s.stmt).into_iter().for_each(|e| crate::ssa::collect_expr_vars(e, &mut read));
+            crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| crate::ssa::collect_expr_vars(e, &mut read));
             if let MicroStmt::Unlifted { reads, .. } = &s.stmt {
                 read.extend(reads.regs().iter().cloned());
             }
