@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -103,7 +103,7 @@
+         stored.extend(seen.accesses.iter().filter(|a| a.stores).map(|a| a.bytes));
+         let read = seen.accesses.iter().filter(|a| !a.stores).map(|a| a.bytes).chain(seen.stepped.iter().filter(|s| !s.stores).map(|s| s.element));
+         for slot in read.collect::<BTreeSet<Span>>() {
+-            if stored.iter().any(|s| meet(*s, slot)) {
++            if stored.is_empty() {
+                 continue;
+             }
+             if let Some(from) = seen.handed_out.range(..=slot.0).next_back()

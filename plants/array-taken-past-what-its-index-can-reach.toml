@@ -1,0 +1,6 @@
+why = "An index cut by a mask can name so many elements and no more; read as one of no known bound it takes in the slots behind the array."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_array_ends_where_its_index_does"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Reader<'b>::greatest"]

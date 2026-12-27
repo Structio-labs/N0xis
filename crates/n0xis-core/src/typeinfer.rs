@@ -75,6 +75,11 @@ pub struct LocalVar {
     /// `c_type(size_bits, signed)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_override: Option<String>,
+    /// More than one place in this many bytes from `offset` is accessed, and they are one
+    /// variable ([`crate::parts`]): an array of this many of the type above. `None` = the
+    /// one slot at `offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elements: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -628,6 +633,7 @@ fn recover_locals(accesses: &[MemAccess], signed_use: &BTreeSet<i64>, frames: &B
             signed: signed || signed_use.contains(&offset),
             access_count: count,
             type_override: None,
+            elements: None,
         })
         .collect()
 }

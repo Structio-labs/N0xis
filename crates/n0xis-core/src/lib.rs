@@ -49,6 +49,7 @@ mod merged_flags;
 mod noreturn;
 mod noreturn_ipa;
 mod optimize;
+mod parts;
 mod pointer;
 mod pointer_tail;
 mod profile;

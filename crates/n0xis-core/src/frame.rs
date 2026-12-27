@@ -726,6 +726,20 @@ impl SlotNames {
         })
     }
 
+    /// The bytes of the frame that are no object of the function, by the offsets slots are
+    /// named by: from the return address up, which is the caller's (the parameters' homes
+    /// and the words of the stack among it), and where registers the caller wants back are
+    /// kept ([`SlotRoles`]). `blocks` are the ones before propagation. Of a frame at no known
+    /// distance from entry, only the second is known.
+    pub(crate) fn not_the_functions_own(&self, blocks: &[SsaBlock], target: &FrameTarget) -> Vec<(i64, i64)> {
+        let Some((part, origin)) = &self.origin else { return Vec::new() };
+        let named = |off: i128| i64::try_from(off - origin).ok();
+        let saves = SlotRoles::of(blocks, &FrameView::of(blocks, target), target).saves;
+        let saves = saves.iter().filter(|(base, ..)| base == part).filter_map(|(_, off, bytes)| Some((named(*off)?, named(off + bytes)?)));
+        let callers = (*part == Base::Frame).then(|| named(0)).flatten().map(|from| (from, i64::MAX));
+        saves.chain(callers).collect()
+    }
+
     /// `e` as a name and a constant away from it, as [`Frame`] reads one.
     pub(crate) fn split<'e>(&self, e: &'e MicroExpr) -> Option<(&'e str, i128)> {
         self.places.entry.split(e)
@@ -1355,17 +1369,21 @@ mod tests {
             0x58, // pop rax
             0xc3, // ret
         ];
-        for style in [DecompStyle::Ssa, DecompStyle::Goto] {
-            let text = printed(code.clone(), style);
-            assert!(text.contains("&local_4;") && text.contains("&local_0;") && !text.contains("local_neg"), "two names tell another distance than their slots have: {text}");
+        // The processor writes two addresses four apart, into the eight bytes pushed. As two
+        // variables, `&local_4` and `&local_0`, they were as far apart as a compiler puts two
+        // variables: 1 byte the other way.
+        let text = printed(code.clone(), DecompStyle::Ssa);
+        assert!(text.contains("uint8_t local_0[0x8];"), "the slot the body names is not declared: {text}");
+        for text in [text, printed(code, DecompStyle::Goto)] {
+            assert!(text.contains("&local_0[0x4];") && text.contains("&local_0;") && !text.contains("local_neg"), "two names tell another distance than their slots have: {text}");
         }
-        let text = printed(code, DecompStyle::Ssa);
-        assert!(text.contains(" local_4;") && text.contains(" local_0;"), "a slot the body names is not declared: {text}");
     }
 
     /// `mov [rbp+rax*4-0x30],edx` beside `[rbp-0x34]`: the array is written from the
     /// frame pointer, and the slots are named from it. Written from `&local_neg_8`, which
-    /// is where the frame pointer is by its distance from entry, it was 8 bytes off.
+    /// is where the frame pointer is by its distance from entry, it was 8 bytes off. Written
+    /// as `(&local_0 + i * 4) + -0x30` it was beside the `local_neg_2c` read next: for 1 and
+    /// 7 the processor returns 8, and the text returned 1.
     #[test]
     fn an_array_and_the_slots_beside_it_have_one_origin() {
         let code = vec![
@@ -1380,7 +1398,10 @@ mod tests {
             0xc3, // ret
         ];
         let text = printed(code, DecompStyle::Ssa);
-        assert!(text.contains("&local_0 + ") && text.contains("-0x30") && text.contains("local_neg_34 = "), "the array is not where its slots are: {text}");
+        for part in ["((uint32_t*)&local_neg_30)[", "&local_neg_30[0x4]", "local_neg_34 = "] {
+            assert!(text.contains(part), "the array is not where its slots are, no `{part}`: {text}");
+        }
+        assert!(!text.contains("&local_0"), "the array is written from another variable: {text}");
     }
 
     /// The probe loop of a variable-length array: `sub rsp,0x1000; or qword [rsp+0xff8],0`

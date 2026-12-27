@@ -62,6 +62,9 @@ pub struct RenderNames {
     slots: crate::frame::SlotNames,
     /// Every slot named so far, by the offset it is named by.
     named_slots: std::cell::RefCell<std::collections::BTreeMap<i64, String>>,
+    /// The locals that more than one slot is in ([`crate::parts`]), as their declarations
+    /// say: the offset of the first byte, and of the one after the last.
+    parts: std::collections::BTreeMap<i64, i64>,
     /// Base SSA var name → (field offset → field name). An empty inner map means a
     /// recovered but un-named struct (renders `field_0x{off}`); a populated one
     /// comes from a user/RTTI struct definition bound to this base (renders the
@@ -249,6 +252,7 @@ impl RenderNames {
             frames: None,
             slots: crate::frame::SlotNames::default(),
             named_slots: Default::default(),
+            parts: Default::default(),
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
@@ -374,6 +378,7 @@ impl RenderNames {
                 })
                 .collect(),
         );
+        self.parts = types.locals.iter().filter_map(|l| Some((l.offset, l.offset + i64::from(l.elements?)))).collect();
         self.structs = types.structs.iter().map(|s| (s.base_var.clone(), std::collections::BTreeMap::new())).collect();
         self.param_names = types.signature.entries().map(|(entry, p)| (entry, p.name.clone())).collect();
         self.params = types.signature.entries().map(|(entry, _)| entry).collect();
@@ -431,6 +436,30 @@ impl RenderNames {
             Some(frames) => is_stack_base(base, frames),
             None => matches!(base.split('.').next(), Some("rsp" | "rbp")),
         }
+    }
+
+    /// The slot an address is of, by the offset it is named by, if it is one's.
+    pub(crate) fn slot_at(&self, addr: &MicroExpr) -> Option<i64> {
+        let (base, offset) = self.slots.split(addr)?;
+        if !self.is_stack_address_base(base) {
+            return None;
+        }
+        self.slots.offset(base, i64::try_from(offset).ok()?)
+    }
+
+    /// Is this a version of the frame pointer or the stack pointer, by which the text names
+    /// slots?
+    pub(crate) fn is_frame_register(&self, name: &str) -> bool {
+        self.is_stack_variable(name) || self.is_stack_address_base(name)
+    }
+
+    pub(crate) fn is_word_or_wider(&self, bits: n0xis_arch::Bits) -> bool {
+        self.word_bits.is_some_and(|word| bits >= word)
+    }
+
+    /// The part `slot` lies in, by the offset of its first byte.
+    fn part_with(&self, slot: i64) -> Option<i64> {
+        self.parts.range(..=slot).next_back().filter(|(_, end)| slot < **end).map(|(start, _)| *start)
     }
 
     /// How wide this target's registers are, which is the width the IR computes at
@@ -784,6 +813,9 @@ fn as_base_offset(addr: &MicroExpr) -> Option<(&str, i128)> {
 /// [`TypeArtifact`] recovered that base pointer.
 enum Place {
     Local { offset: i128, name: String },
+    /// `at` bytes into a local that is declared as bytes ([`crate::parts`]): what is read or
+    /// written there is no local's own type, so every access says it.
+    Part { name: String, at: i64 },
     /// A field a user or RTTI definition names: `this->count`.
     NamedField(String),
     /// An anonymous field at a non-zero offset: `base->field_0x68`, or
@@ -820,21 +852,40 @@ impl Place {
     /// The slot `offset` bytes from a register that points into the frame, if it is
     /// one that has a name ([`crate::frame::SlotNames::offset`]).
     fn local(base: &str, offset: i128, names: &RenderNames) -> Option<Place> {
-        let slot = names.slots.offset(base, offset as i64)?;
-        let name = names.locals.get(&slot).cloned().unwrap_or_else(|| stack_local_name(slot));
-        let name = names.shown(name, true);
-        names.named_slots.borrow_mut().insert(slot, name.clone());
-        Some(Place::Local { offset: i128::from(slot), name })
+        names.slots.offset(base, offset as i64).map(|slot| Place::local_at(slot, names))
     }
 
-    /// The place by itself, as `&` takes it and as a call goes through it: neither
-    /// of those reads a width, so neither states one.
+    fn local_at(slot: i64, names: &RenderNames) -> Place {
+        let part = names.part_with(slot);
+        let first = part.unwrap_or(slot);
+        let name = names.locals.get(&first).cloned().unwrap_or_else(|| stack_local_name(first));
+        let name = names.shown(name, true);
+        names.named_slots.borrow_mut().insert(first, name.clone());
+        match part {
+            Some(first) => Place::Part { name, at: slot - first },
+            None => Place::Local { offset: i128::from(slot), name },
+        }
+    }
+
+    /// The place by itself, as `&` takes it: that reads no width, so it states none.
     fn bare(self) -> String {
         match self {
             Place::Local { name, .. } => name,
+            Place::Part { name, at: 0 } => name,
+            Place::Part { name, at } => format!("{name}[0x{at:x}]"),
             Place::NamedField(text) | Place::Field(text) => text,
             Place::Pointee { base } => format!("*{base}"),
             Place::VtablePointer { base } => format!("{base}->vftable"),
+        }
+    }
+
+    /// The place as a call goes through it. A callee is as wide as a pointer whatever is
+    /// called through it, so the slot it is read from needs no width; bytes of a part have
+    /// no other way to say they are one value.
+    fn called(self, bits: n0xis_arch::Bits) -> String {
+        match self {
+            Place::Part { .. } => format!("*({}*)&{}", c_type(bits, false), self.bare()),
+            _ => self.bare(),
         }
     }
 
@@ -849,6 +900,7 @@ impl Place {
         match self {
             Place::Local { offset, name } if names.declares_access(offset, access) => name,
             Place::Local { name, .. } => format!("*({ty}*)&{name}"),
+            Place::Part { .. } => format!("*({ty}*)&{}", self.bare()),
             Place::NamedField(text) => text,
             Place::Field(text) => format!("*({ty}*)&{text}"),
             Place::VtablePointer { base } if names.word_bits.is_none_or(|word| word == access.bits()) => format!("{base}->vftable"),
@@ -863,10 +915,43 @@ fn access_text(addr: &MicroExpr, access: Access, names: &RenderNames) -> String 
         return place.accessed(access, names);
     }
     let ty = access.c_type();
+    if let Some(text) = stepped_into_part(addr, access, names) {
+        return text;
+    }
     if let Some((base, idx)) = as_array_index(addr, access.bits()) {
         return format!("(({ty}*){})[{}]", render_array_base(base, names), render_expr(idx, names));
     }
     format!("*({ty}*)({})", render_address(addr, names))
+}
+
+/// An access some computed number of bytes up from a place in a part, said from that place.
+/// `[rsp+rax*4+0x20]` is `(rsp + rax*4) + 0x20` to the IR, and printed so it steps from the
+/// slot the stack pointer is at, which is another variable than the one it reads.
+fn stepped_into_part(addr: &MicroExpr, access: Access, names: &RenderNames) -> Option<String> {
+    if names.parts.is_empty() {
+        return None;
+    }
+    let (slot, by) = crate::parts::stepped_from(addr, names)?;
+    let first = names.part_with(slot)?;
+    let place = Place::local_at(slot, names).bare();
+    let ty = access.c_type();
+    if let [one] = by.as_slice()
+        && let (index, stride) = crate::parts::scaled(one)
+        && stride > 1
+        && stride == i128::from(access.bits() / 8)
+    {
+        return Some(format!("(({ty}*)&{place})[{}]", render_expr(index, names)));
+    }
+    let from = if slot == first { format!("{place}[0x0]") } else { place };
+    Some(format!("*({ty}*)(&{from} + {})", by.iter().map(|e| render_expr(e, names)).collect::<Vec<_>>().join(" + ")))
+}
+
+/// An operand of a sum. The address of a whole part is one of all its bytes to C, and a
+/// step from it is as long as they are: `&local_0 + rax` over `uint8_t local_0[0x10]` is
+/// sixteen times too far. The address of its first byte steps by bytes.
+fn summed(e: &MicroExpr, text: String, names: &RenderNames) -> String {
+    let whole = !names.parts.is_empty() && text.starts_with('&') && names.slot_at(e).is_some_and(|slot| names.parts.contains_key(&slot));
+    if whole { format!("{text}[0x0]") } else { text }
 }
 
 /// The whole address of an access. A number standing alone there is an address by what
@@ -1212,11 +1297,12 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) if word.is_some() => {
             let w = word.expect("just checked");
             let (cast_l, cast_r) = widen_left(l, r, w);
-            let side = |e, cast| if cast { at_word(e, w, names) } else { render_expr(e, names) };
+            let side = |e, cast| if cast { at_word(e, w, names) } else { summed(e, render_expr(e, names), names) };
             format!("({} {} {})", side(l, cast_l), bin_op_text(*op), side(r, cast_r))
         }
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::And | BinOp::Or | BinOp::Xor), l, r) => {
-            format!("({} {} {})", render_computed(l, names, under_narrow_cast), bin_op_text(*op), render_computed(r, names, under_narrow_cast))
+            let side = |e| summed(e, render_computed(e, names, under_narrow_cast), names);
+            format!("({} {} {})", side(l), bin_op_text(*op), side(r))
         }
         // Zero is what a false condition is, so this is the condition negated, and `!`
         // is how C says that of a truth value.
@@ -1369,11 +1455,9 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
     let callee = match (slot, target) {
         (Some(name), _) => render_callee_name(name),
         (None, CallTarget::Direct { va }) => names.callee(*va),
-        // A callee is as wide as a pointer whatever is called through it, so the
-        // slot a call reads from needs no width.
         (None, CallTarget::Indirect(t)) => match t.as_ref() {
-            MicroExpr::Load { addr, .. } if Place::of(addr, names).is_some() => {
-                format!("(*{})", Place::of(addr, names).expect("just matched").bare())
+            MicroExpr::Load { addr, bits, .. } if Place::of(addr, names).is_some() => {
+                format!("(*{})", Place::of(addr, names).expect("just matched").called(*bits))
             }
             _ => format!("(*{})", render_address(t, names)),
         },
@@ -1750,6 +1834,7 @@ mod tests {
             size_bits,
             signed,
             access_count: 1,
+            elements: None,
             type_override: type_override.map(str::to_string),
         }
     }

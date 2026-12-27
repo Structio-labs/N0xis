@@ -1,0 +1,6 @@
+why = "Eight bytes at one place and eight that begin in the middle of them print as two variables, and a store to one does not reach the other."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::two_slots_of_which_neither_holds_the_other_are_one_variable"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

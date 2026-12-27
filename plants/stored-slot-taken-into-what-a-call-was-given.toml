@@ -1,0 +1,6 @@
+why = "A slot the function stores to is its own variable, whatever lies below it was handed to a call."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_slot_the_function_stores_to_is_no_part_of_what_it_hands_over"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

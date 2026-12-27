@@ -1,0 +1,6 @@
+why = "The slot behind an array of unknown length keeps a register for the caller; printed as an element it is a value of the program."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_array_of_unknown_length_stops_at_a_saved_register"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -127,7 +127,7 @@
+         joined.retain(|(from, to)| {
+             let inside = (from + 1)..*to;
+             let more = slots.range(inside.clone()).next().is_some() || seen.addresses.range(inside).next().is_some();
+-            more && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
++            (more || true) && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
+         });
+         Parts { spans: joined }
+     }

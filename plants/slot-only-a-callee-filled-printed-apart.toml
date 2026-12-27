@@ -1,0 +1,6 @@
+why = "A structure a callee fills reads as variables nothing sets, beside the one whose address was passed."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::what_only_a_callee_can_have_filled_is_in_the_object_it_was_given"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

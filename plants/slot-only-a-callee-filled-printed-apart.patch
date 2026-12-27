@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -107,7 +107,7 @@
+                 continue;
+             }
+             if let Some(from) = seen.handed_out.range(..=slot.0).next_back()
+-                && *from < slot.0
++                && *from > slot.0
+                 && own((*from, slot.1))
+             {
+                 spans.push((*from, slot.1));

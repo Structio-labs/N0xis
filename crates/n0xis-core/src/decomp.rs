@@ -272,20 +272,13 @@ impl Pass for DecompPass {
         // signature line and the typed-local declarations pick them up too (not
         // just the body). Keyed by the default displayed name (`local_78`, the
         // register for a parameter); the render-site overlay below then covers the
-        // coalesced `vN` / raw SSA names that never pass through `types`.
+        // coalesced `vN` / raw SSA names that never pass through `types`. The
+        // locals' wait until it is known which slots are one local.
         // The names before this rename are the keys renames are stored under;
         // `renamed_*` maps a shown name back to its key for the variable list.
         let param_keys: Vec<String> = types.signature.params.iter().map(|p| p.name.clone()).collect();
-        let local_keys: Vec<String> = types.locals.iter().map(|l| l.name.clone()).collect();
         let mut renamed_params: HashMap<String, String> = HashMap::new();
-        let mut renamed_locals: HashMap<String, String> = HashMap::new();
         if !input.var_names.is_empty() {
-            for l in types.locals.iter_mut() {
-                if let Some(u) = input.var_names.get(&l.name) {
-                    renamed_locals.insert(u.clone(), l.name.clone());
-                    l.name = u.clone();
-                }
-            }
             for p in types.signature.params.iter_mut() {
                 if let Some(u) = input.var_names.get(&p.name) {
                     renamed_params.insert(u.clone(), p.name.clone());
@@ -333,7 +326,7 @@ impl Pass for DecompPass {
             crate::landing_pad::drop_unread(blocks);
         }
 
-        let mut names = RenderNames::new(&cfg.callsites, &|va| crate::unnamed_at(ctx, va))
+        let names = RenderNames::new(&cfg.callsites, &|va| crate::unnamed_at(ctx, va))
             .with_stack_pointer(ctx.arch.stack_pointer())
             .with_return_register(crate::ir::abi_return_register(ctx).as_deref())
             .with_register_spelling(ctx.arch.display_reg_map())
@@ -343,8 +336,24 @@ impl Pass for DecompPass {
                 // On the ARM targets a frame prints as plain memory, and no slot has a name.
                 Some(sp @ "rsp") => ssa.raw_flow.slots.clone().said_in(if matches!(input.style, DecompStyle::Ssa) { &opt.blocks } else { &ssa.blocks }, sp),
                 _ => ssa.raw_flow.slots.clone(),
-            })
-            .with_types(&types);
+            });
+        // Slots that are one variable are declared as one, whatever is said of each later:
+        // the declarations, every use in the body and the list of variables read it from
+        // `types.locals`. It is asked of the blocks that are printed, which are not the ones
+        // the types were read from.
+        let printed = if matches!(input.style, DecompStyle::Ssa) { &opt.blocks } else { &ssa.blocks };
+        let foreign = || offered.raw_flow.slots.not_the_functions_own(&offered.blocks, &crate::frame::FrameTarget::of(ctx));
+        crate::parts::Parts::of(printed, &names, &types.locals, foreign).declare(&mut types.locals);
+        // Then the user's names, as the parameters got theirs above.
+        let local_keys: Vec<String> = types.locals.iter().map(|l| l.name.clone()).collect();
+        let mut renamed_locals: HashMap<String, String> = HashMap::new();
+        for l in types.locals.iter_mut() {
+            if let Some(u) = input.var_names.get(&l.name) {
+                renamed_locals.insert(u.clone(), l.name.clone());
+                l.name = u.clone();
+            }
+        }
+        let mut names = names.with_types(&types);
         let mut by_body = std::collections::HashSet::new();
         for c in &cfg.callsites {
             if let (Some(va), Some(name)) = (c.target, c.target_name.as_deref())
@@ -815,7 +824,8 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
         .iter()
         .map(|l| {
             let ty = l.type_override.clone().unwrap_or_else(|| c_type(l.size_bits, l.signed).to_string());
-            (l.offset, format!("    {ty} {};", l.name))
+            let elements = l.elements.map(|n| format!("[0x{n:x}]")).unwrap_or_default();
+            (l.offset, format!("    {ty} {}{elements};", l.name))
         })
         .collect();
     for (offset, name) in named.iter().filter(|(_, name)| shown(name)) {
@@ -3146,7 +3156,7 @@ mod tests {
     /// `local_8` is no part of a body that names `local_80`.
     #[test]
     fn a_local_is_declared_where_its_whole_name_is_printed() {
-        let local = |offset: i64, name: &str| crate::typeinfer::LocalVar { offset, name: name.to_string(), size_bits: 32, signed: false, access_count: 1, type_override: None };
+        let local = |offset: i64, name: &str| crate::typeinfer::LocalVar { offset, name: name.to_string(), size_bits: 32, signed: false, access_count: 1, type_override: None, elements: None };
         let signature = crate::typeinfer::RecoveredSignature { params: Vec::new(), ret: crate::typeinfer::ReturnType::Unknown, ret_registers: Vec::new(), params_known: true, variadic: false, stack_from: 0 };
         let types = TypeArtifact { locals: vec![local(-0x80, "local_80"), local(-0x8, "local_8")], structs: Vec::new(), signature };
         let named = [(-0x18, "local_18".to_string()), (-0x1, "local_1".to_string())].into();
@@ -3220,13 +3230,16 @@ mod tests {
         let text = f.pseudo.join("\n");
         assert!(text.contains("((uint32_t*)&local_0)[rdi.1]"), "{text}");
         assert!(!text.contains("rsp."), "a stack register's version is no name for a slot: {text}");
-        assert!(f.pseudo.iter().any(|l| l.trim() == "uint32_t local_0;"), "the slot it steps from is declared: {text}");
+        // `and edi,3` leaves four elements of four bytes. Declared as `uint32_t local_0`, the
+        // text wrote and read past its variable: with 2 for the index and a frame of zeros the
+        // processor returns 2, and the text returned what its compiler had put there.
+        assert!(f.pseudo.iter().any(|l| l.trim() == "uint8_t local_0[0x10];"), "the slots it steps over are declared: {text}");
         // Declared also where no access names it but the index's.
         let only_indexed = vec![0x48, 0x83, 0xec, 0x18, 0x83, 0xe7, 0x03, 0x8b, 0x04, 0xbc, 0x03, 0x44, 0x24, 0x04, 0x48, 0x83, 0xc4, 0x18, 0xc3];
         let f = decomp(only_indexed, DecompStyle::Ssa);
         let text = f.pseudo.join("\n");
         assert!(text.contains("((uint32_t*)&local_0)["), "{text}");
-        assert!(f.pseudo.iter().any(|l| l.trim() == "uint32_t local_0;"), "declared by the index alone: {text}");
+        assert!(f.pseudo.iter().any(|l| l.trim() == "uint8_t local_0[0x10];"), "declared by the index alone: {text}");
     }
 
     #[test]

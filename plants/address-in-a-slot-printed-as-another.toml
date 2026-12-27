@@ -1,0 +1,6 @@
+why = "A callee handed the address of the upper half of a slot changes the slot; printed as a variable beside it, nothing the text reads is changed."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_address_of_the_middle_of_what_is_accessed_is_of_the_same_variable"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

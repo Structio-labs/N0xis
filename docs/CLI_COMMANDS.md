@@ -718,7 +718,10 @@ How a body reads:
   `*(int32_t*)&rdi->field_0x10`, `((uint16_t*)rax)[rcx]`. A recovered field's name says nothing about its
   width, since no struct definition is printed; a field named by a type you defined reads as its name.
   A local reads as its name where its declaration says what the access does, and `*(uint8_t*)&local_18`
-  where it does not. A call through a field, `(*rax->field_0x8)(...)`, reads a pointer and says no width.
+  where it does not. Bytes of the frame that are one object are one variable of bytes,
+  `uint8_t local_0[0x20];`, and an access to it says where and how wide, `*(uint32_t*)&local_0[0x8]`:
+  slots whose bytes overlap, the slots an access at a computed index may be to, and one nothing here
+  stores to above an address handed to a call. A call through a field, `(*rax->field_0x8)(...)`, reads a pointer and says no width.
 - A `switch` names the value its table is read with, and its labels are that value's. `/*index in rdi*/`
   says a table was found and the version of the register it is read with was not.
 - `while (c)` and `for (; c; step)` test before anything in the loop runs, and only where the machine does.
@@ -1332,7 +1335,10 @@ Show the current facts + full history for one address.
   set it again. Setting the same name on the slot it belongs to ends its wait. The next variable
   write to that function with the image stores a key that lands on one slot under that slot's
   name. A file of an earlier `var_key_version`, or from before it, reads unchanged and is only
-  rewritten by a write; every record written now carries `var_key_version: 3`.
+  rewritten by a write; every record written now carries `var_key_version: 3`. `decomp pseudo`
+  lists there too what is saved under the naming of now for a slot that is no variable of its
+  page (`not-printed`): the page prints nothing of it, or its bytes are in a larger variable,
+  `uint8_t local_0[0x10];`.
 - An annotation store this build cannot read (a damaged file, a record of a newer
   `var_key_version`) is an error here and for every write, which never overwrites it; every
   other command still answers and names the error in `meta.note`.

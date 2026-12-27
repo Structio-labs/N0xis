@@ -5,7 +5,8 @@
 // flags that two or three ways set and one instruction reads after they meet, how `a && b`
 // and an inlined `strcmp` end (`mf_`), and a frame of a page or more, taken by a size in a
 // register after a call that probes it, how Windows compilers take one (`pf_`). And a
-// `switch` in a loop, some of whose cases leave the loop (`sl_`), which compilers do write.
+// `switch` in a loop, some of whose cases leave the loop (`sl_`), which compilers do write,
+// and bytes of the frame written at one place and read at another (`po_`).
 // `decomp-behaviour/behave.py --only shapes` compiles this, asks the engine for
 // each body, and runs body and source on the same inputs.
 #include <stdint.h>
@@ -137,4 +138,48 @@ E W sl_nested(const char *s, W n) {
         r ^= i;
     }
     return r;
+}
+// Sixteen bytes stored at once, and four of them read from the middle.
+E W po_wide(const void *p) {
+    uint32_t v[4], r;
+    __asm__ volatile("movups (%1),%%xmm0\n movups %%xmm0,%0" : "=m"(v) : "r"(p) : "xmm0", "memory");
+    ASM("movl %1,%0", "=r"(r) : "m"(v[2]));
+    return r;
+}
+// Two halves stored, and the whole read.
+E W po_halves(W a, W b) {
+    uint32_t v[2];
+    W r;
+    ASM("movl %k2,%0\n movl %k3,%1", "=m"(v[0]), "=m"(v[1]) : "r"(a), "r"(b));
+    ASM("movq %1,%0", "=r"(r) : "m"(*(uint64_t (*)[1])v));
+    return r;
+}
+// Eight bytes stored, eight more from the middle of them on, and the first eight read.
+E W po_astride(W a, W b) {
+    unsigned char v[12];
+    W r;
+    ASM("movq %2,%0\n movq %3,%1", "=m"(*(uint64_t (*)[1])v), "=m"(*(uint64_t (*)[1])(v + 4)) : "r"(a), "r"(b));
+    ASM("movq %1,%0", "=r"(r) : "m"(*(uint64_t (*)[1])v));
+    return r;
+}
+// What a callee is given the address of, it fills; no store here says so.
+struct po_four { uint32_t w[4]; };
+__attribute__((noinline)) static void po_fill(struct po_four *p, W a, W b) {
+    ASM("movl %k0,(%2)\n movl %k1,4(%2)\n addl $1,%k0\n movl %k0,8(%2)\n notl %k1\n movl %k1,12(%2)", "+r"(a), "+r"(b) : "r"(p));
+}
+E W po_filled(W a, W b) {
+    struct po_four s;
+    po_fill(&s, a, b);
+    return ((W)s.w[1] << 32 | s.w[3]) + s.w[2];
+}
+// The callee fills the first object, and the one right behind it is stored here.
+struct po_beside { uint32_t first[4]; W second; };
+__attribute__((noinline)) static void po_fill_first(uint32_t *p, W a) {
+    ASM("movl %k0,(%1)\n movl $0x1234567,4(%1)\n notl %k0\n movl %k0,8(%1)\n movl $0x89abcdef,12(%1)", "+r"(a) : "r"(p));
+}
+E W po_first_filled(W a, W b) {
+    struct po_beside s;
+    s.second = b;
+    po_fill_first(s.first, a);
+    return s.second * 3 + ((W)s.first[3] << 32 ^ (W)s.first[1] << 8 ^ s.first[2]);
 }
