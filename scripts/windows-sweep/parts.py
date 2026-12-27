@@ -680,6 +680,7 @@ def paths_part(s, table):
         ("bundle.list", ["bundle", "list", "--file", "{P}test.bundle"]),
         ("dump.save", ["dump", "save", "--name", "dp", "--kind", "ir", "--file", "{P}payload.txt", "--force"]),
     ]
+    old_records(s, table)
     def fresh(name):
         s.far.run(r"C:\Windows\System32\cmd.exe", ["/c", "mkdir", s.W(f"p_{name}/.n0x")])
         return "{W}" + f"p_{name}"
@@ -701,6 +702,29 @@ def paths_part(s, table):
                 a, b = sub(s.norm(s.parsed(r["o"]))), sub(s.norm(s.parsed(plain[id]["o"])))
                 why = M.first_diff(path_free(a), path_free(b))
             s.row(case, s.leaf_of(args), "failed" if why else "passed", why or "")
+
+
+def old_records(s, table):
+    """`annotate bind`: a record from before one named its image says nothing of any, and what the image named is given after the command. On both machines, over the same file."""
+    code = hex(table["app"]["code"])
+    kept = Path(s.L("bind/.n0x/annotations.json"))
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps({code: {"va": code, "name": "стара_назва", "comment": "ще без образу", "history": []}}, ensure_ascii=False))
+    s.far.run(r"C:\Windows\System32\cmd.exe", ["/c", "mkdir", s.W("bind/.n0x")])
+    s.far.put(str(kept), s.W("bind/.n0x/annotations.json"))
+    file = ["--file", "{IN}app.exe"]
+    for id, args, says in (
+        ("list-before", ["annotate", "list", *file], lambda d: d["count"] == 0 and d["unbound"]["count"] == 1),
+        ("bind", ["annotate", "bind", *file], lambda d: (d["bound"], d["left_unbound"]) == (1, 0)),
+        ("show-after", ["annotate", "show", "--addr", code, *file], lambda d: d["name"] == "стара_назва"),
+        ("bind-again", ["annotate", "bind", *file], lambda d: (d["bound"], d["left_unbound"]) == (0, 0)),
+    ):
+        case = f"old-record.{id}"
+        if s.skipped(case):
+            continue
+        w, l = s.win(args, cwd="{W}bind"), s.lin(args, cwd="{W}bind")
+        why = s.contract(w) or s.expectation(w, None) or s.difference(w, l) or (None if says(s.parsed(w["o"])["data"]) else f"not what the record says: {w['o'][:200]!r}")
+        s.row(case, s.leaf_of(args), "failed" if why else "passed", why or "")
 
 
 def path_free(v):
@@ -1015,8 +1039,9 @@ def real_part(s):
     else:
         s.row("real-programs", "", "not-run", "no directory of real programs was given to this run")
     # The tool looking at itself, beside the others: with no programs asked for, none is run, and the row above says so.
+    # By far the most functions of them all: the commands that work out each one are asked for some of them here, and for all in the others.
     if s.args.images:
-        images.append(dict(tag="n0xis-itself", path=s.args.dir / M.ASSETS["n0xis.exe"], heavy=True, truth=None))
+        images.append(dict(tag="n0xis-itself", path=s.args.dir / M.ASSETS["n0xis.exe"], heavy=True, most=3000, truth=None))
     if s.args.extra_images:
         for im in json.loads(s.args.extra_images.read_text()):
             images.append(dict(im, path=Path(im["file"]), truth=Path(im["truth"]) if im.get("truth") else None))
@@ -1024,7 +1049,7 @@ def real_part(s):
         real_image(s, cases, im)
 
 
-def real_cases(tag, top, mid, arm):
+def real_cases(tag, top, mid, arm, most=0):
     """Whole-image commands, cheapest first; then the rest once each, on the image's largest function."""
     a, file = top[0], ["--file", "@F"]
     c = []
@@ -1045,9 +1070,9 @@ def real_cases(tag, top, mid, arm):
     add("xref.from", "xref", "from", "--addr", mid, *file)
     add("ir.manifest", "ir", "manifest", *file)
     add("function.noreturn", "function", "noreturn", *file)
-    add("function.summary", "function", "summary", *file, "--limit", "0")
-    add("function.typeflow", "function", "typeflow", *file, "--limit", "0")
-    add("function.layout", "function", "layout", *file, "--limit", "0")
+    add("function.summary", "function", "summary", *file, "--limit", str(most))
+    add("function.typeflow", "function", "typeflow", *file, "--limit", str(most))
+    add("function.layout", "function", "layout", *file, "--limit", str(most))
     add("analyze", "analyze", *file)
     add("contradictions", "contradictions", *file, "--limit", "0")
     add("bindings.list", "bindings", "list", *file)
@@ -1126,7 +1151,7 @@ def real_image(s, cases, im):
     t0 = time.time()
     pool = ThreadPoolExecutor(max_workers=1)
     try:
-        wanted = [(id, a) for id, a in real_cases(tag, top, mid, arm) if id not in cases.HEAVY or im.get("heavy")]
+        wanted = [(id, a) for id, a in real_cases(tag, top, mid, arm, im.get("most", 0)) if id not in cases.HEAVY or im.get("heavy")]
         twins = {id: pool.submit(s.lin, [x.replace("@F", lfile) for x in a], cwd, None, 600) for id, a in wanted}
         for id, a in wanted:
             case = f"real.{tag}.{id}"
