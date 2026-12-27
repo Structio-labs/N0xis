@@ -31,7 +31,7 @@ const REFUSING: usize = usize::MAX - 1;
 
 static HELD: AtomicUsize = AtomicUsize::new(0);
 static CEILING: AtomicUsize = AtomicUsize::new(NO_CEILING);
-static REFUSAL: OnceLock<fn(u64)> = OnceLock::new();
+static REFUSAL: OnceLock<fn(u64) -> !> = OnceLock::new();
 
 fn cost(size: usize) -> usize {
     size.max(BLOCK_ROUNDING).saturating_add(BLOCK_OVERHEAD + BLOCK_ROUNDING - 1) & !(BLOCK_ROUNDING - 1)
@@ -47,8 +47,7 @@ fn charge(bytes: usize) {
         && CEILING.compare_exchange(ceiling, REFUSING, Ordering::Relaxed, Ordering::Relaxed).is_ok()
         && let Some(refuse) = REFUSAL.get()
     {
-        refuse(ceiling as u64);
-        std::process::exit(1);
+        refuse(ceiling as u64)
     }
 }
 
@@ -89,10 +88,10 @@ unsafe impl GlobalAlloc for CeilingAlloc {
 }
 
 /// States the ceiling and what a run past it does: `refuse` gets the ceiling in
-/// bytes, says so in the door's format and exits; if it returns, the run exits with
-/// status 1. `None` states no ceiling: the host told us nothing and the caller set
-/// nothing.
-pub fn set_memory_ceiling(ceiling: Option<u64>, refuse: fn(u64)) {
+/// bytes, says so in the door's format and exits. One that could return is no refusal
+/// by its type: the allocation behind it would go on past the ceiling. `None` states no
+/// ceiling: the host told us nothing and the caller set nothing.
+pub fn set_memory_ceiling(ceiling: Option<u64>, refuse: fn(u64) -> !) {
     let _ = REFUSAL.set(refuse);
     if let Some(bytes) = ceiling {
         let bytes = usize::try_from(bytes).unwrap_or(NO_CEILING);

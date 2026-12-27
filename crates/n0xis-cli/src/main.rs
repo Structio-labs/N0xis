@@ -3123,7 +3123,7 @@ fn main() {
 
 /// A run past its memory ceiling stops with an answer of the usual shape instead of
 /// being killed by the kernel with none.
-fn refuse_past_the_ceiling(ceiling: u64) {
+fn refuse_past_the_ceiling(ceiling: u64) -> ! {
     let pretty = std::env::args().any(|a| a == "--pretty");
     let message = format!("this run needs more memory than its ceiling of {} MiB, so it stopped", ceiling >> 20);
     emit::write_refusal_past_the_ceiling(
@@ -3131,7 +3131,7 @@ fn refuse_past_the_ceiling(ceiling: u64) {
             .with_hint("ask for less (a narrower range, a limit, a higher --min), or set N0X_MEMORY_MAX; a cgroup's limit stays the upper bound"),
         pretty,
     );
-    std::process::exit(2);
+    std::process::exit(2)
 }
 
 fn run() {

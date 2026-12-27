@@ -54,10 +54,10 @@ impl Serialize for Rows {
     }
 }
 
-fn refuse(ceiling: u64) {
+fn refuse(ceiling: u64) -> ! {
     let refusal = Response::<serde_json::Value>::error("out-of-memory", format!("past {} MiB", ceiling >> 20));
     emit::write_refusal_past_the_ceiling(&refusal, false);
-    std::process::exit(2);
+    std::process::exit(2)
 }
 
 fn main() {
