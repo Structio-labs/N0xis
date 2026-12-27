@@ -256,7 +256,7 @@ impl TableBases {
 
     /// The image's: every address its index recorded code taking, and each jump's
     /// own table.
-    pub fn of_index(idx: &crate::xref::XrefIndex) -> Self {
+    pub(crate) fn of_index(idx: &crate::xref::XrefIndex) -> Self {
         Self::new(idx.edges.keys().copied(), idx.jumps.iter().filter_map(|j| j.dispatch.as_ref()?.table))
     }
 

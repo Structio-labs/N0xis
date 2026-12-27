@@ -44,7 +44,7 @@ impl TableBasesSource for ImageTableBases<'_> {
                 }
                 let ctx = Ctx::new(image.as_ref(), self.arch).with_stated_functions(self.stated, crate::registry::stated_coverage(self.src));
                 let idx = n0xis_pipeline::xref_index_for(&ctx, &ranges, self.label, &self.src.code_references());
-                Some(Arc::new(TableBases::of_index(&idx)))
+                Some(idx.table_bases())
             })
             .clone()
     }

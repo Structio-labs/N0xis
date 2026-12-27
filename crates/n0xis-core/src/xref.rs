@@ -722,7 +722,7 @@ pub fn jump_table_from(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &dyn Fn
     if !ctx.arch.recognizes_jump_tables() {
         return Some((Vec::new(), JumpTableAnswer::NotResolved { why: "no table's dispatch is recognized on this instruction set" }));
     }
-    let bases = TableBases::of_index(idx);
+    let bases = idx.table_bases();
     let mut hand = InHand::default();
     Some(match dispatch_of(ctx, addr, &mut hand).and_then(|d| read_dispatch(ctx, addr, &d, &bases, &hand.starts)) {
         Ok(read) => {
@@ -757,7 +757,7 @@ pub fn jump_table_references(ctx: &Ctx, addr: Va, idx: &XrefIndex, section_at: &
         let searched = SearchedJumps::NotRead { why: "no table's dispatch is recognized on this instruction set".to_string() };
         return JumpTableReferences { refs: Vec::new(), searched, tables: Vec::new() };
     }
-    let bases = TableBases::of_index(idx);
+    let bases = idx.table_bases();
     let mut refs = Vec::new();
     let mut tables = Vec::new();
     let (mut resolved, mut not_resolved, mut no_table) = (0usize, 0usize, 0usize);
@@ -999,9 +999,31 @@ pub struct XrefIndex {
     /// Every indirect jump of the code, in address order.
     #[serde(default)]
     pub jumps: Vec<IndexedJump>,
+    /// [`XrefIndex::table_bases`], once asked for.
+    #[serde(skip)]
+    bases: Kept,
+}
+
+/// What [`XrefIndex::table_bases`] made. A clone starts without it: an index is whole
+/// and unchanging where it is shared, behind its `Arc`, and only a clone could be changed
+/// under what was made of it.
+#[derive(Debug, Default)]
+struct Kept(std::sync::OnceLock<std::sync::Arc<TableBases>>);
+
+impl Clone for Kept {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 impl XrefIndex {
+    /// The image's table bases ([`TableBases::of_index`]), made once for the index: a
+    /// session asks for them with every function that has a table, and sorting the addresses
+    /// of an image of 86 MB anew each time was a fifth of its decompilation.
+    pub fn table_bases(&self) -> std::sync::Arc<TableBases> {
+        std::sync::Arc::clone(self.bases.0.get_or_init(|| std::sync::Arc::new(TableBases::of_index(self))))
+    }
+
     /// The addresses of every instruction that references `addr`.
     pub fn to(&self, addr: Va) -> Vec<Va> {
         self.edges.get(&addr.0).map(|v| v.iter().map(|&f| Va(f)).collect()).unwrap_or_default()
@@ -1124,6 +1146,20 @@ mod tests {
             .run(&ctx, XrefInput { scan_start: Va(0x1008), size: 8, addr: Va(0x1000), dir: XrefDir::From })
             .unwrap();
         assert_eq!(outside.count, 0, "addr outside the window yields nothing");
+    }
+
+    /// The table bases are made once for an index, are those a fresh reading of it gives, and
+    /// a clone, which alone can be changed, makes its own.
+    #[test]
+    fn an_index_keeps_its_table_bases_and_a_clone_does_not() {
+        let edges = [(0x3000, vec![0x1000]), (0x2000, vec![0x1004])].into_iter().collect();
+        let idx = XrefIndex { edges, insns: 2, ..Default::default() };
+        let kept = idx.table_bases();
+        assert_eq!((kept.after(0x1fff), kept.after(0x2000), kept.after(0x3000)), (Some(0x2000), Some(0x3000), None));
+        assert!(std::sync::Arc::ptr_eq(&kept, &idx.table_bases()));
+        let mut changed = idx.clone();
+        changed.edges.insert(0x2800, vec![0x1008]);
+        assert_eq!(changed.table_bases().after(0x2000), Some(0x2800));
     }
 
     /// What the index and `xref to` read of a function with tables grows with its length and

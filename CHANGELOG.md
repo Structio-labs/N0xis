@@ -5,6 +5,8 @@ All notable changes to N0xis are recorded here. Versions follow
 
 ## [Unreleased]
 
+**A session decompiles faster: what is one for the image is made once.** With every request of a `serve` session the engine sorted every address the image's code names, to know where a jump table ends, and put together the list of the functions the image states. Both are kept now, and a PDB added in the session makes a new list. 400 functions picked at random in a program of 86 MB: 273 -> 168 thousand million instructions, the answers the same byte for byte. A single command gains nothing: it asked once.
+
 ## [0.3.10] — 2026-12-27
 
 **Read this first: what is better, what to check again, and what is still known to be false.** This release is about the

@@ -12,11 +12,10 @@
 use std::sync::{Arc, Mutex};
 
 use n0xis_arch::Arch;
-use n0xis_core::{CodeTables, Ctx, DecodeInput, Listing, NearFunction, StatedFunction, XrefIndex};
+use n0xis_core::{CodeTables, Ctx, DecodeInput, Listing, NearFunction, XrefIndex};
 use n0xis_pipeline::XrefPlace;
 use n0xis_sources::{MemorySource, SourceId};
 
-use crate::pdb_syms::PdbLookup;
 use crate::registry::stated_functions;
 use crate::source::Src;
 
@@ -49,7 +48,7 @@ impl ListedTables {
         if index.as_ref().is_some_and(|idx| !CodeTables::any_near(idx, input.start, to)) {
             return none(Looked::AsStated);
         }
-        let stated = stated(src);
+        let stated = stated_functions(src);
         let ctx = Ctx::new(src.as_mem(), arch).with_stated_functions(&stated, crate::registry::stated_coverage(src));
         if let Some(idx) = index {
             return ListedTables { tables: CodeTables::of_index(&ctx, &idx, input.start, to), looked: Looked::AsStated };
@@ -102,29 +101,4 @@ fn kept_index(src: &Src, arch: &dyn Arch, label: &str) -> Option<Arc<XrefIndex>>
         }
     };
     place.kept()
-}
-
-/// An image's functions, and the PDB some of them are from: another PDB found for it (`symbols
-/// add`) is another list.
-type StatedMemo = Option<(SourceId, Arc<PdbLookup>, Arc<Vec<StatedFunction>>)>;
-static STATED_MEMO: Mutex<StatedMemo> = Mutex::new(None);
-
-/// [`stated_functions`], made once for an image: a session lists code by the screen, and
-/// on an image of 170 MB the list takes longer than the rest of the answer.
-fn stated(src: &Src) -> Arc<Vec<StatedFunction>> {
-    let Src::Static(image) = src else { return Arc::new(stated_functions(src)) };
-    let Some(id) = image.identity() else { return Arc::new(stated_functions(src)) };
-    let pdb = crate::pdb_syms::lookup(image);
-    if let Ok(memo) = STATED_MEMO.lock()
-        && let Some((of, by, list)) = memo.as_ref()
-        && *of == id
-        && Arc::ptr_eq(by, &pdb)
-    {
-        return list.clone();
-    }
-    let list = Arc::new(stated_functions(src));
-    if let Ok(mut memo) = STATED_MEMO.lock() {
-        *memo = Some((id, pdb, list.clone()));
-    }
-    list
 }

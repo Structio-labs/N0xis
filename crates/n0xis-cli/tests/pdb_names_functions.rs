@@ -9,6 +9,7 @@
 //! "Another build" is made exactly: a copy of the image with one byte of its
 //! CodeView GUID changed, or its age, so the PDB beside it no longer belongs.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -117,4 +118,37 @@ fn a_pdb_kept_in_the_store_is_found() {
     assert_eq!((helper["name"].as_str(), helper["end"].as_str()), (Some("helper_static"), Some("0x140001666")), "{helper}");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&elsewhere);
+}
+
+/// A session keeps the image's functions between its requests, and part of them are the PDB's.
+/// Asked by what states the start: a name and an end the PDB gives with no list of functions.
+#[test]
+fn a_pdb_added_in_a_session_is_in_its_next_answer() {
+    let elsewhere = project("session-source", true, |_| {});
+    let dir = project("session", false, |_| {});
+    let pdb = elsewhere.join("pdbtarget.pdb");
+    let requests = [vec!["why", "--addr", HELPER], vec!["symbols", "add", "--pdb", pdb.to_str().unwrap()], vec!["why", "--addr", HELPER]];
+    let requests: String = requests.iter().map(|r| serde_json::to_string(r).unwrap() + "\n").collect();
+    let mut session = support::isolated(Command::new(env!("CARGO_BIN_EXE_n0xis")))
+        .current_dir(&dir)
+        .args(["serve", "--file", "pdbtarget.exe"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("a session");
+    session.stdin.take().unwrap().write_all(requests.as_bytes()).unwrap();
+    let out = session.wait_with_output().unwrap();
+    let answers: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().skip(1).map(|l| serde_json::from_str(l).expect("an envelope")).collect();
+    let [before, added, after] = answers.as_slice() else { panic!("three answers: {answers:?}") };
+    let sources = |answer: &Value| -> Vec<String> {
+        let of = answer["data"]["function"]["found"]["start_sources"].as_array().expect("what states the start");
+        of.iter().map(|s| s["source"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(sources(before), ["after_declared_end", "gap_sweep", "call_target"], "{before}");
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(sources(after), ["pdb", "after_declared_end", "call_target"], "{after}");
+    for dir in [elsewhere, dir] {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -765,7 +765,32 @@ fn eh_map(src: &Src) -> std::sync::Arc<EhMap> {
 /// Each function carries what states it ([`n0xis_core::StatedBy`]), recorded
 /// here where each table is read, so `n0xis why` names the table and does not
 /// work it out again.
-pub fn stated_functions(src: &Src) -> Vec<n0xis_core::StatedFunction> {
+///
+/// Made once for an image: a session asks with every command, and on an image of 170 MB the
+/// list takes longer than the rest of a listing's answer.
+pub fn stated_functions(src: &Src) -> std::sync::Arc<Vec<n0xis_core::StatedFunction>> {
+    let (Src::Static(image), Some(id)) = (src, src.as_mem().identity()) else { return std::sync::Arc::new(read_stated_functions(src)) };
+    let pdb = crate::pdb_syms::lookup(image);
+    if let Ok(memo) = STATED_MEMO.lock()
+        && let Some((of, by, list)) = memo.as_ref()
+        && *of == id
+        && std::sync::Arc::ptr_eq(by, &pdb)
+    {
+        return list.clone();
+    }
+    let list = std::sync::Arc::new(read_stated_functions(src));
+    if let Ok(mut memo) = STATED_MEMO.lock() {
+        *memo = Some((id, pdb, list.clone()));
+    }
+    list
+}
+
+/// An image's functions, and the PDB some of them are from: another PDB found for it (`symbols
+/// add`) is another list.
+type StatedMemo = Option<(n0xis_sources::SourceId, std::sync::Arc<crate::pdb_syms::PdbLookup>, std::sync::Arc<Vec<n0xis_core::StatedFunction>>)>;
+static STATED_MEMO: std::sync::Mutex<StatedMemo> = std::sync::Mutex::new(None);
+
+fn read_stated_functions(src: &Src) -> Vec<n0xis_core::StatedFunction> {
     use n0xis_core::{StatedBy, StatedFunction};
     use n0xis_sources::StartReason;
     // An FDE that starts in a PLT section is the linker's statement about the
