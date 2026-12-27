@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-project/src/xref_index.rs b/crates/n0xis-project/src/xref_index.rs
+index ed38b52..63b6479 100644
+--- a/crates/n0xis-project/src/xref_index.rs
++++ b/crates/n0xis-project/src/xref_index.rs
+@@ -63,7 +63,7 @@ pub fn put(key: &str, bytes: &[u8]) -> Result<()> {
+ pub fn retain_prefix(prefix: &str) -> Result<usize> {
+     let stale = files_where(|path, name| match path.extension().and_then(|e| e.to_str()) {
+         Some(EXTENSION) => !name.starts_with(prefix),
+-        Some(BEFORE) => true,
++        Some(BEFORE) => false,
+         _ => is_temporary(name) && age(path).is_some_and(|age| age > ABANDONED),
+     })?;
+     Ok(stale.iter().filter(|path| fs::remove_file(path).is_ok()).count())

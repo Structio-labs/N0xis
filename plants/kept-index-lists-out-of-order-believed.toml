@@ -1,0 +1,6 @@
+why = "a search in halves of a list out of order says that nothing names an address code names"
+package = "n0xis-core"
+target = "lib"
+test = "xref_edges::tests::lists_that_are_no_index_are_refused"
+message = "addresses out of order"
+breaks = ["crates/n0xis-core/src/xref_edges.rs: XrefEdges::from_lists"]

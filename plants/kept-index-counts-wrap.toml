@@ -1,0 +1,6 @@
+why = "a count whose bytes come round to the length of the file passes for one that is right, and the read goes past the file"
+package = "n0xis-pipeline"
+target = "lib"
+test = "xref_file::tests::a_count_past_the_file_is_none"
+message = "mid > len"
+breaks = ["crates/n0xis-pipeline/src/xref_file.rs: read"]

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-pipeline/src/xref_file.rs b/crates/n0xis-pipeline/src/xref_file.rs
+index fe7c0c8..f42f68f 100644
+--- a/crates/n0xis-pipeline/src/xref_file.rs
++++ b/crates/n0xis-pipeline/src/xref_file.rs
+@@ -53,7 +53,7 @@ pub(crate) fn read(key: &str, file: &[u8]) -> Option<XrefIndex> {
+     let [MAGIC, FORMAT, check, insns, targets, from, jumps] = words(header)[..] else { return None };
+     let (targets, from, jumps) = (usize::try_from(targets).ok()?, usize::try_from(from).ok()?, usize::try_from(jumps).ok()?);
+     let lists = targets.checked_mul(2)?.checked_add(from)?.checked_mul(WORD)?;
+-    if lists.checked_add(jumps)? != body.len() || check_of(key, &file[CHECKED..]) != check {
++    if lists.checked_add(jumps)? != body.len() {
+         return None;
+     }
+     let (named, rest) = body.split_at(targets * WORD);

@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/xref_edges.rs b/crates/n0xis-core/src/xref_edges.rs
+index 1789b4d..18842f2 100644
+--- a/crates/n0xis-core/src/xref_edges.rs
++++ b/crates/n0xis-core/src/xref_edges.rs
+@@ -45,7 +45,7 @@ impl XrefEdges {
+     pub fn from_lists(targets: Vec<u64>, ends: Vec<u64>, from: Vec<u64>) -> Option<Self> {
+         let go_up = |list: &[u64]| list.is_sorted_by(|a, b| a < b);
+         let runs_add_up = ends.len() == targets.len() && ends.first() != Some(&0) && go_up(&ends) && ends.last().copied().unwrap_or(0) == from.len() as u64;
+-        (go_up(&targets) && runs_add_up).then_some(XrefEdges { targets, ends, from })
++        runs_add_up.then_some(XrefEdges { targets, ends, from })
+     }
+ 
+     /// The addresses named, where the run of each ends, and the runs one after another: what

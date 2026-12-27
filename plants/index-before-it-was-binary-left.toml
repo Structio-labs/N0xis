@@ -1,0 +1,6 @@
+why = "an index of the form before is read by no command, and stays in the project for good: 63 MB for a program of 86"
+package = "n0xis-project"
+target = "lib"
+test = "xref_index::tests::retain_prefix_leaves_nothing_no_command_would_read"
+message = "left: 1"
+breaks = ["crates/n0xis-project/src/xref_index.rs: retain_prefix"]

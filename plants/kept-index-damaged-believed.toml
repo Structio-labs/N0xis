@@ -1,0 +1,6 @@
+why = "an index damaged inside a list may still be lists of an index: xref to then answers with an instruction that names nothing, or leaves one out, on every command until the program or the engine changes"
+package = "n0xis-pipeline"
+target = "lib"
+test = "xref_file::tests::a_damaged_file_is_none"
+message = "changed"
+breaks = ["crates/n0xis-pipeline/src/xref_file.rs: read"]
