@@ -1,8 +1,6 @@
-diff --git a/crates/n0xis-core/src/render.rs b/crates/n0xis-core/src/render.rs
-index a5d683e..bbbb005 100644
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1054,7 +1054,7 @@ pub fn render_expr(e: &MicroExpr, names: &RenderNames) -> String {
+@@ -1251,7 +1251,7 @@
  /// print as they are.
  fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) -> String {
      let word = if under_narrow_cast { None } else { names.word_bits };
@@ -10,4 +8,4 @@ index a5d683e..bbbb005 100644
 +    if let Some(slot) = names.unsaid_frame_address(e).filter(|_| false) {
          return slot;
      }
-     match e {
+     if let Some(address) = stepped_address(e, names) {

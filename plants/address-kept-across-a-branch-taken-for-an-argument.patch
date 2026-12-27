@@ -1,7 +1,6 @@
-diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interface.rs
 --- a/crates/n0xis-core/src/interface.rs
 +++ b/crates/n0xis-core/src/interface.rs
-@@ -391,7 +391,7 @@ impl<'b> Values<'b> {
+@@ -391,7 +391,7 @@
          // for it, whatever would have been as short: compilers share one that several paths use.
          let had = |v: &str, from: &str, n: usize| {
              let (_, b, at) = made_at[made_at.partition_point(|&(end, ..)| end <= n)];
@@ -9,4 +8,4 @@ diff --git a/crates/n0xis-core/src/interface.rs b/crates/n0xis-core/src/interfac
 +            if false && set_in.get(v) != Some(&b) {
                  return false;
              }
-             base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).as_deref() == Some(from)
+             base(from) == base(v) || versions.before(b, at, base(from)).as_deref() == Some(from)

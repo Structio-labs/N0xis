@@ -1,12 +1,11 @@
-diff --git a/crates/n0xis-core/src/optimize.rs b/crates/n0xis-core/src/optimize.rs
 --- a/crates/n0xis-core/src/optimize.rs
 +++ b/crates/n0xis-core/src/optimize.rs
-@@ -1180,7 +1180,7 @@
+@@ -1246,7 +1246,7 @@
          matches!(e, MicroExpr::Call { target, .. } if !matches!(target, CallTarget::Intrinsic(_)))
-             || crate::typeinfer::expr_children(e).into_iter().any(calls)
+             || crate::typeinfer::expr_children(e).any(calls)
      }
--    stmt_read_exprs(stmt).into_iter().any(calls)
-+    stmt_read_exprs(stmt).into_iter().any(calls) && false
+-    stmt_read_exprs(stmt).any(calls)
++    stmt_read_exprs(stmt).any(calls) && false
  }
  
  /// What a call leaves: a callee writes the slots whose address escaped to it, and what
