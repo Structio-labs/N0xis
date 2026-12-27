@@ -1,0 +1,7 @@
+why = "Most of an image's section symbols have no auxiliary record, and each named a variable."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_symbol_of_no_address_names_nothing"
+message = ".idata$5"
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: named_by"]

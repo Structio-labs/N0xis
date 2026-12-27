@@ -1,0 +1,7 @@
+why = "A file cut inside its string table gave the names that were left, and nothing said that some were not."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_table_that_is_not_whole_in_the_file_is_not_read"
+message = "symbols: [ImageSymbol"
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: tables"]

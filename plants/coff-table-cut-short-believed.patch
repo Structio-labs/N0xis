@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -149,7 +149,7 @@
+     // The size counts its own four bytes; a table with no strings is written
+     // with 4 there, and by some tools with 0.
+     let size = u32::from_le_bytes(*size).max(4) as usize;
+-    let strings = strings.get(..size).ok_or_else(|| past(&format!("the {size} bytes of the string table after them reach")))?;
++    let strings = strings.get(..size.min(strings.len())).ok_or_else(|| past(&format!("the {size} bytes of the string table after them reach")))?;
+     Ok((records, strings))
+ }
+ 

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -234,7 +234,7 @@
+             let from = self.strings.get(at as usize..).filter(|from| at >= 4 && !from.is_empty()).ok_or_else(outside)?;
+             let read = &from[..from.len().min(self.left)];
+             let end = read.iter().position(|&b| b == 0);
+-            self.left -= end.unwrap_or(read.len());
++            
+             &from[..end.ok_or_else(|| match read.len() < from.len() {
+                 true => "the names of the records before it are as long as the file".to_string(),
+                 false => format!("its name, at offset {at:#x} of the string table, does not end in it"),

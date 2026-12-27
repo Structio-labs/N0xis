@@ -1,0 +1,7 @@
+why = "A symbol at the end of its section is at the first address of the next one, or of nothing."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_place_is_not_an_object"
+message = "\"past_the_data\""
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: named_by"]

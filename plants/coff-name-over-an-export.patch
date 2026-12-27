@@ -1,0 +1,13 @@
+--- a/crates/n0xis-sources/src/static_pe.rs
++++ b/crates/n0xis-sources/src/static_pe.rs
+@@ -239,8 +239,8 @@
+                         extent: Extent::Unknown,
+                         table: SymbolTable::Exports,
+                     })
+-                    .chain(coff_names)
+-                    .collect();
++                    .collect::<Vec<_>>();
++                let symbols = coff_names.into_iter().chain(symbols).collect();
+                 // A PE export names an address, code or a variable alike.
+                 let exports = table
+                     .into_iter()

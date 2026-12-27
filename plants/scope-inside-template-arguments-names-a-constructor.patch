@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/classlayout.rs
++++ b/crates/n0xis-core/src/classlayout.rs
+@@ -258,7 +258,7 @@
+ pub(crate) fn ctor_class_of(qualified: &str) -> Option<&str> {
+     // Cut outside template arguments: the last `::` of `Map::put<ns::tuple<int>, ns::tuple<> >`
+     // is in them, and what is around it repeats itself as a constructor does.
+-    let (class, method) = crate::demangle::last_scope(qualified)?;
++    let (class, method) = qualified.rsplit_once("::")?;
+     if class.is_empty() {
+         return None;
+     }

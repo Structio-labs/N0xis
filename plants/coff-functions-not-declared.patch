@@ -1,0 +1,10 @@
+--- a/crates/n0xis-sources/src/image_source.rs
++++ b/crates/n0xis-sources/src/image_source.rs
+@@ -708,7 +708,6 @@
+             .iter()
+             .filter_map(|s| match (s.why, s.extent) {
+                 (StartReason::Symbol { .. }, Extent::Stated(n)) if n > 0 => Some((s, n)),
+-                (StartReason::Symbol { table: SymbolTable::Coff }, Extent::Unknown) => Some((s, 0)),
+                 _ => None,
+             })
+             .filter(|(s, _)| code.iter().any(|&(lo, hi)| s.va.0 >= lo && s.va.0 < hi))

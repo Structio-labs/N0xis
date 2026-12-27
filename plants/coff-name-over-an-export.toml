@@ -1,0 +1,6 @@
+why = "A function another image calls by its export was named as its object file had it."
+package = "n0xis-cli"
+target = { test = "coff_names_are_what_objdump_lists" }
+test = "an_export_keeps_its_name"
+message = "_offered@4"
+breaks = ["crates/n0xis-sources/src/static_pe.rs: StaticPe::parse"]

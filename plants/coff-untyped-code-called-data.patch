@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -203,7 +203,7 @@
+         if is_section || !inside || PLACES.contains(&name) {
+             return Ok(Named::Nothing);
+         }
+-        if section.executable {
++        if false {
+             return Ok(Named::OfNoKind("of no stated type in code".into()));
+         }
+     }

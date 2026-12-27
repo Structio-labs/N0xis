@@ -1,0 +1,7 @@
+why = "A name at an offset below 4 is made of the bytes of the table's size."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_name_outside_the_string_table_is_no_name"
+message = "0x0"
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: Names::of"]

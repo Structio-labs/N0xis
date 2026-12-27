@@ -1,0 +1,7 @@
+why = "The linker's name for the end of a list is the address of what follows it, and a variable took that name."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_place_is_not_an_object"
+message = "\"___crt_xc_end__\""
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: named_by"]

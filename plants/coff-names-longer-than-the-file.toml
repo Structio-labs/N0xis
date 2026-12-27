@@ -1,0 +1,7 @@
+why = "Every record can name one long string, and a file of megabytes asked for gigabytes."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::names_together_are_no_longer_than_the_file"
+message = "bytes of names from a file of"
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: Names::of"]

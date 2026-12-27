@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/static_pe.rs
++++ b/crates/n0xis-sources/src/static_pe.rs
+@@ -373,7 +373,7 @@
+ ///   a call to an import, and does nothing before it, is the same jump under a
+ ///   name of its own.
+ fn beside_imports(symbols: Vec<ImageSymbol>, iat: &BTreeMap<u64, ImportRef>, view: &LoadedBytes<'_>, is_64: bool) -> CoffNames {
+-    let (slots, symbols): (Vec<ImageSymbol>, Vec<ImageSymbol>) = symbols.into_iter().partition(|s| s.kind == SymbolKind::Object && iat.contains_key(&s.va.0));
++    let (slots, symbols): (Vec<ImageSymbol>, Vec<ImageSymbol>) = symbols.into_iter().partition(|s| s.kind == SymbolKind::Object && s.name.starts_with("__imp_"));
+     let imported: BTreeSet<(&str, Va)> = slots.iter().filter_map(|s| Some((s.name.strip_prefix("__imp_")?, s.va))).collect();
+     let mut stubs = Vec::new();
+     let symbols = symbols

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -115,7 +115,7 @@
+         index += 1 + auxiliary;
+     }
+     found.sort_by(|(is_static, a), (other_is_static, b)| {
+-        (a.va, is_static, a.name.len(), &a.name).cmp(&(b.va, other_is_static, b.name.len(), &b.name))
++        { let _ = (is_static, other_is_static); (a.va, a.name.len(), &a.name).cmp(&(b.va, b.name.len(), &b.name)) }
+     });
+     CoffSymbols {
+         symbols: found.into_iter().map(|(_, symbol)| symbol).collect(),

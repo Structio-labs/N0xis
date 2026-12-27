@@ -1,0 +1,6 @@
+why = "A function template with two arguments of one name was taken for a constructor, and its value was not returned."
+package = "n0xis-core"
+target = "lib"
+test = "classlayout::tests::a_constructor_is_recognized_by_its_own_name_and_nothing_else_is"
+message = "two template arguments of one name"
+breaks = ["crates/n0xis-core/src/classlayout.rs: ctor_class_of"]

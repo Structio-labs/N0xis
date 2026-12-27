@@ -1,0 +1,7 @@
+why = "The name the linker gives a library's first slot took the import's place."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "static_pe::tests::an_import_keeps_its_name_beside_the_coff_symbols"
+message = "\"fthunk\""
+breaks = ["crates/n0xis-sources/src/static_pe.rs: beside_imports"]

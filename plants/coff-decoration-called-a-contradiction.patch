@@ -1,0 +1,10 @@
+--- a/crates/n0xis-frontend/src/contradictions.rs
++++ b/crates/n0xis-frontend/src/contradictions.rs
+@@ -447,7 +447,6 @@
+     }
+     let bare = match n.layer {
+         NameLayer::Image(ImageName::Table(SymbolTable::Static | SymbolTable::Dynamic)) => n0xis_core::elf_unversioned(&n.name),
+-        NameLayer::Image(ImageName::Table(SymbolTable::Coff)) if i386 => n0xis_core::i386_coff_undecorated(&n.name),
+         NameLayer::Image(ImageName::Table(SymbolTable::Exports)) if i386 => n0xis_core::i386_unsized(&n.name),
+         _ => n.name.as_str(),
+     };

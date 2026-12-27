@@ -1,0 +1,11 @@
+--- a/crates/n0xis-cli/src/main.rs
++++ b/crates/n0xis-cli/src/main.rs
+@@ -8118,7 +8118,7 @@
+     let i386 = img.image().machine().isa == n0xis_sources::Isa::X86;
+     let is_glue = |va: Va, name: &str| {
+         let decorated = i386 && matches!(img.named_at(va), Some((_, n0xis_sources::ImageName::Table(n0xis_sources::SymbolTable::Coff))));
+-        is_toolchain_glue(if decorated { n0xis_core::i386_coff_undecorated(name) } else { name })
++        { let _ = decorated; is_toolchain_glue(name) }
+     };
+     let mut alive: Vec<bool> = Vec::with_capacity(built.len());
+     for (va, name, _, fixed, _) in &built {

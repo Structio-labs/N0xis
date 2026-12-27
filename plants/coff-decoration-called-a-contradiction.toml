@@ -1,0 +1,6 @@
+why = "Every exported function of an i386 image was listed as named differently by two tables."
+package = "n0xis-frontend"
+target = "lib"
+test = "contradictions::tests::a_calling_convention_on_i386_is_no_disagreement"
+message = "are one name"
+breaks = ["crates/n0xis-frontend/src/contradictions.rs: compared_as"]

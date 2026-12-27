@@ -1,0 +1,7 @@
+why = "A record that calls an address of the data a function made a start there."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_damaged_record_is_said_and_the_rest_is_read"
+message = "in_data"
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: named_by"]

@@ -1,0 +1,6 @@
+why = "On i386 a program's own `init` is stored as `_init`, and was left out of the signatures as start-up code."
+package = "n0xis-cli"
+target = { test = "coff_names_are_what_objdump_lists" }
+test = "a_function_called_init_is_no_start_up_code"
+message = "skipped_toolchain_glue"
+breaks = ["crates/n0xis-cli/src/main.rs: cmd_sig_gen"]

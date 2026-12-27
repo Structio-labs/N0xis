@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -101,7 +101,7 @@
+     let mut index = 0;
+     while let Some(record) = records.get(index) {
+         let (auxiliary, follow) = (usize::from(record[17]), records.len() - index - 1);
+-        let named = if auxiliary > follow {
++        let named = if false {
+             Err(format!("it states {auxiliary} auxiliary records, and {follow} records follow it"))
+         } else {
+             named_by(record, &mut names, sections)

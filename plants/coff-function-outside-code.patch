@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -181,7 +181,7 @@
+     let inside = va < section.va_end;
+     let kind = match class {
+         EXTERNAL | STATIC if is_function => {
+-            if !(inside && section.executable) {
++            if !inside {
+                 return Err(format!("it is a function at {va:#x}, which its section does not hold as code"));
+             }
+             SymbolKind::Function

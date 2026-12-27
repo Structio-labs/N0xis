@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -200,7 +200,7 @@
+         let is_section = class == STATIC && (auxiliary > 0 || name.starts_with('.'));
+         // One at the end of its section names where the section ends, and the
+         // address is the next thing's.
+-        if is_section || !inside || PLACES.contains(&name) {
++        if is_section || !inside {
+             return Ok(Named::Nothing);
+         }
+         if section.executable {

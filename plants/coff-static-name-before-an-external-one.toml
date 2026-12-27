@@ -1,0 +1,7 @@
+why = "The name one source file gives a function hid the one the program calls it by."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::the_first_name_does_not_depend_on_the_order_of_the_records"
+message = "left: [\"a\""
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: read"]

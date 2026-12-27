@@ -1,0 +1,7 @@
+why = "A symbol of no type in code is a function or a label, and was served as a variable."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::a_symbol_of_no_type_in_code_is_said_to_be_unread"
+message = "\"either\""
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: named_by"]

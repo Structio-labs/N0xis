@@ -1,0 +1,6 @@
+why = "A function only the COFF symbol table names, called by nothing, was in no list."
+package = "n0xis-cli"
+target = { test = "coff_names_are_what_objdump_lists" }
+test = "the_commands_print_the_names"
+message = "_entry"
+breaks = ["crates/n0xis-sources/src/image_source.rs: symbol_functions"]

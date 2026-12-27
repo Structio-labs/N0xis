@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -231,7 +231,7 @@
+             let at = u32::from_le_bytes([field[4], field[5], field[6], field[7]]);
+             let size = self.strings.len();
+             let outside = || format!("its name is at offset {at:#x} of the string table, which is {size:#x} bytes");
+-            let from = self.strings.get(at as usize..).filter(|from| at >= 4 && !from.is_empty()).ok_or_else(outside)?;
++            let from = self.strings.get(at as usize..).filter(|from| !from.is_empty()).ok_or_else(outside)?;
+             let read = &from[..from.len().min(self.left)];
+             let end = read.iter().position(|&b| b == 0);
+             self.left -= end.unwrap_or(read.len());

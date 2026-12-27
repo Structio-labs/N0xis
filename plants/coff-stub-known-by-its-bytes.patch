@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/static_pe.rs
++++ b/crates/n0xis-sources/src/static_pe.rs
+@@ -380,7 +380,7 @@
+         .into_iter()
+         .filter(|s| {
+             let slot = (s.kind == SymbolKind::Function).then(|| jump_slot(view, s.va, is_64)).flatten();
+-            match slot.filter(|&slot| imported.contains(&(s.name.as_str(), slot))) {
++            match slot.filter(|&slot| iat.contains_key(&slot.0)) {
+                 Some(slot) => {
+                     stubs.push(DeclaredStart { va: s.va, why: StartReason::Stub { slot }, extent: Extent::Unknown });
+                     false

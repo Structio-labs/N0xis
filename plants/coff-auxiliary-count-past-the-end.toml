@@ -1,0 +1,7 @@
+why = "A record whose auxiliary records are not there was read as a whole one."
+package = "n0xis-sources"
+target = "lib"
+cargo = ["--features", "static-pe"]
+test = "coff_symbols::tests::auxiliary_records_past_the_end_are_said"
+message = "\"cut\""
+breaks = ["crates/n0xis-sources/src/coff_symbols.rs: read"]

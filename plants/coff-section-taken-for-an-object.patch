@@ -1,0 +1,11 @@
+--- a/crates/n0xis-sources/src/coff_symbols.rs
++++ b/crates/n0xis-sources/src/coff_symbols.rs
+@@ -197,7 +197,7 @@
+         // static symbol with a section's auxiliary record. An image has many per
+         // section, at any value, and many without the record, which are known by
+         // the dot a section's name begins with.
+-        let is_section = class == STATIC && (auxiliary > 0 || name.starts_with('.'));
++        let is_section = class == STATIC && (auxiliary > 0);
+         // One at the end of its section names where the section ends, and the
+         // address is the next thing's.
+         if is_section || !inside || PLACES.contains(&name) {
