@@ -41,8 +41,7 @@ use crate::ir::CfgArtifact;
 use crate::frame::SlotNames;
 use crate::signatures::KnownSignature;
 use crate::ssa::SsaBlock;
-use crate::{Ctx, CoreError, Pass};
-use crate::{CfgInput, CfgPass, OptimizePass, SsaPass};
+use crate::{Ctx, CoreError, OptimizePass, Pass, SsaPass};
 
 /// A display type: either a generic width/signedness or a known name (e.g.
 /// `"HANDLE"` from the signature library) — this library only needs to be
@@ -1585,7 +1584,7 @@ pub(crate) fn ctx_identity(ctx: &Ctx) -> Option<String> {
 
 /// [`callee_param_types`] served from the process memo (see [`CALLEE_TYPES`]).
 fn callee_param_types_memo(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
-    let Some(id) = ctx_identity(ctx) else { return callee_param_types(ctx, va) };
+    let Some(id) = ctx_identity(ctx) else { return callee_param_types(ctx, None, va) };
     if let Ok(memo) = CALLEE_TYPES.lock()
         && let Some((cached_id, map)) = memo.as_ref()
         && *cached_id == id
@@ -1593,7 +1592,7 @@ fn callee_param_types_memo(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
     {
         return hit.clone();
     }
-    let computed = callee_param_types(ctx, va);
+    let computed = callee_param_types(ctx, Some(&id), va);
     if let Ok(mut memo) = CALLEE_TYPES.lock() {
         match memo.as_mut() {
             // Same context: extend, up to the ceiling.
@@ -1613,14 +1612,18 @@ fn callee_param_types_memo(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
     computed
 }
 
-fn callee_param_types(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
-    let cfg = CfgPass.run(ctx, CfgInput::new(va, CALLEE_SCAN_SIZE)).ok()?;
-    if cfg.start != va {
-        return None;
-    }
-    let ssa = SsaPass.run(ctx, cfg.clone()).ok()?;
-    let opt = OptimizePass.run(ctx, ssa).ok()?;
-    let types = infer_with(ctx, &cfg, &opt.blocks, false, opt.float_return, opt.float_return_pair, &opt.raw_flow);
+fn callee_param_types(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Vec<CType>> {
+    let body = crate::callee::body_of(ctx, id, va)?;
+    // A name for a word of the stack is a value the types are read through, and they were
+    // taken without: what they say of such a function is not to change here.
+    let plain;
+    let opt = if body.words_named {
+        plain = OptimizePass.run(ctx, SsaPass.run(ctx, body.cfg.clone()).ok()?).ok()?;
+        &plain
+    } else {
+        &body.opt
+    };
+    let types = infer_with(ctx, &body.cfg, &opt.blocks, false, opt.float_return, opt.float_return_pair, &opt.raw_flow);
     Some(types.signature.params.iter().map(|p| p.ty.clone()).collect())
 }
 
@@ -1926,7 +1929,7 @@ fn infer_with(
 mod tests {
     use super::*;
     use crate::ssa::{Phi, PhiInput, SsaStmt};
-    use crate::{CfgInput, CfgPass, OptimizePass, SsaPass};
+    use crate::{CfgInput, CfgPass};
     use n0xis_arch::X64;
     use n0xis_sources::Snapshot;
 

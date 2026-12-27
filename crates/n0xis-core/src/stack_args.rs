@@ -15,7 +15,7 @@
 //! ([`crate::ssa::frame_offsets`]), so a slot has one offset whichever version of
 //! the stack pointer, or copy of it, the instruction names it by.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use n0xis_arch::{BinOp, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
@@ -122,11 +122,11 @@ impl Past {
 /// Name the words past the registers that the function only reads: a load of word `k` is
 /// `arg<k>` at entry, as a register the function was given is `rdi.0`. Before propagation,
 /// so that it is followed as one: what is computed of it, what it is passed on to, whether
-/// it is a `double`.
-pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow) {
-    let Some(past) = Past::of(ctx) else { return };
+/// it is a `double`. Whether there may be any.
+pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow) -> bool {
+    let Some(past) = Past::of(ctx) else { return false };
     if !flow.frame.loaded.iter().any(|off| past.word_of(*off).is_some()) {
-        return;
+        return false;
     }
     let frame = frame_of(ctx, blocks);
     let word_bits = past.bits();
@@ -149,6 +149,7 @@ pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::
         _ => e,
     };
     map_all(blocks, &mut name);
+    true
 }
 
 /// The words the function writes to, or points to, or reads across the end of, are memory:
@@ -236,6 +237,53 @@ fn ends(off: i128, bits: n0xis_arch::Bits) -> [i128; 2] {
     [off, off + (i128::from(bits) / 8).max(1) - 1]
 }
 
+/// What these blocks load and store, by the version each address is a constant away from
+/// ([`Frame::split`]). Asked where something lies in a frame, it costs what that frame
+/// places and not the whole function: one that loses its stack pointer at each landing pad
+/// is placed from each of them.
+pub(crate) struct Accesses<'b> {
+    loads: Accessed<'b>,
+    stores: Accessed<'b>,
+}
+
+/// By version: how far from it, and how many bits.
+type Accessed<'b> = HashMap<&'b str, Vec<(i128, n0xis_arch::Bits)>>;
+
+impl<'b> Accesses<'b> {
+    /// The loads are those of the statements `loading` picks.
+    pub(crate) fn of(blocks: &'b [SsaBlock], word_bytes: Option<u8>, loading: &dyn Fn(&MicroStmt) -> bool) -> Accesses<'b> {
+        let split = Frame::nowhere(word_bytes);
+        let note = |addr: &'b MicroExpr, bits, of: &mut Accessed<'b>| {
+            if let Some((v, off)) = split.split(addr) {
+                of.entry(v).or_default().push((off, bits));
+            }
+        };
+        let (mut loads, mut stores) = (HashMap::new(), HashMap::new());
+        each_stmt_load(blocks, loading, &mut |addr, bits| note(addr, bits, &mut loads));
+        for s in blocks.iter().flat_map(|b| &b.stmts) {
+            if let MicroStmt::Store { addr, bits, .. } = &s.stmt {
+                note(addr, *bits, &mut stores);
+            }
+        }
+        Accesses { loads, stores }
+    }
+
+    /// See [`loaded_by`].
+    pub(crate) fn loaded(&self, frame: &Frame) -> BTreeSet<i128> {
+        placed_in(&self.loads, frame)
+    }
+
+    /// See [`stored_offsets`].
+    pub(crate) fn stored(&self, frame: &Frame) -> BTreeSet<i128> {
+        placed_in(&self.stores, frame)
+    }
+}
+
+fn placed_in(accessed: &Accessed, frame: &Frame) -> BTreeSet<i128> {
+    let at = |(v, base): (&str, i128)| accessed.get(v).into_iter().flatten().flat_map(move |(off, bits)| ends(frame.wrap(base + off), *bits));
+    frame.placed().flat_map(at).collect()
+}
+
 /// The frame offsets a load reads anywhere in these blocks: the first and the last
 /// byte of each.
 pub(crate) fn loaded_offsets(blocks: &[SsaBlock], frame: &Frame) -> BTreeSet<i128> {
@@ -292,13 +340,13 @@ pub(crate) fn tails<'b>(ctx: &Ctx, cfg: &CfgArtifact, blocks: &'b [SsaBlock]) ->
     }
     let frame = frame_of(ctx, blocks);
     let mut tails = Vec::new();
-    let idom = crate::dom::idom_of(cfg);
+    let versions = crate::callee::Versions::of(cfg, blocks);
     for (bi, b) in blocks.iter().enumerate() {
         if cfg.blocks.get(bi).is_none_or(|c| c.terminator != "tail-call") {
             continue;
         }
         let Some((si, target)) = b.stmts.iter().enumerate().rev().find_map(|(i, s)| crate::callee::call_target_of(&s.stmt).map(|t| (i, t))) else { continue };
-        let at = crate::callee::version_before(blocks, &idom, bi, si, sp).and_then(|v| frame.get(&v));
+        let at = versions.before(bi, si, sp).and_then(|v| frame.get(&v));
         if at == Some(0) {
             tails.push(target);
         }

@@ -12,13 +12,13 @@
 //! registers themselves are asked: what each holds there and what else reads it
 //! ([`Standing`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 
 use crate::Ctx;
-use crate::callee::{Callee, Read, Regs, Uses, callee_of, version_before};
+use crate::callee::{Callee, Read, Regs, Uses, Versions, callee_of};
 use crate::ir::CfgArtifact;
 use crate::prototypes::{Class, Prototype};
 use crate::ssa::{RawFlow, SsaBlock};
@@ -279,7 +279,7 @@ pub(crate) enum Standing {
 /// The values of one function before propagation, as [`Standing`] asks of them.
 pub(crate) struct Values<'b> {
     blocks: &'b [SsaBlock],
-    idom: Vec<Option<usize>>,
+    versions: Versions<'b>,
     defs: HashMap<&'b str, Def<'b>>,
     /// What each version was assigned.
     values: HashMap<&'b str, &'b MicroExpr>,
@@ -384,7 +384,7 @@ impl<'b> Values<'b> {
             }
             made_at.push((addressed.len(), bi, b.stmts.len()));
         }
-        let idom = crate::dom::idom_of(cfg);
+        let versions = Versions::of(cfg, blocks);
         // The other register has to hold that value still: `mov rsi,rax; mov rax,[rax];
         // mov [rsi],rdi` keeps in `rsi` what `rax` is about to lose, for the store. One changed
         // in place had it until then. And an address carried over a branch to the access is kept
@@ -394,7 +394,7 @@ impl<'b> Values<'b> {
             if set_in.get(v) != Some(&b) {
                 return false;
             }
-            base(from) == base(v) || version_before(blocks, &idom, b, at, base(from)).as_deref() == Some(from)
+            base(from) == base(v) || versions.before(b, at, base(from)).as_deref() == Some(from)
         };
         let needless = |v: &str, off: i128, n: usize| arg_regs.contains(&base(v)) && assigned.get(v).and_then(|e| needless_for(e, off)).is_some_and(|from| had(v, from, n));
         read.extend(addressed.iter().enumerate().filter(|&(n, &(v, off))| !needless(v, off, n)).map(|(_, &(v, _))| v));
@@ -415,7 +415,7 @@ impl<'b> Values<'b> {
                 }
             }
         }
-        Values { blocks, idom, defs, values: assigned, read, taken: HashMap::new() }
+        Values { blocks, versions, defs, values: assigned, read, taken: HashMap::new() }
     }
 
     /// The version of `reg` the call at statement `at` of block `b` is made over. In a block
@@ -423,7 +423,7 @@ impl<'b> Values<'b> {
     /// of the registers, renamed with everything else, does: an arm of a jump nothing resolved
     /// passes on what it was entered with, and that printed as an argument nobody knows.
     fn version(&self, b: usize, at: usize, reg: &str) -> Option<String> {
-        version_before(self.blocks, &self.idom, b, at, reg).or_else(|| {
+        self.versions.before(b, at, reg).or_else(|| {
             let MicroStmt::Call { args, .. } = &self.blocks.get(b)?.stmts.get(at)?.stmt else { return None };
             args.iter().find_map(|a| match a {
                 MicroExpr::Var(v) if base(v) == reg => Some(v.clone()),
@@ -450,8 +450,7 @@ impl<'b> Values<'b> {
         if !matches!(self.defs.get(version.as_str()), Some(Def::Clobber)) {
             return None;
         }
-        let find = |block: &SsaBlock| block.stmts.iter().position(|s| matches!(&s.stmt, MicroStmt::Assign { dst, .. } if *dst == version));
-        let (bi, marker) = self.blocks.iter().enumerate().find_map(|(i, block)| Some((i, find(block)?)))?;
+        let (bi, marker) = self.versions.written_at(reg, &version)?;
         let stmts = &self.blocks[bi].stmts;
         let call = stmts[..marker].iter().rposition(|s| s.va == stmts[marker].va && matches!(&s.stmt, MicroStmt::Call { ret: Some(r), .. } if !self.read.contains(r.as_str())))?;
         Some(((bi, call), (bi, marker)))
@@ -681,6 +680,7 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
     }
     // A result known to be floating is the vector register's, also where it is returned as it
     // is: the lift has every call and every `ret` name the integer one.
+    let mut returned_in: HashMap<&str, &str> = HashMap::new();
     let given = |target: &CallTarget| crate::callee::float_result(ctx, cfg, target).is_some();
     let floating: Vec<(usize, usize)> = calls.iter().filter(|(_, _, target, ..)| given(target)).map(|&(bi, si, ..)| (bi, si)).collect();
     if let (false, Some(float)) = (floating.is_empty(), crate::ir::float_return_registers(ctx).0) {
@@ -696,6 +696,7 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
             let Some(marker) = (si..raw[bi].stmts.len()).find(|&i| left(&raw[bi].stmts[i])).filter(|_| !read.contains(whole.as_str())) else { continue };
             let MicroStmt::Assign { dst: float, .. } = &raw[bi].stmts[marker].stmt else { continue };
             name_result(blocks, bi, (si, marker), whole, float);
+            returned_in.insert(whole, float);
         }
     }
     // `f(g(x))` of two that work in floating point: nothing between the calls reads the
@@ -707,6 +708,15 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
             && let MicroStmt::Call { ret: Some(whole), .. } = &raw[call.0].stmts[call.1].stmt
         {
             name_result(blocks, call.0, (call.1, marker.1), whole, float);
+            returned_in.insert(whole, float);
+        }
+    }
+    // What is returned of a result follows it.
+    for s in blocks.iter_mut().flat_map(|b| &mut b.stmts).filter(|_| !returned_in.is_empty()) {
+        if let MicroStmt::Return(Some(MicroExpr::Var(v))) = &mut s.stmt
+            && let Some(float) = returned_in.get(v.as_str())
+        {
+            *v = float.to_string();
         }
     }
     let mut outgoing = Outgoing::new(ctx, cfg, &raw, flow, &values);
@@ -727,20 +737,13 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
 }
 
 /// The call at statement `call` of block `b` gives its result in `float` and not in `whole`,
-/// which the statement at `marker` then leaves undefined; and what is returned of it follows.
+/// which the statement at `marker` then leaves undefined.
 fn name_result(blocks: &mut [SsaBlock], b: usize, (call, marker): (usize, usize), whole: &str, float: &str) {
     if let MicroStmt::Call { ret, .. } = &mut blocks[b].stmts[call].stmt {
         *ret = Some(float.to_string());
     }
     if let MicroStmt::Assign { dst, .. } = &mut blocks[b].stmts[marker].stmt {
         *dst = whole.to_string();
-    }
-    for s in blocks.iter_mut().flat_map(|b| &mut b.stmts) {
-        if let MicroStmt::Return(Some(MicroExpr::Var(v))) = &mut s.stmt
-            && v == whole
-        {
-            *v = float.to_string();
-        }
     }
 }
 
@@ -761,8 +764,14 @@ struct Outgoing<'a, 'b> {
     blocks: &'b [SsaBlock],
     flow: &'a RawFlow,
     values: &'a Values<'b>,
-    idom: Vec<Option<usize>>,
     leaves: Vec<bool>,
+    /// What a place is carried through, read once: a function that realigns its stack or
+    /// loses it at a landing pad asks for a root at each call it makes from there.
+    moves: std::cell::OnceCell<crate::ssa::Moves<'b>>,
+    /// What is loaded and stored, but for what only [`Outgoing::takes_away`] loads, and the
+    /// versions that point somewhere: the same whatever the frame is placed from.
+    accesses: std::cell::OnceCell<crate::stack_args::Accesses<'b>>,
+    pointers: std::cell::OnceCell<HashSet<&'b str>>,
     /// The frame placed from the stack pointer at entry, and from what a realignment left
     /// it at (`and rsp,-32`), past which the offset from entry is lost and a call's
     /// arguments are still a constant away. By the version they are placed from.
@@ -786,33 +795,31 @@ impl<'a, 'b> Outgoing<'a, 'b> {
         let past = crate::stack_args::Past::of(ctx)?;
         let sp = ctx.arch.stack_pointer()?;
         let leaves = (0..blocks.len()).map(|i| cfg.blocks.get(i).is_some_and(|b| b.terminator == "tail-call")).collect();
-        Some(Outgoing { ctx, past, sp, blocks, flow, values, idom: crate::dom::idom_of(cfg), leaves, frames: HashMap::new(), became: Vec::new(), read_back: BTreeSet::new() })
+        Some(Outgoing { ctx, past, sp, blocks, flow, values, leaves, moves: std::cell::OnceCell::new(), accesses: std::cell::OnceCell::new(), pointers: std::cell::OnceCell::new(), frames: HashMap::new(), became: Vec::new(), read_back: BTreeSet::new() })
     }
 
     /// The version the stack pointer at `version` is placed from.
     fn placed(&mut self, version: &str) -> String {
         let word_bytes = self.ctx.arch.pointer_size();
         let (blocks, sp, values) = (self.blocks, self.sp, self.values);
-        let place = |at: crate::ssa::Frame| Placed {
-            loaded: crate::stack_args::loaded_by(blocks, &at, &|s| Self::takes_away(s).is_none_or(|(dst, _)| values.read.contains(dst))),
-            stored: crate::stack_args::stored_offsets(blocks, &at),
-            pointed: crate::ssa::pointed_offsets(blocks, &at, sp),
-            at,
-        };
+        let moves = self.moves.get_or_init(|| crate::ssa::Moves::of(blocks, word_bytes));
+        let accesses = self.accesses.get_or_init(|| crate::stack_args::Accesses::of(blocks, word_bytes, &|s| Self::takes_away(s).is_none_or(|(dst, _)| values.read.contains(dst))));
+        let pointers = self.pointers.get_or_init(|| crate::ssa::pointers(blocks, sp));
+        let place = |at: crate::ssa::Frame| Placed { loaded: accesses.loaded(&at), stored: accesses.stored(&at), pointed: at.placed().filter(|(v, _)| pointers.contains(v)).map(|(_, off)| off).collect(), at };
         let entry = format!("{sp}.0");
-        let from_entry = self.frames.entry(entry.clone()).or_insert_with(|| place(crate::ssa::frame_offsets(blocks, sp, word_bytes)));
+        let from_entry = self.frames.entry(entry.clone()).or_insert_with(|| place(moves.offsets_from(&entry)));
         if from_entry.at.get(version).is_some() {
             return entry;
         }
-        let root = crate::ssa::frame_root(blocks, version, word_bytes);
-        self.frames.entry(root.clone()).or_insert_with(|| place(crate::ssa::frame_offsets_from(blocks, &root, word_bytes)));
+        let root = moves.root(version).to_string();
+        self.frames.entry(root.clone()).or_insert_with(|| place(moves.offsets_from(&root)));
         root
     }
 
     /// The words the call at statement `si` of block `bi` is made over: those its callee
     /// takes, and past them those set for it.
     fn given_at(&mut self, bi: usize, si: usize, uses: &Uses) -> Vec<Word> {
-        let Some(version) = version_before(self.blocks, &self.idom, bi, si, self.sp) else { return Vec::new() };
+        let Some(version) = self.values.versions.before(bi, si, self.sp) else { return Vec::new() };
         let root = self.placed(&version);
         let from_entry = root == format!("{}.0", self.sp);
         let placed = &self.frames[&root];

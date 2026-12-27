@@ -777,39 +777,69 @@ fn places(layout: &ArgLayout, fixed: usize, conversions: &[Conversion]) -> Vec<P
         .collect()
 }
 
-/// The version of register `reg` standing just before statement `at` of block `b`:
-/// the last write before it in the block, else the block's phi, else what stands at
-/// the end of its immediate dominator (`idom`, [`crate::dom::idom_of`] of the graph
-/// `blocks` were built from), and so up the tree. SSA puts a phi wherever the paths
-/// into a block bring different versions, so a block with none has one version on
-/// every path. Up a chain of single predecessors only, a call after a join was given
-/// nothing: gcc's CRT main lost `movl $0x8,(%esp); call __amsg_exit`'s argument, and
-/// two more of its calls once a call that does not return took an edge away.
-pub(crate) fn version_before(blocks: &[SsaBlock], idom: &[Option<usize>], mut b: usize, at: usize, reg: &str) -> Option<String> {
-    let writes = |s: &crate::ssa::SsaStmt| -> Option<String> {
-        match &s.stmt {
-            MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } if dst.split('.').next() == Some(reg) => Some(dst.clone()),
-            _ => None,
+/// Which version of a register stands where: the writes of each register in the order of
+/// the statements, read once and asked at any of them. A function of ten thousand
+/// statements asks at each of its calls.
+pub(crate) struct Versions<'b> {
+    blocks: &'b [SsaBlock],
+    idom: Vec<Option<usize>>,
+    /// By register: the block, the statement and the version it writes.
+    writes: HashMap<&'b str, Vec<((usize, usize), &'b str)>>,
+}
+
+impl<'b> Versions<'b> {
+    /// Of `blocks`, built from the graph `cfg`.
+    pub(crate) fn of(cfg: &CfgArtifact, blocks: &'b [SsaBlock]) -> Versions<'b> {
+        let mut writes: HashMap<&str, Vec<((usize, usize), &str)>> = HashMap::new();
+        for (bi, b) in blocks.iter().enumerate() {
+            for (si, s) in b.stmts.iter().enumerate() {
+                if let MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } = &s.stmt {
+                    writes.entry(crate::ssa::ssa_root(dst)).or_default().push(((bi, si), dst));
+                }
+            }
         }
-    };
-    if let Some(v) = blocks.get(b)?.stmts[..at.min(blocks[b].stmts.len())].iter().rev().find_map(writes) {
-        return Some(v);
+        Versions { blocks, idom: crate::dom::idom_of(cfg), writes }
     }
-    for _ in 0..blocks.len() {
-        if let Some(p) = blocks[b].phis.iter().find(|p| p.var == reg) {
-            return Some(p.dst.clone());
-        }
-        match idom.get(b).copied().flatten() {
-            Some(d) => b = d,
-            None if b == 0 => return Some(format!("{reg}.0")),
-            // A block the entry does not reach: nothing stands there.
-            None => return None,
-        }
-        if let Some(v) = blocks.get(b)?.stmts.iter().rev().find_map(writes) {
-            return Some(v);
-        }
+
+    /// The block and the statement that write `version` of register `reg`.
+    pub(crate) fn written_at(&self, reg: &str, version: &str) -> Option<(usize, usize)> {
+        self.writes.get(reg)?.iter().find(|(_, v)| *v == version).map(|(place, _)| *place)
     }
-    None
+
+    /// The version of register `reg` standing just before statement `at` of block `b`:
+    /// the last write before it in the block, else the block's phi, else what stands at
+    /// the end of its immediate dominator, and so up the tree. SSA puts a phi wherever the
+    /// paths into a block bring different versions, so a block with none has one version on
+    /// every path. Up a chain of single predecessors only, a call after a join was given
+    /// nothing: gcc's CRT main lost `movl $0x8,(%esp); call __amsg_exit`'s argument, and
+    /// two more of its calls once a call that does not return took an edge away.
+    pub(crate) fn before(&self, mut b: usize, at: usize, reg: &str) -> Option<String> {
+        self.blocks.get(b)?;
+        let writes = self.writes.get(reg).map_or(&[][..], Vec::as_slice);
+        let last = |b: usize, at: usize| {
+            let k = writes.partition_point(|(place, _)| *place < (b, at)).checked_sub(1)?;
+            (writes[k].0.0 == b).then_some(writes[k].1)
+        };
+        if let Some(v) = last(b, at) {
+            return Some(v.to_string());
+        }
+        for _ in 0..self.blocks.len() {
+            if let Some(p) = self.blocks[b].phis.iter().find(|p| p.var == reg) {
+                return Some(p.dst.clone());
+            }
+            match self.idom.get(b).copied().flatten() {
+                Some(d) => b = d,
+                None if b == 0 => return Some(format!("{reg}.0")),
+                // A block the entry does not reach: nothing stands there.
+                None => return None,
+            }
+            self.blocks.get(b)?;
+            if let Some(v) = last(b, usize::MAX) {
+                return Some(v.to_string());
+            }
+        }
+        None
+    }
 }
 
 /// Every real call in these blocks, statement or folded into an expression.
@@ -1060,8 +1090,8 @@ fn own_looks(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Vec<u128>>> {
         return l;
     }
     let ask = || {
-        let cfg = CfgPass.run(ctx, CfgInput::new(va, CALLEE_SCAN_SIZE)).ok()?;
-        let opt = OptimizePass.run(ctx, SsaPass.run(ctx, cfg).ok()?).ok()?;
+        let body = body_of(ctx, id, va)?;
+        let opt = &body.opt;
         let whole = |entry: &String| opt.raw_flow.moved.contains(entry) || opt.raw_flow.stored_at.contains_key(entry);
         let looks = abi_arg_regs(ctx).into_iter().map(|r| format!("{r}.0"));
         let seen = crate::demand::looked_at_unasked(&opt.blocks, ctx.arch.stack_pointer());
@@ -1084,7 +1114,7 @@ fn shape_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Shape>> {
     {
         return s;
     }
-    let shape = analyse(ctx, va).map(Arc::new);
+    let shape = analyse(ctx, id, va).map(Arc::new);
     if let Some(id) = id {
         with_memo(id, |m| {
             if m.shapes.len() < MEMO_MAX {
@@ -1374,17 +1404,77 @@ fn registers_read_after(ctx: &Ctx, cfg: &CfgArtifact, lifted: &crate::lift::Lift
     live_out
 }
 
-fn analyse(ctx: &Ctx, va: Va) -> Option<Shape> {
+/// A function as its callers ask about it: its graph, and its optimized form with the
+/// words it was given on the stack named ([`crate::stack_args::name_words`]).
+pub(crate) struct Body {
+    pub(crate) cfg: CfgArtifact,
+    pub(crate) opt: crate::OptArtifact,
+    /// Whether any word may have been.
+    pub(crate) words_named: bool,
+}
+
+/// The bodies asked for last, the newest at the back. What a callee takes, which bits it
+/// looks at and what types its parameters have are three questions with an answer each in
+/// a memo, all read off the one form, and a caller asks them one after another.
+#[derive(Default)]
+struct Bodies {
+    id: String,
+    kept: std::collections::VecDeque<((u64, bool), Arc<Body>)>,
+    insns: usize,
+}
+
+static BODIES: Mutex<Option<Bodies>> = Mutex::new(None);
+
+/// How many instructions the bodies kept may have between them: a form is some hundreds
+/// of bytes an instruction.
+const BODIES_MAX_INSNS: usize = 32_768;
+
+/// The body of the function at `va`, `None` where it is not one that starts there.
+pub(crate) fn body_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Body>> {
+    let key = (va.0, ctx.lift_asks_callees);
+    if let Some(id) = id {
+        let mut guard = BODIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(b) = guard.as_mut().filter(|b| b.id == id)
+            && let Some(at) = b.kept.iter().rposition(|(k, _)| *k == key)
+            && let Some(found) = b.kept.remove(at)
+        {
+            let body = found.1.clone();
+            b.kept.push_back(found);
+            return Some(body);
+        }
+    }
     let cfg = CfgPass.run(ctx, CfgInput::new(va, CALLEE_SCAN_SIZE)).ok()?;
     if cfg.start != va {
         return None;
     }
     let mut ssa = SsaPass.run(ctx, cfg.clone()).ok()?;
-    crate::stack_args::name_words(ctx, &mut ssa.blocks, &ssa.raw_flow);
-    let opt = OptimizePass.run(ctx, ssa).ok()?;
-    let taken = what_it_takes(ctx, &cfg, &opt.blocks, &opt.raw_flow);
+    let words_named = crate::stack_args::name_words(ctx, &mut ssa.blocks, &ssa.raw_flow);
+    let mut opt = OptimizePass.run(ctx, ssa).ok()?;
+    opt.delta = Vec::new();
+    let body = Arc::new(Body { cfg, opt, words_named });
+    if let Some(id) = id {
+        let mut guard = BODIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let b = guard.get_or_insert_default();
+        if b.id != id {
+            *b = Bodies { id: id.to_string(), ..Bodies::default() };
+        }
+        b.insns += body.cfg.insn_count;
+        b.kept.push_back((key, body.clone()));
+        while b.insns > BODIES_MAX_INSNS
+            && let Some((_, oldest)) = b.kept.pop_front()
+        {
+            b.insns -= oldest.cfg.insn_count;
+        }
+    }
+    Some(body)
+}
+
+fn analyse(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Shape> {
+    let body = body_of(ctx, id, va)?;
+    let Body { cfg, opt, .. } = &*body;
+    let taken = what_it_takes(ctx, cfg, &opt.blocks, &opt.raw_flow);
     let returns = &opt.raw_flow.returns;
-    let returns_of = returns.calls.iter().map(|t| callee_of(ctx, &cfg, t)).filter(|c| c.body() != Some(va)).collect();
+    let returns_of = returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(va)).collect();
     let returns_float = opt.float_return.then(|| crate::typeinfer::float_return_bits(&opt.blocks, &|e| match e {
         MicroExpr::Var(v) => {
             let at = crate::ir::float_arg_registers(ctx).iter().position(|r| v.strip_suffix(".0") == Some(*r))?;
@@ -2047,7 +2137,8 @@ pub(crate) fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [Ss
     // Stack arguments are read off the form before propagation: to the pass that clears
     // stores nothing here loads, the outgoing area is such a store.
     let frame = sp.map(|sp| crate::ssa::frame_offsets(raw, sp, ctx.arch.pointer_size())).unwrap_or_default();
-    let idom = crate::dom::idom_of(cfg);
+    // Few functions have such a call.
+    let (raw_versions, versions) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
     let mut used_stores: Vec<(usize, Va)> = Vec::new();
     let mut settled = BTreeSet::new();
     let mut format_names: BTreeSet<String> = BTreeSet::new();
@@ -2071,13 +2162,13 @@ pub(crate) fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [Ss
             }
             new_args.push(text.clone());
             let raw_at = raw.get(bi).map_or(0, |r| raw_call_at(r, s.va));
-            let call_sp = sp.and_then(|sp| version_before(raw, &idom, bi, raw_at, sp)).and_then(|v| frame.get(&v));
+            let call_sp = sp.and_then(|sp| raw_versions.get_or_init(|| Versions::of(cfg, raw)).before(bi, raw_at, sp)).and_then(|v| frame.get(&v));
             for p in places(&layout, fc.fixed, &fc.conversions) {
                 new_args.push(match p {
                     Place::Int(i) => args.get(i).cloned().unwrap_or_else(|| MicroExpr::Unknown("argument".into())),
                     Place::Float(i) => crate::ir::float_arg_registers(ctx)
                         .get(i)
-                        .and_then(|r| version_before(&snapshot, &idom, bi, si, r))
+                        .and_then(|r| versions.get_or_init(|| Versions::of(cfg, &snapshot)).before(bi, si, r))
                         // A `float` past the named parameters is passed as a `double`.
                         .map_or_else(|| MicroExpr::Unknown("vector argument".into()), |v| crate::floats::passed_as(MicroExpr::Var(v), Some(64))),
                     Place::Stack(at, c) => {
@@ -2171,12 +2262,14 @@ fn settle_stack_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw:
     let (Some(word), Some(sp)) = (crate::stack_args::stack_word(ctx), ctx.arch.stack_pointer()) else { return };
     let frame = crate::ssa::frame_offsets(raw, sp, ctx.arch.pointer_size());
     let loaded = crate::stack_args::loaded_offsets(raw, &frame);
-    let idom = crate::dom::idom_of(cfg);
+    let versions = Versions::of(cfg, raw);
     let id = ctx_identity(ctx);
     let depth = depth(&id);
     let snapshot = blocks.to_vec();
     let assigns = assigns_of(&snapshot);
     let raw_assigns = assigns_of(raw);
+    let mut moves = None;
+    let mut realigned: HashMap<String, (crate::ssa::Frame, BTreeSet<i128>)> = HashMap::new();
     let mut used_stores: Vec<(usize, Va)> = Vec::new();
     for (bi, b) in snapshot.iter().enumerate() {
         let Some(r) = raw.get(bi) else { continue };
@@ -2185,19 +2278,20 @@ fn settle_stack_args(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [SsaBlock], raw:
         for (si, s) in b.stmts.iter().enumerate() {
             let Some(target) = call_target_of(&s.stmt) else { continue };
             let raw_at = raw_call_at(r, s.va);
-            let Some(version) = version_before(raw, &idom, bi, raw_at, sp) else { continue };
+            let Some(version) = versions.before(bi, raw_at, sp) else { continue };
             // Past a realignment (`and $-8,%esp`, mingw's with a `double` in the frame) the
             // offset from entry is lost; what the call is given is still a constant away
             // from what that left.
-            let realigned;
             let (frame, loaded, entry) = if frame.get(&version).is_some() {
                 (&frame, &loaded, true)
             } else {
-                let word_bytes = ctx.arch.pointer_size();
-                let f = crate::ssa::frame_offsets_from(raw, &crate::ssa::frame_root(raw, &version, word_bytes), word_bytes);
-                let l = crate::stack_args::loaded_offsets(raw, &f);
-                realigned = (f, l);
-                (&realigned.0, &realigned.1, false)
+                let moves = moves.get_or_insert_with(|| crate::ssa::Moves::of(raw, ctx.arch.pointer_size()));
+                let (f, l) = realigned.entry(moves.root(&version).to_string()).or_insert_with_key(|root| {
+                    let f = moves.offsets_from(root);
+                    let l = crate::stack_args::loaded_offsets(raw, &f);
+                    (f, l)
+                });
+                (&*f, &*l, false)
             };
             let Some(call_sp) = frame.get(&version) else { continue };
             let tail = entry && tail_block && Some(si) == last_call;

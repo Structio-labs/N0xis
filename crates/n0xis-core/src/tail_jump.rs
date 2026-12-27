@@ -48,7 +48,7 @@ impl CfgArtifact {
         }
         let Ok(ssa) = SsaPass.run(ctx, self.clone()) else { return BTreeSet::new() };
         let frame = crate::ssa::frame_offsets(&ssa.blocks, sp, ctx.arch.pointer_size());
-        let idom = crate::dom::idom_of(self);
+        let versions = crate::callee::Versions::of(self, &ssa.blocks);
         let mut of: HashMap<&str, Def> = HashMap::new();
         for b in &ssa.blocks {
             of.extend(b.phis.iter().map(|p| (p.dst.as_str(), Def::Either(p.inputs.iter().map(|i| MicroExpr::Var(i.value.clone())).collect()))));
@@ -68,7 +68,7 @@ impl CfgArtifact {
                 }) else {
                     return false;
                 };
-                let at = crate::callee::version_before(&ssa.blocks, &idom, id, si, sp).and_then(|v| address.frame.get(&v));
+                let at = versions.before(id, si, sp).and_then(|v| address.frame.get(&v));
                 at == Some(0)
                     && match address.constant(target) {
                         Some(to) => address.is_elsewhere(to),

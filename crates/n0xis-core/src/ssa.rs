@@ -291,9 +291,10 @@ fn floats_passed(cfg: &CfgArtifact, blocks: &[SsaBlock], ints: &[&str], regs: &[
     let crossed = from.keys().any(|dst| regs.contains(&ssa_root(dst)));
     let made = made_of_what_came(blocks, ints, regs);
     let made_in = made.keys().filter_map(|v| regs.iter().position(|r| *r == ssa_root(v))).fold(0u64, |m, i| m | 1 << i);
-    let idom = if crossed || made_in != 0 { crate::dom::idom_of(cfg) } else { Vec::new() };
+    let versions = (crossed || made_in != 0).then(|| crate::callee::Versions::of(cfg, blocks));
+    let version = |b: usize, at: usize, i: usize| versions.as_ref()?.before(b, at, regs[i]);
     let entry_of = |b: usize, at: usize, i: usize| {
-        let version = crate::callee::version_before(blocks, &idom, b, at, regs[i])?;
+        let version = version(b, at, i)?;
         let mut v = version.as_str();
         // A name is defined once, and out of names defined before it.
         while let Some(next) = from.get(v) {
@@ -310,7 +311,7 @@ fn floats_passed(cfg: &CfgArtifact, blocks: &[SsaBlock], ints: &[&str], regs: &[
             {
                 let as_it_came = |i: usize| written & (1 << i) == 0;
                 let holds: Vec<(usize, usize)> = (0..regs.len()).filter_map(|i| if as_it_came(i) { Some((i, i)) } else if crossed { Some((i, entry_of(bi, si, i)?)) } else { None }).collect();
-                let given = |i: usize| crate::callee::version_before(blocks, &idom, bi, si, regs[i]).and_then(|v| made.get(v.as_str())).into_iter().flatten().map(move |entry| (i, entry.to_string()));
+                let given = |i: usize| version(bi, si, i).and_then(|v| made.get(v.as_str())).into_iter().flatten().map(move |entry| (i, entry.to_string()));
                 let made_of: Vec<(usize, String)> = (0..regs.len()).filter(|&i| made_in & (1 << i) != 0 && !as_it_came(i)).flat_map(given).collect();
                 if !holds.is_empty() || !made_of.is_empty() {
                     out.push(FloatsPassed { at: s.va, target: target.clone(), holds, made_of });
@@ -965,7 +966,8 @@ fn retarget_float_returns(
                         }
                     }
                 }
-                _ => uses.append(&mut read),
+                // Not `append`, which builds the whole set anew each time.
+                _ => uses.extend(read),
             }
         }
         if let Some(c) = &b.condition {
@@ -1458,7 +1460,7 @@ fn moved(from: &str, defs: &HashMap<&str, Def>, word: n0xis_arch::Bits, depth: u
 
 /// The frame offset of every version of the stack pointer and every copy of one (a
 /// frame pointer), from the stack pointer at entry, or from the root
-/// [`frame_offsets_from`] is given: what the stack-pointer tracking places at an
+/// [`Moves::offsets_from`] is given: what the stack-pointer tracking places at an
 /// offset from it, on either side of it. One notion of the frame for every reader:
 /// the stack arguments a call is given and a function takes, the saves, and
 /// `writes_memory`.
@@ -1488,6 +1490,16 @@ impl Frame {
     /// pointer at entry. Empty for an architecture with no stack pointer.
     pub(crate) fn of(blocks: &[SsaBlock], arch: &dyn Arch) -> Frame {
         arch.stack_pointer().map(|sp| frame_offsets(blocks, sp, arch.pointer_size())).unwrap_or_default()
+    }
+
+    /// No version placed, for a target of this word: what its [`Frame::split`] needs.
+    pub(crate) fn nowhere(word_bytes: Option<u8>) -> Frame {
+        Frame { at: HashMap::new(), word_bits: word_bytes.map(|b| u32::from(b) * 8) }
+    }
+
+    /// The versions placed, in no order, and the offset of each.
+    pub(crate) fn placed(&self) -> impl Iterator<Item = (&str, i128)> {
+        self.at.iter().map(|(v, off)| (v.as_str(), *off))
     }
 
     /// The frame offset an address names.
@@ -1563,19 +1575,7 @@ impl Frame {
 
 /// See [`Frame`]. `word_bytes` is the target's pointer size.
 pub(crate) fn frame_offsets(blocks: &[SsaBlock], stack_pointer: &str, word_bytes: Option<u8>) -> Frame {
-    frame_offsets_from(blocks, &format!("{stack_pointer}.0"), word_bytes)
-}
-
-/// The version `v` is a constant away from, as far back as constants go. Past
-/// `and $-8,%esp` the offset from entry is lost, and what a call is given is still a
-/// constant away from what that left: [`frame_offsets_from`] it.
-pub(crate) fn frame_root(blocks: &[SsaBlock], v: &str, word_bytes: Option<u8>) -> String {
-    Moves::of(blocks, word_bytes).root(v).to_string()
-}
-
-/// Offsets from `root` rather than from the stack pointer at entry. See [`frame_root`].
-pub(crate) fn frame_offsets_from(blocks: &[SsaBlock], root: &str, word_bytes: Option<u8>) -> Frame {
-    Moves::of(blocks, word_bytes).offsets_from(root)
+    Moves::of(blocks, word_bytes).offsets_from(&format!("{stack_pointer}.0"))
 }
 
 /// The definitions a place can be carried through: a constant away from another
@@ -1643,7 +1643,9 @@ impl<'b> Moves<'b> {
         moves
     }
 
-    /// See [`frame_root`].
+    /// The version `v` is a constant away from, as far back as constants go. Past
+    /// `and $-8,%esp` the offset from entry is lost, and what a call is given is still a
+    /// constant away from what that left: [`Moves::offsets_from`] it.
     pub(crate) fn root<'v>(&self, v: &'v str) -> &'v str
     where
         'b: 'v,
@@ -1727,18 +1729,30 @@ impl<'b> Moves<'b> {
 /// is a row past an array at the top of the frame, and a function that takes nothing was
 /// given eight words of its caller's.
 pub(crate) fn pointed_offsets(blocks: &[SsaBlock], at: &Frame, stack_pointer: &str) -> BTreeSet<i128> {
-    let (mut compared, mut used) = (BTreeSet::new(), BTreeSet::new());
+    let pointers = pointers(blocks, stack_pointer);
+    at.placed().filter(|(v, _)| pointers.contains(v)).map(|(_, off)| off).collect()
+}
+
+/// The versions [`pointed_offsets`] are of, wherever the frame is placed from.
+pub(crate) fn pointers<'b>(blocks: &'b [SsaBlock], stack_pointer: &str) -> HashSet<&'b str> {
+    fn vars_of<'e>(e: &'e MicroExpr, out: &mut HashSet<&'e str>) {
+        if let MicroExpr::Var(v) = e {
+            out.insert(v);
+        }
+        crate::typeinfer::expr_children(e).for_each(|c| vars_of(c, out));
+    }
+    let (mut compared, mut used) = (HashSet::new(), HashSet::new());
     for b in blocks {
-        used.extend(b.phis.iter().flat_map(|p| p.inputs.iter().map(|i| i.value.clone())));
+        used.extend(b.phis.iter().flat_map(|p| p.inputs.iter().map(|i| i.value.as_str())));
         for s in &b.stmts {
             let flags = matches!(&s.stmt, MicroStmt::Assign { dst, .. } if ssa_root(dst) == n0xis_arch::FLAGS_VAR);
             let of = if flags { &mut compared } else { &mut used };
-            crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| collect_expr_vars(e, of));
+            crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| vars_of(e, of));
         }
     }
-    let bound = |v: &String| compared.contains(v) && !used.contains(v);
-    let to = |s: &SsaStmt| match &s.stmt {
-        MicroStmt::Assign { dst, .. } if ssa_root(dst) != stack_pointer && !bound(dst) => at.get(dst),
+    let bound = |v: &str| compared.contains(v) && !used.contains(v);
+    let to = |s: &'b SsaStmt| match &s.stmt {
+        MicroStmt::Assign { dst, .. } if ssa_root(dst) != stack_pointer && !bound(dst) => Some(dst.as_str()),
         _ => None,
     };
     blocks.iter().flat_map(|b| &b.stmts).filter_map(to).collect()
