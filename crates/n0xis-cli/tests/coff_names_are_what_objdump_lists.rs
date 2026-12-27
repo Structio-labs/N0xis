@@ -183,3 +183,14 @@ fn an_export_keeps_its_name() {
     assert_eq!(found["data"]["count"], 0, "{found}");
     assert!(found.to_string().contains("coff"), "the two tables were compared: {found}");
 }
+
+/// `sig gen` leaves out start-up code by its C names, `_init` among them. What an
+/// i386 table stores as `_init` is a program's own `init`, and is kept.
+#[test]
+fn a_function_called_init_is_no_start_up_code() {
+    for (image, name) in [("names-i686.exe", "_init"), ("names-x86_64.exe", "init")] {
+        let generated = n0x(&["sig", "gen", "--file", &format!("{DIR}coff_symbols/{image}")]);
+        assert_eq!(generated["data"]["skipped_toolchain_glue"], 0, "{image}: {generated}");
+        assert!(generated["data"].to_string().contains(&format!("\"{name}\"")), "{image}: no {name} in {generated}");
+    }
+}

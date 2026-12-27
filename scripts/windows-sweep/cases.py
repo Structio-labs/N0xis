@@ -222,8 +222,8 @@ REFUSALS = {
     "no-native-pointers": {"il2cpp.obj": ("wasm",), "rtti.scan": ("wasm",)},
     "not-a-variable": {"annotate.var": NATIVE, "annotate.vartype": NATIVE},
     "not-checked": {"annotate.var": ("wasm",), "annotate.vartype": ("wasm",)},
-    # No name in the file (`where`, `strip`), or only in a COFF symbol table, which is not read (`app`, `pe32`).
-    "no-named-functions": {"sig.gen": ("where", "app", "strip", "pe32")},
+    # No name in the file.
+    "no-named-functions": {"sig.gen": ("where", "strip")},
     "no-range": {"strings+snapshot": NATIVE, "find+snapshot": NATIVE, "function.discover+snapshot": NATIVE},
     "discover-failed": {"function.discover+pdata": ("pe32", "elf", "so", "arm64", "wasm")},
     "no-exception-table": {"function.eh": ("wasm",)},

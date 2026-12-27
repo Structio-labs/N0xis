@@ -953,7 +953,8 @@ struct SigValidateArgs {
 #[derive(Args)]
 struct SigGenArgs {
     /// The symbolized image to learn signatures from (an ELF with a `.symtab`/
-    /// `.dynsym`, or a PE with exports). A fully stripped image yields nothing.
+    /// `.dynsym`, or a PE with exports or a COFF symbol table). A fully stripped
+    /// image yields nothing.
     #[arg(long)]
     file: String,
     /// Instruction-decoder override; auto-selected from the image otherwise.
@@ -8031,9 +8032,9 @@ fn cmd_sig_gen(a: SigGenArgs, pretty: bool) -> bool {
     let funcs = img.named_functions();
     // A signature is a function's name keyed by its bytes, so only a function
     // the image names can give one. An image that names none is not a library
-    // of none: a mingw PE whose names are in the COFF symbol table, which is
-    // not read, answered `functions_total: 0, ok: true` while discovery found
-    // 117. Refused, with the names the image states and were not read.
+    // of none: `functions_total: 0, ok: true` was answered for one while
+    // discovery found 117. Refused, with the names the image states and were
+    // not read.
     if funcs.is_empty() {
         let unread: Vec<String> = match img.image().symbols() {
             n0xis_sources::Answer::Read(p) => p.not_read.iter().map(|u| format!("{} ({})", u.part, u.why)).collect(),
@@ -8112,11 +8113,19 @@ fn cmd_sig_gen(a: SigGenArgs, pretty: bool) -> bool {
     // regardless of whether they earn a signature. That asymmetry is the whole
     // point: it is exactly the `__chk_fail` hole, where the shadowed function
     // was the one the filter removed.
+    // The glue is known by its C name, which on i386 a COFF symbol table stores
+    // with a `_` in front: `_init` there is a program's own `init`.
+    let i386 = img.image().machine().isa == n0xis_sources::Isa::X86;
+    let is_glue = |va: Va, name: &str| {
+        let decorated = i386 && matches!(img.named_at(va), Some((_, n0xis_sources::ImageName::Table(n0xis_sources::SymbolTable::Coff))));
+        is_toolchain_glue(if decorated { n0xis_core::i386_coff_undecorated(name) } else { name })
+    };
     let mut alive: Vec<bool> = Vec::with_capacity(built.len());
-    for (_, name, _, fixed, _) in &built {
-        let ship = !(!a.include_glue && is_toolchain_glue(name)) && *fixed >= a.min_fixed;
+    for (va, name, _, fixed, _) in &built {
+        let glue = !a.include_glue && is_glue(*va, name);
+        let ship = !glue && *fixed >= a.min_fixed;
         if !ship {
-            if !a.include_glue && is_toolchain_glue(name) {
+            if glue {
                 skipped_glue += 1;
             } else {
                 skipped_short += 1;
