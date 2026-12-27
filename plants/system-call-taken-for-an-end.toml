@@ -1,0 +1,6 @@
+why = "The kernel comes back to the instruction after `svc`; read as an end, every function that calls the system loses all it does after the call."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_function_goes_on_after_a_system_call"
+message = "the function ends at the call"
+breaks = ["crates/n0xis-arch/src/arm64.rs: classify"]

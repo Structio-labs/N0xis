@@ -1618,6 +1618,31 @@ mod tests {
         f.pseudo.iter().map(|l| l.trim()).find(|l| l.starts_with("return")).unwrap_or_else(|| panic!("no return in {:#?}", f.pseudo))
     }
 
+    /// `mov x8,#172; svc #0; add x0,x0,#5; ret`, and i386's `mov eax,20; int 0x80; add eax,5;
+    /// ret`: a system call comes back, and what it gives is what the next line reads. The
+    /// function ended there, and the rest of it stood under a note that nothing leads to it.
+    #[test]
+    fn a_function_goes_on_after_a_system_call() {
+        let arm = decomp_arm64(words(&[0xd2801588, 0xd4000001, 0x91001400, 0xd65f03c0]));
+        let code = vec![0xb8, 0x14, 0x00, 0x00, 0x00, 0xcd, 0x80, 0x83, 0xc0, 0x05, 0xc3];
+        let snap = Snapshot::builder().region(Va(0x1000), code).build();
+        let arch = X64::x86();
+        let ctx = Ctx::new(&snap, &arch);
+        let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).unwrap();
+        let input = DecompInput { cfg, style: DecompStyle::Ssa, explain: false, strip_block_labels: false, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
+        let x86 = DecompPass.run(&ctx, input).unwrap();
+        // A32's `svc` came back already, with `r0` as it was: `return r0 + 5` of a parameter.
+        let a32 = decomp_a32_as(words(&[0xe3a07014, 0xef000000, 0xe2800005, 0xe12fff1e]), DecompStyle::Ssa);
+        assert!(!return_line(&a32).contains("r0 +") && !a32.signature.contains("r0"), "the result is taken for a parameter: {a32:#?}");
+        for (f, number) in [(arm, "0xac"), (x86, "0x14")] {
+            let text = f.pseudo.join("\n");
+            assert!(!text.contains("int / abort") && !text.contains("no branch"), "the function ends at the call: {text}");
+            assert!(text.contains("+ 0x5)"), "what follows the call is not in the text: {text}");
+            let after = text.split_once(number).unwrap_or_else(|| panic!("the call's number is gone: {text}")).1;
+            assert!(!return_line(&f).contains(number) && !after.contains(number), "the number stands for the result: {text}");
+        }
+    }
+
     // An instruction the lift leaves as `asm` still reads registers and may
     // touch memory. These are the shapes measured wrong before the `Unlifted`
     // statement said so; every word is llvm-mc's, and each test checks the

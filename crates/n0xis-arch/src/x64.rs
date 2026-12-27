@@ -618,6 +618,15 @@ impl X64 {
             }
         }
 
+        // `int 0x80` gives its result in the same register and keeps the others. Windows says
+        // no such thing of `int 0x2e`: what a call may change is taken as changed.
+        if enters_the_kernel(&instr) {
+            let of_windows: &[Register] = if instr.immediate8() == 0x2e { &[Register::ECX, Register::EDX] } else { &[] };
+            for r in [Register::EAX].iter().chain(of_windows) {
+                push_unique(&mut access.writes, reg_name(if self.bitness == 64 { r.full_register() } else { *r }));
+            }
+        }
+
         let (mut read, mut write) = (false, false);
         for m in info.used_memory() {
             match m.access() {
@@ -1060,6 +1069,13 @@ pub(crate) fn segment_relative(instr: &Instruction) -> bool {
     matches!(instr.segment_prefix(), Register::FS | Register::GS)
 }
 
+/// Is this `int` a system call, which comes back to the next instruction: Linux's `int 0x80`,
+/// Windows' `int 0x2e`? The others a compiler writes are ends: `int3`, and `int 0x29`, by
+/// which a Windows program ends itself.
+fn enters_the_kernel(instr: &Instruction) -> bool {
+    instr.mnemonic() == Mnemonic::Int && matches!(instr.immediate8(), 0x80 | 0x2e)
+}
+
 fn classify(instr: &Instruction) -> InsnKind {
     if instr.is_invalid() {
         return InsnKind::Invalid;
@@ -1070,6 +1086,7 @@ fn classify(instr: &Instruction) -> InsnKind {
         FlowControl::UnconditionalBranch | FlowControl::IndirectBranch => InsnKind::Jump,
         FlowControl::ConditionalBranch => InsnKind::CondJump,
         FlowControl::Return => InsnKind::Ret,
+        FlowControl::Interrupt if enters_the_kernel(instr) => InsnKind::Other,
         FlowControl::Interrupt => InsnKind::Int,
         _ => InsnKind::Other,
     }

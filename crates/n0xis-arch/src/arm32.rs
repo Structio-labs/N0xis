@@ -964,6 +964,11 @@ fn writes_of(inst: &Instruction) -> Vec<String> {
         w.push("lr".to_string());
         w.extend(names_of(AAPCS32_VOLATILE));
     }
+    // A system call gives its result in `r0` and keeps the other registers (Linux's
+    // convention, as [`crate::Arm64`]'s in `x0`).
+    if inst.opcode == SVC {
+        w.push("r0".to_string());
+    }
     w
 }
 
@@ -1076,6 +1081,8 @@ fn reads_of(inst: &Instruction, predicated: bool) -> UnliftedReads {
             push("r0".to_string(), &mut r);
             UnliftedReads::Bound(r)
         }
+        // What the kernel takes is a convention of the other side.
+        SVC => UnliftedReads::Unknown,
         _ => UnliftedReads::Exact(r),
     }
 }

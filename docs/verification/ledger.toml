@@ -642,9 +642,19 @@ status = "false"
 measured = "2026-12-28, 1 202 functions of the MSVC program (every one with a check of the stack, 302, and 900 others): variables whose address goes on and that begin where the compiler has an object: 456 -> 118 shorter than it, by 100 018 -> 14 738 bytes together, 380 -> 612 as long, 8 -> 116 longer, 105 of them by the 1 to 15 bytes that align the next; of the 118, 79 have the address of a second place taken, 16 a second place stored or read, 23 lack bytes nothing shows. A function that fills an array of 5 000 numbers through one callee and reads it through another, gcc and clang at -O0 and -O2, with and without -fstack-clash-protection: 0 -> 8 of 8 printed bodies return what the function does."
 
 [[claim]]
-id = "decomp.aarch64-system-call"
+id = "decomp.system-call"
 layer = "the decompiled body"
-says = "On AArch64 `svc` is a system call, and the function goes on after it."
-oracle = "the processor's manual; a function built from C with `svc #0` in it, whose `add x0,x0,#5` after the call objdump shows"
+says = "`svc`, `hvc` and `smc` on AArch64, `svc` on 32-bit ARM, `syscall`, `int 0x80` and `int 0x2e` on x86 are calls that come back: the function goes on after them, and the register of the result holds the result."
+oracle = "the processors' manuals; the disassembly objdump gives of two C libraries, whose `brk` instructions are the only ends in the functions that call the system"
+test = ["a_function_goes_on_after_a_system_call", "an_interrupt_that_calls_the_kernel_comes_back_with_its_result"]
+status = "verified"
+measured = "2026-12-28, every function of the symbol table that holds a system call: an AArch64 C library, 277 functions, the text ends at the call in 277 -> 0 (3 print an end, at a `brk`); an i386 one, 2 functions, 2 -> 0."
+
+[[claim]]
+id = "decomp.system-call-parameters"
+layer = "the decompiled body"
+says = "A parameter only the kernel reads is not said: `kill`, which loads the call's number and makes it, prints as `kill(void)`."
+oracle = "the prototypes of the C library's headers"
 status = "false"
-measured = "2026-12-27, d96ba8c: `svc #0` prints `// int / abort`, the code after it stands under the note that no branch the engine read comes to it, and the parameter in `x0` is not declared."
+measured = "2026-12-28: `kill`, `rename`."
+

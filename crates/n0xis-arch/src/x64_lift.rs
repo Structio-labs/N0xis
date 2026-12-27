@@ -2547,6 +2547,19 @@ mod tests {
         assert_eq!(writes, vec!["r11", "rax", "rcx"]);
     }
 
+    /// `int 0x80` and `int 0x2e` are system calls and come back, with the result in `eax`;
+    /// `int3` and `int 0x29` do not. (`cd 80`, `cd 2e`, `cc`, `cd 29`, llvm-mc.)
+    #[test]
+    fn an_interrupt_that_calls_the_kernel_comes_back_with_its_result() {
+        for arch in [X64::x86(), X64::new()] {
+            for (bytes, comes_back) in [(&[0xCD, 0x80][..], true), (&[0xCD, 0x2E], true), (&[0xCC], false), (&[0xCD, 0x29], false)] {
+                let insn = arch.decode(bytes, Va(0x1000)).expect("decodes");
+                assert_eq!(insn.kind != crate::InsnKind::Int, comes_back, "{}", insn.text);
+                assert_eq!(arch.reg_access(&insn).writes.iter().any(|r| r == "rax" || r == "eax"), comes_back, "{}", insn.text);
+            }
+        }
+    }
+
     /// The vector registers an unmodelled instruction touches are the ones the
     /// IR names. `reg_access` spells `xmm0` as `zmm0`, and the fallback used
     /// that spelling for its invalidation — a variable nothing reads — so

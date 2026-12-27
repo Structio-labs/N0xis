@@ -98,7 +98,7 @@ Wrong answers are not here: they are under "Now".
 **Processors**
 
 - AArch64: loads and stores, the bitfield family, extending-register arithmetic, SIMD and floating point in the lift; jump
-  tables; a system call, which ends the function in the text today; the reserved encodings the decoder accepts, held by a bound in
+  tables; the reserved encodings the decoder accepts, held by a bound in
   `tests/arm64_encoding_space.rs`; decimal offsets where other operands are in hex.
 - ARM32 and Thumb: floating point and NEON; jump tables and calls made through `pc`; predicated stores; `rsb`, `mla`,
   `smull`; results held at 32 bits in emulation; telling the decoder the architecture version; following the switch between

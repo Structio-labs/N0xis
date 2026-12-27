@@ -221,6 +221,9 @@ fn classify(class: InsnClass, mnemonic: &str) -> InsnKind {
             _ => InsnKind::Other, // eret, drps, ...
         },
         InsnClass::CONDBRANCH | InsnClass::COMPBRANCH | InsnClass::TESTBRANCH => InsnKind::CondJump,
+        // A call of the kernel, the hypervisor or the secure monitor comes back to the next
+        // instruction; `brk`, `hlt` and `udf` do not.
+        InsnClass::EXCEPTION if matches!(mnemonic, "svc" | "hvc" | "smc") => InsnKind::Other,
         InsnClass::EXCEPTION => InsnKind::Int,
         _ => InsnKind::Seq,
     }
