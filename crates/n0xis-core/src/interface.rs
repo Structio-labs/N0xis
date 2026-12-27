@@ -1309,6 +1309,19 @@ mod tests {
         assert!(text.contains("(0x1, 0x2, 0x3, 0x4, 0x5)"), "{text}");
     }
 
+    /// `G` reads through its fifth argument, which lies on the stack, so what is passed there
+    /// is a pointer, as one passed in a register is.
+    #[test]
+    fn what_a_callee_reads_through_is_a_pointer_wherever_it_is_passed() {
+        let g = [0x48, 0x8b, 0x44, 0x24, 0x28, 0x8b, 0x00, 0xc3]; // mov rax,[rsp+0x28]; mov eax,[rax]; ret
+        // sub rsp,0x28; mov [rsp+0x20],rcx; call g; add rsp,0x28; ret
+        let mut f = vec![0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0x4c, 0x24, 0x20];
+        call_g(&mut f);
+        f.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]);
+        let caller = printed("win64", &f, &g, F);
+        assert!(caller.signature.contains("(void *rcx"), "{}", caller.signature);
+    }
+
     /// `call [rbx]; mov esi,2; call G`, and `G` reads `esi` alone: what the first call left in
     /// `rdi` is passed and does not matter, and the place was empty. A callee nobody knows may
     /// read it, and is not said not to.

@@ -1,0 +1,6 @@
+why = "A callee that reads through its fifth argument, on the stack of a Win64 call, takes a pointer; read off a form in which the stack's words have no name, its type said nothing and the caller's own parameter printed as a number."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::what_a_callee_reads_through_is_a_pointer_wherever_it_is_passed"
+message = "sub_1000(uint64_t rcx)"
+breaks = ["crates/n0xis-core/src/typeinfer.rs: callee_param_types"]

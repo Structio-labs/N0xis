@@ -1412,8 +1412,6 @@ fn registers_read_after(ctx: &Ctx, cfg: &CfgArtifact, lifted: &crate::lift::Lift
 pub(crate) struct Body {
     pub(crate) cfg: CfgArtifact,
     pub(crate) opt: crate::OptArtifact,
-    /// Whether any word may have been.
-    pub(crate) words_named: bool,
 }
 
 /// The bodies asked for last, the newest at the back. What a callee takes, which bits it
@@ -1451,10 +1449,10 @@ pub(crate) fn body_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Body>> 
         return None;
     }
     let mut ssa = SsaPass.run(ctx, cfg.clone()).ok()?;
-    let words_named = crate::stack_args::name_words(ctx, &mut ssa.blocks, &ssa.raw_flow);
+    crate::stack_args::name_words(ctx, &mut ssa.blocks, &ssa.raw_flow);
     let mut opt = OptimizePass.run(ctx, ssa).ok()?;
     opt.delta = Vec::new();
-    let body = Arc::new(Body { cfg, opt, words_named });
+    let body = Arc::new(Body { cfg, opt });
     if let Some(id) = id {
         let mut guard = BODIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let b = guard.get_or_insert_default();
@@ -1474,7 +1472,7 @@ pub(crate) fn body_of(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<Body>> 
 
 fn analyse(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Shape> {
     let body = body_of(ctx, id, va)?;
-    let Body { cfg, opt, .. } = &*body;
+    let Body { cfg, opt } = &*body;
     let taken = what_it_takes(ctx, cfg, &opt.blocks, &opt.raw_flow);
     let returns = &opt.raw_flow.returns;
     let returns_of = returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(va)).collect();

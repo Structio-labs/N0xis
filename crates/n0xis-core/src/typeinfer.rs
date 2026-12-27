@@ -41,7 +41,7 @@ use crate::ir::CfgArtifact;
 use crate::frame::SlotNames;
 use crate::signatures::KnownSignature;
 use crate::ssa::SsaBlock;
-use crate::{Ctx, CoreError, OptimizePass, Pass, SsaPass};
+use crate::{Ctx, CoreError, Pass};
 
 /// A display type: either a generic width/signedness or a known name (e.g.
 /// `"HANDLE"` from the signature library) — this library only needs to be
@@ -1620,15 +1620,7 @@ fn callee_param_types_memo(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
 
 fn callee_param_types(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Vec<CType>> {
     let body = crate::callee::body_of(ctx, id, va)?;
-    // A name for a word of the stack is a value the types are read through, and they were
-    // taken without: what they say of such a function is not to change here.
-    let plain;
-    let opt = if body.words_named {
-        plain = OptimizePass.run(ctx, SsaPass.run(ctx, body.cfg.clone()).ok()?).ok()?;
-        &plain
-    } else {
-        &body.opt
-    };
+    let opt = &body.opt;
     let types = infer_with(ctx, &body.cfg, &opt.blocks, false, opt.float_return, opt.float_return_pair, &opt.raw_flow);
     Some(types.signature.params.iter().map(|p| p.ty.clone()).collect())
 }
@@ -1935,7 +1927,7 @@ fn infer_with(
 mod tests {
     use super::*;
     use crate::ssa::{Phi, PhiInput, SsaStmt};
-    use crate::{CfgInput, CfgPass};
+    use crate::{CfgInput, CfgPass, OptimizePass, SsaPass};
     use n0xis_arch::X64;
     use n0xis_sources::Snapshot;
 

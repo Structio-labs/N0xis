@@ -122,11 +122,11 @@ impl Past {
 /// Name the words past the registers that the function only reads: a load of word `k` is
 /// `arg<k>` at entry, as a register the function was given is `rdi.0`. Before propagation,
 /// so that it is followed as one: what is computed of it, what it is passed on to, whether
-/// it is a `double`. Whether there may be any.
-pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow) -> bool {
-    let Some(past) = Past::of(ctx) else { return false };
+/// it is a `double`.
+pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::RawFlow) {
+    let Some(past) = Past::of(ctx) else { return };
     if !flow.frame.loaded.iter().any(|off| past.word_of(*off).is_some()) {
-        return false;
+        return;
     }
     let frame = frame_of(ctx, blocks);
     let word_bits = past.bits();
@@ -149,7 +149,6 @@ pub(crate) fn name_words(ctx: &Ctx, blocks: &mut [SsaBlock], flow: &crate::ssa::
         _ => e,
     };
     map_all(blocks, &mut name);
-    true
 }
 
 /// The words the function writes to, or points to, or reads across the end of, are memory:

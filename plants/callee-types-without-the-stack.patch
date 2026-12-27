@@ -1,0 +1,13 @@
+diff --git a/crates/n0xis-core/src/typeinfer.rs b/crates/n0xis-core/src/typeinfer.rs
+index 1f3cd7e..8f53347 100644
+--- a/crates/n0xis-core/src/typeinfer.rs
++++ b/crates/n0xis-core/src/typeinfer.rs
+@@ -1620,7 +1620,7 @@ fn callee_param_types_memo(ctx: &Ctx, va: Va) -> Option<Vec<CType>> {
+ 
+ fn callee_param_types(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Vec<CType>> {
+     let body = crate::callee::body_of(ctx, id, va)?;
+-    let opt = &body.opt;
++    let opt = &crate::Pass::run(&crate::OptimizePass, ctx, crate::Pass::run(&crate::SsaPass, ctx, body.cfg.clone()).ok()?).ok()?;
+     let types = infer_with(ctx, &body.cfg, &opt.blocks, false, opt.float_return, opt.float_return_pair, &opt.raw_flow);
+     Some(types.signature.params.iter().map(|p| p.ty.clone()).collect())
+ }
