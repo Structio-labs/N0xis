@@ -1,0 +1,6 @@
+# A version published less than this long ago is not taken when the lock file is written anew: a library that was
+# taken over is most often found and withdrawn within days, and what is built here is handed out as programs.
+# Versions already in Cargo.lock stay. A fix that cannot wait: `cargo update -p NAME --precise VERSION` with
+# CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow. Read by cargo 1.100 and later; an older one ignores it.
+[registry]
+global-min-publish-age = "7 days"
