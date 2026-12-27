@@ -1091,6 +1091,17 @@ def real_cases(tag, top, mid, arm):
     return c
 
 
+def cache_sizes(answer):
+    """`project cache` without the size of `literal-refs`, in its row and in the total. Its file states a check of 64 bits in
+    decimal, over a key that holds the date of the tool's own file: 19 digits on one machine and 20 on the other, as it falls."""
+    data = answer.get("data") if isinstance(answer, dict) else None
+    if data:
+        for kept in data["caches"]:
+            if kept["name"] == "literal-refs":
+                data["bytes"] -= kept.pop("bytes")
+    return answer
+
+
 def real_image(s, cases, im):
     tag, path = im["tag"], Path(im["path"])
     size = path.stat().st_size >> 20
@@ -1124,7 +1135,8 @@ def real_image(s, cases, im):
             w = s.win([x.replace("@F", wfile) for x in a], cwd=cwd, bound=600)
             l = twins[id].result()
             # The directories an image and its project sit in are taken out by file name: they are paths.
-            why = s.contract(w) or (f"on the twin: {s.contract(l)}" if s.contract(l) else None) or s.difference(w, l)
+            of = dict(of=cache_sizes) if id == "project.cache" else {}
+            why = s.contract(w) or (f"on the twin: {s.contract(l)}" if s.contract(l) else None) or s.difference(w, l, **of)
             s.row(case, s.leaf_of(a), "failed" if why else "passed", why or "")
             del w, l
             twins[id] = None

@@ -342,8 +342,8 @@ class Sweep:
         except ValueError:
             return None
 
-    def difference(self, w, l, ignore=()):
-        """The first difference between the two answers after normalising, or None."""
+    def difference(self, w, l, ignore=(), of=lambda answer: answer):
+        """The first difference between the two answers after normalising, or None. `of`: what of an answer is compared."""
         ew, el = self.parsed(w["o"]), self.parsed(l["o"])
         if ew is None and el is None:
             ew, el = self.parsed_lines(w["o"]), self.parsed_lines(l["o"])
@@ -356,7 +356,7 @@ class Sweep:
                 return None
             at = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
             return f"text differs at {at}: {a[max(0, at - 30):at + 50]!r} / {b[max(0, at - 30):at + 50]!r}"
-        return first_diff(without_keys(self.norm(ew), ignore), without_keys(self.norm(el), ignore))
+        return first_diff(of(without_keys(self.norm(ew), ignore)), of(without_keys(self.norm(el), ignore)))
 
 
 def without_keys(v, keys):
