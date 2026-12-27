@@ -42,6 +42,10 @@ differently; the rest could not be compared (22 did not compile, 9 are exception
 - A function that takes a block of its own stack of a size known only while it runs (`alloca`, a variable-length array)
   prints the block's address as arithmetic on the address of a local, and compiled as C that lies over other variables.
   4 of the 7 silent mistakes above are of this kind.
+- An array or a structure whose address goes to another function is often declared shorter than it is, down to one byte
+  (`uint8_t local_50;    // only its address is used`): compiled as C, what the other function writes there goes over the
+  variables beside it. In 1 202 functions of a large Windows program, 456 of 844 such variables are shorter than the
+  compiler made them.
 - A function that returns a structure in two registers (Linux) prints only the first half.
 - A pointer you gave a type steps by bytes in the text and by elements in C: `items + 0x10` for one item of 16 bytes.
 - `profile` counts no export that has a number and no name; `function eh` finds no handler in a 64-bit PE; `bindings list`
