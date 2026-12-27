@@ -163,6 +163,8 @@ def run_binary(entry, log_dir, runner, env):
 
     def small_stack():
         resource.setrlimit(resource.RLIMIT_STACK, (TEST_STACK_KIB * 1024, resource.getrlimit(resource.RLIMIT_STACK)[1]))
+        # Tests end planted programs by an abort on purpose, and a machine that keeps core files kept each.
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         os.setsid()
 
     p = subprocess.Popen([*runner, exe], cwd=manifest_dir, env={**os.environ, "CARGO_MANIFEST_DIR": manifest_dir, **env}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=small_stack)
