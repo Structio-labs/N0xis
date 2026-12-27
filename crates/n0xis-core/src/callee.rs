@@ -783,14 +783,17 @@ fn places(layout: &ArgLayout, fixed: usize, conversions: &[Conversion]) -> Vec<P
 pub(crate) struct Versions<'b> {
     blocks: &'b [SsaBlock],
     idom: Vec<Option<usize>>,
-    /// By register: the block, the statement and the version it writes.
-    writes: HashMap<&'b str, Vec<((usize, usize), &'b str)>>,
+    /// By register.
+    writes: HashMap<&'b str, Vec<Write<'b>>>,
 }
+
+/// The block, the statement and the version it writes.
+type Write<'b> = ((usize, usize), &'b str);
 
 impl<'b> Versions<'b> {
     /// Of `blocks`, built from the graph `cfg`.
     pub(crate) fn of(cfg: &CfgArtifact, blocks: &'b [SsaBlock]) -> Versions<'b> {
-        let mut writes: HashMap<&str, Vec<((usize, usize), &str)>> = HashMap::new();
+        let mut writes: HashMap<&str, Vec<Write>> = HashMap::new();
         for (bi, b) in blocks.iter().enumerate() {
             for (si, s) in b.stmts.iter().enumerate() {
                 if let MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } = &s.stmt {
