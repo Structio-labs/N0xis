@@ -41,7 +41,8 @@ differently; the rest could not be compared (22 did not compile, 9 are exception
   two declarations give their places, and those overlap; nothing else says so.
 - A function that takes a block of its own stack of a size known only while it runs (`alloca`, a variable-length array)
   prints the block's address as arithmetic on the address of a local, and compiled as C that lies over other variables.
-  4 of the 7 silent mistakes above are of this kind.
+  4 of the 7 silent mistakes above are of this kind. A Windows function GCC built with a frame over a page prints so too:
+  its frame has no size, and what it was given in registers can be lost (`/*call-clobbered*/`). MSVC's have theirs.
 - An array or a structure whose address goes to another function is often declared shorter than it is, down to one byte
   (`uint8_t local_50;    // only its address is used`): compiled as C, what the other function writes there goes over the
   variables beside it. In 1 202 functions of a large Windows program, 456 of 844 such variables are shorter than the
@@ -92,7 +93,7 @@ times on a Rust one of 38 MB (24 to 60); `function summary` and `function typefl
 
 **`sbb r,r` reads the carry and not the register.** It spreads the carry over a register, how a compiler writes `x ? -1 : 0` with no branch, and it was read as `r - r - carry`: the scratch register it is written to was a parameter of a function that never looks at it. A function of one parameter in a Windows program was printed with four.
 
-**A frame of a page or more is measured from entry.** Windows programs take such a frame by a size in a register (`mov eax,0x17f8; call probe; sub rsp,rax`), and the number in the register was not added up with the stack pointer: from there on slots were counted from a pointer of no known depth, or printed as `rsp.3 + 0x48`, and a slot reached both from it and from a frame pointer taken before the probe had two names. A store through one did not give its value to a read through the other. A move of the stack pointer that leaves it at a known depth is no longer a statement of the text, whatever register it goes through: MSVC's `rsp = r11 + 0x8` at the end of a function, the `r11 = &local_60` before it, and the size a probe is handed are gone.
+**A frame of a page or more is measured from entry.** Programs MSVC built take such a frame by a size in a register (`mov eax,0x17f8; call probe; sub rsp,rax`), and the number in the register was not added up with the stack pointer: from there on slots were counted from a pointer of no known depth, or printed as `rsp.3 + 0x48`, and a slot reached both from it and from a frame pointer taken before the probe had two names. A store through one did not give its value to a read through the other. A move of the stack pointer that leaves it at a known depth is no longer a statement of the text, whatever register it goes through: MSVC's `rsp = r11 + 0x8` at the end of a function, the `r11 = &local_60` before it, and the size a probe is handed are gone.
 
 **A condition two paths set is read.** Where flags of two compares meet (`cmp; jne out; cmp; out: jne x`, how `a && b` and an inlined `strcmp` end), the branch, `setcc`, `cmovcc` or `sbb` after them printed `/*cond(jne)*/` for its condition. It is now worked out after each compare and merged like any other value: `v1 = (a != 1); if (a == 1) v1 = (b != 2); if (v1) …`. Where one of the ways leaves flags nothing reads, after a call, it stays unknown and says so.
 

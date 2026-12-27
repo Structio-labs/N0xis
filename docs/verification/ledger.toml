@@ -617,10 +617,10 @@ measured = "2026-12-26, d96ba8c: six functions that do this, each by gcc and cla
 [[claim]]
 id = "decomp.run-time-frames"
 layer = "the decompiled body"
-says = "In a function that takes stack of a size known only as it runs (`alloca`, an array of variable length), the block's address prints as arithmetic on the address of a local, as in `(&local_neg_20 - rax.2)`: as C it lies over the function's own variables or outside them, and nothing marks it."
+says = "In a function that takes stack of a size known only as it runs (`alloca`, an array of variable length), the block's address prints as arithmetic on the address of a local, as in `(&local_neg_20 - rax.2)`: as C it lies over the function's own variables or outside them, and nothing marks it. A Windows function GCC built with a frame over a page is printed the same way: the helper that touches its pages saves and restores the register that holds the size, and the engine takes that register for the helper's result."
 oracle = "the processor running the source beside the printed bodies"
 status = "false"
-measured = "2026-12-26, d96ba8c, the public decompiler test set: the one function that does this, gcc and clang at -O2 and -O3: 3 crash and 1 returns another value, 4 of 4. These are 4 of the 7 wrong bodies of that set with no mark in the text."
+measured = "2026-12-26, d96ba8c, the public decompiler test set: the one function that does this, gcc and clang at -O2 and -O3: 3 crash and 1 returns another value, 4 of 4. These are 4 of the 7 wrong bodies of that set with no mark in the text. 2026-12-28, b5be987, a DLL built by mingw GCC: a function with an array of 5 000 numbers has no size for it; the two functions of the MSVC-built interpreter library, among 1 202, whose frame goes through its helper have their locals."
 
 [[claim]]
 id = "decomp.address-only-locals"
