@@ -118,8 +118,8 @@ def stateful(T):
         c("config.set", "config", "set", "update.check", "false"),
         c("config.get", "config", "get", "update.check"),
         # Without --send nothing leaves the machine, so these need no network; --send is asked of a published release only.
-        # The report and the address of a filled-in issue say which system wrote them.
-        c("feedback", "feedback", "the sweep's own words", must=["n0xis.feedback.v1", "issues/new?title=the%20sweep"], ignore=("issue", "os")),
+        # The report and the address of a filled-in issue say which system wrote them; the saved file's name, when and by which process.
+        c("feedback", "feedback", "the sweep's own words", must=["n0xis.feedback.v1", "issues/new?title=the%20sweep"], ignore=("issue", "os", "saved")),
         c("feedback+not-an-image", "feedback", "x", "--attach", A, refuses="not-an-image"),
         c("capability.list", "capability", "list"),
         c("capability.run", "capability", "run", "decode", "--args", '{"bytes":"48 89 c8 c3","addr":"0x1000"}', must=["mov"]),
