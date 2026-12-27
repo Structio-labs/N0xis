@@ -5,9 +5,7 @@ All notable changes to N0xis are recorded here. Versions follow
 
 ## [Unreleased]
 
-**A session decompiles faster: what is one for the image is made once.** With every request of a `serve` session the engine sorted every address the image's code names, to know where a jump table ends, and put together the list of the functions the image states. Both are kept now, and a PDB added in the session makes a new list. 400 functions picked at random in a program of 86 MB: 273 -> 168 thousand million instructions, the answers the same byte for byte. A single command gains nothing: it asked once.
-
-## [0.3.10] — 2026-12-27
+## [0.3.10] — 2026-12-28
 
 **Read this first: what is better, what to check again, and what is still known to be false.** This release is about the
 decompiler's text saying what the program does, and saying so where it does not know.
@@ -59,6 +57,14 @@ And with a mark, so you see that something is missing:
   is not among them; the body goes on using the registers (`rdi`, `xmm0`).
 
 Each is an entry marked `false` in `docs/verification/ledger.toml`.
+
+**Slower than 0.3.9.** What a call passes and what it leaves is now read off the called function's own body, and that is
+more work. Counted in instructions of the processor, 400 functions decompiled one after another in one `serve` take 1.1
+times as many on a Linux program of 245 MB (132 to 151 billion), 1.7 times on a Windows one of 86 MB (76 to 126) and 2.5
+times on a Rust one of 38 MB (24 to 60); `function summary` and `function typeflow` over every function of a program of
+20 MB 1.9 times (179 to 335). And a very long function, which 0.3.9 cut at 8 192 instructions, is read to its end: one of
+469 000 bytes takes about a minute, where 0.3.9 gave its first part in 2 seconds. The two whole-program commands stop at
+200 and 400 functions unless told `--limit 0`.
 
 **`n0xis-mcp` is deprecated and leaves in 0.4.0.**
 
