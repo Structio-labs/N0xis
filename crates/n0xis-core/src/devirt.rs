@@ -767,9 +767,9 @@ pub fn devirtualize(ctx: &Ctx, blocks: &mut [SsaBlock], types: &TypeArtifact) ->
     // image was, so on a 32-bit one the slot read joined two methods into one
     // value and the bound below refused a table's last slot.
     let slot_width = u64::from(slots.pointer_size);
-    let by_class = class_to_vtable(vtables);
-    let sorted = sorted_vtables(vtables);
-
+    // Of every class of the image, so only for a function that has a dispatch to look up.
+    let by_class = std::cell::LazyCell::new(|| class_to_vtable(vtables));
+    let sorted = std::cell::LazyCell::new(|| sorted_vtables(vtables));
 
     let code: Vec<(u64, u64)> =
         n0xis_sources::MemorySource::code_ranges(ctx.source).into_iter().map(|(s, n)| (s.get(), s.get() + n)).collect();
