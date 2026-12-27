@@ -501,6 +501,9 @@ mod tests {
     fn an_address_of_the_middle_of_what_is_accessed_is_of_the_same_variable() {
         let text = printed("4883ec1848893c24488d4c2404e8fb000000488b04244883c418c3");
         says(&text, &["uint8_t local_0[0x18];", "*(uint64_t*)&local_0 = ", "(&local_0[0x4])"]);
+        // The same at the end of the frame, with no room behind it.
+        let text = printed("4883ec1848897c2410488d4c2414e8fb000000488b4424104883c418c3");
+        says(&text, &["uint8_t local_10[0x8];", "*(uint64_t*)&local_10 = ", "(&local_10[0x4])"]);
     }
 
     /// The style that declares nothing names the same variable, or the two texts of one

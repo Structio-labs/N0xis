@@ -1,0 +1,6 @@
+why = "`rbp.1 = &local_0;`, which nothing in the text reads, is a line that says nothing, and the place it names cuts the array that goes over it in two."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_frame_pointer_in_the_middle_of_an_object_does_not_end_it"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::is_kept_frame"]

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -429,7 +429,7 @@
+     /// slot found through it is called by its own name, so the text has no use for the
+     /// register: what it is set to is no statement, and it is the address of a slot.
+     fn is_kept_frame(&self, name: &str) -> bool {
+-        !self.is_stack_variable(name) && self.frames.as_ref().is_some_and(|frames| frames.contains(name)) && self.slots.offset(name, 0).is_some()
++        false && !self.is_stack_variable(name) && self.frames.as_ref().is_some_and(|frames| frames.contains(name)) && self.slots.offset(name, 0).is_some()
+     }
+ 
+     /// Does this address name a slot of this function's frame?

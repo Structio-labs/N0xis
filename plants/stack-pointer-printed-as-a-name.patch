@@ -1,6 +1,6 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1251,7 +1251,7 @@
+@@ -1260,7 +1260,7 @@
  /// print as they are.
  fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) -> String {
      let word = if under_narrow_cast { None } else { names.word_bits };

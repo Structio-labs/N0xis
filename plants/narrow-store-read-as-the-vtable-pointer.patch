@@ -1,6 +1,6 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -903,7 +903,7 @@
+@@ -912,7 +912,7 @@
              Place::Part { .. } => format!("*({ty}*)&{}", self.bare()),
              Place::NamedField(text) => text,
              Place::Field(text) => format!("*({ty}*)&{text}"),
