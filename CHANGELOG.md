@@ -285,6 +285,8 @@ Each is an entry marked `false` in `docs/verification/ledger.toml`.
 
 **The program carries the licenses of what is built into it.** `n0xis licenses` lists each library with its version and license, `--out <file>` writes the full texts, and a release has the same file beside its programs. Those licenses ask that their notice go with every copy, and no release so far had it.
 
+**A published file no longer names the machine that built it.** A panic message states its source file, and for a library from the registry that was the whole path on the build machine: 237 strings in the Linux program of 0.3.9 and 283 in the Windows one, each with the name of a home directory. `scripts/release.py` now builds with cargo's `trim-paths`, and refuses a file whose bytes hold the home directory, the work tree or cargo's own folders.
+
 ## [0.3.9] — 2026-11-06
 
 **Read this first: what to check again, and what is still known to be false.** Most of this release corrects answers that were wrong and looked right.

@@ -502,6 +502,49 @@ fn a_file_that_could_not_be_run_stops_a_publish() {
     assert_eq!(repo.remote_tags(), "");
 }
 
+/// Every release up to 0.3.9 held the home directory of the machine that built it, once per source file a
+/// panic can name. Each place, in each of the four files, stops a dry run too.
+#[test]
+fn a_file_that_names_this_machine_is_refused() {
+    let home = std::env::var("HOME").expect("HOME");
+    for (file, asset) in [("n0xis", ASSETS[0]), ("n0xis-mcp", ASSETS[1]), ("n0xis-mcp.exe", ASSETS[2]), ("n0xis.exe", ASSETS[3])] {
+        let b = Bench::new(&format!("places-{file}"));
+        let repo = Repo::new("places", &b);
+        let dir = if file.ends_with(".exe") { "x86_64-pc-windows-gnu/release" } else { "release" };
+        let tree = repo.root.to_str().unwrap().to_string();
+        for place in [&home, &tree] {
+            repo.built_file((dir, file), &format!("{REPO_VERSION}\n# {place}/registry/src/lib.rs {place}/b.rs"));
+            for extra in [&[][..], &["--publish"]] {
+                let out = repo.run(extra);
+                refused(&out, &format!("{asset} holds 2 paths of this machine, the first '{place}/registry/src/lib.rs"));
+            }
+        }
+        assert_eq!(repo.remote_tags(), "", "{file}: a refusal pushed");
+        // What a trimmed path looks like is none of this machine's.
+        repo.built_file((dir, file), &format!("{REPO_VERSION}\n# /cargo/registry/src/lib.rs ./crates/n0xis-cli/src/main.rs"));
+        let out = repo.run(&[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Both builds, since each is its own command line.
+#[test]
+fn each_build_is_told_to_leave_the_paths_out() {
+    let b = Bench::new("trim");
+    let repo = Repo::new("trim", &b);
+    let log = repo.root.parent().unwrap().join("cargo.log");
+    write_program(
+        &repo.fakes.join("cargo"),
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nif [ \"$1\" = metadata ]; then printf '{{\"target_directory\":\"{}/target\"}}'; fi\n", log.display(), repo.root.display()),
+    );
+    let out = repo.run(&[]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = fs::read_to_string(log).unwrap();
+    let builds: Vec<&str> = log.lines().filter(|l| l.starts_with("build ")).collect();
+    assert_eq!(builds.len(), 2, "{log}");
+    assert!(builds.iter().all(|l| l.contains(r#"--config profile.release.trim-paths="object""#)), "{log}");
+}
+
 /// With standard input held open by whoever runs the script, and a bound brought down to a second: the
 /// file below answers only if its standard input is null, and the other never does.
 #[test]

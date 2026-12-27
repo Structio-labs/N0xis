@@ -66,6 +66,10 @@ SWEPT_FILES = ("n0xis.exe", "n0xis-mcp.exe")
 # The licenses of what the programs hold, which go with every copy: written by scripts/licenses.py.
 LICENSES = ROOT / "crates" / "n0xis-cli" / "src" / "third-party-licenses.txt"
 SWEPTS = ROOT / "target" / "windows-sweep"
+# A panic message names its source file, by default with the whole path on the machine that built it: every
+# release up to 0.3.9 told each reader the name of a home directory. Given here and not in Cargo.toml, where
+# a cargo below 1.101 refuses the whole workspace over it, and `rust-version` is below that.
+TRIM_PATHS = ("--config", 'profile.release.trim-paths="object"')
 
 # component -> platform -> (published asset, name when installed, cargo target, built file).
 # The asset names are the four the README's download links rest on.
@@ -198,7 +202,7 @@ def cargo_scope():
 def build():
     """The four binaries. Returns a function from (cargo target, file name) to its path."""
     for target in sorted({entry[2] for platforms in COMPONENTS.values() for entry in platforms.values()}, key=str):
-        cmd = [*cargo_scope(), "cargo", "build", "--release", "-p", "n0xis-cli", "-p", "n0xis-mcp"]
+        cmd = [*cargo_scope(), "cargo", "build", "--release", *TRIM_PATHS, "-p", "n0xis-cli", "-p", "n0xis-mcp"]
         cmd += ["--target", target] if target else []
         print(f"build: {target or 'host'}", flush=True)
         run(*cmd, cwd=ROOT)
@@ -291,6 +295,21 @@ def said_of_windows(locate, version, reason):
     return None, note
 
 
+def places_of_this_machine():
+    """The directories whose names say who built it and where, as the bytes a path below them starts with."""
+    named = [Path.home(), ROOT, *(Path(os.environ[name]) for name in ("CARGO_HOME", "RUSTUP_HOME") if os.environ.get(name))]
+    return sorted({os.fsencode(form) + b"/" for place in named for form in (place, place.resolve()) if len(form.parts) > 1})
+
+
+def refuse_places_of_this_machine(asset, data):
+    """Asked of the bytes, since what TRIM_PATHS left in them is what goes out, whatever it was told to do."""
+    for place in places_of_this_machine():
+        if at := data.count(place):
+            start = data.index(place)
+            shown = re.match(rb"[\x20-\x7e]{0,120}", data[start:]).group().decode()
+            refuse(f"{asset} holds {at} paths of this machine, the first {shown!r}: they would tell every reader where it was built")
+
+
 def assemble(out, locate, base_url):
     """Copy the binaries to their asset names, put the licenses beside them, and write sha256sums.txt. Returns the manifest."""
     components = {}
@@ -305,6 +324,7 @@ def assemble(out, locate, base_url):
             shutil.copyfile(source, out / asset)
             os.chmod(out / asset, 0o755)
             data = (out / asset).read_bytes()
+            refuse_places_of_this_machine(asset, data)
             digest = hashlib.sha256(data).hexdigest()
             sums.append(f"{digest}  {asset}\n")
             components.setdefault(component, {})[platform] = {"url": f"{base_url}/{asset}", "size": len(data), "sha256": digest, "file": installed}

@@ -215,6 +215,11 @@ MUTATIONS = [
     ("scripts/release.py", "if stranded and not strand:", "if stranded:", *RELEASE, "stranding_older_copies_can_be_said_to_be_meant"),
     ("scripts/release.py", 'return key.lower() if re.fullmatch(r"[0-9a-fA-F]{64}", key) else None', "return key.lower()", *RELEASE, "a_placeholder_or_no_file_at_the_previous_tag_is_no_constraint"),
     ("scripts/release.py", "    if not listed.stdout.strip():\n        return None\n", "", *RELEASE, "a_placeholder_or_no_file_at_the_previous_tag_is_no_constraint"),
+    # No path of the machine that built it goes out.
+    ("scripts/release.py", "            refuse_places_of_this_machine(asset, data)\n", "", *RELEASE, "a_file_that_names_this_machine_is_refused"),
+    ("scripts/release.py", "named = [Path.home(), ROOT, ", "named = [Path.home(), ", *RELEASE, "a_file_that_names_this_machine_is_refused"),
+    ("scripts/release.py", "named = [Path.home(), ROOT, ", "named = [ROOT, ", *RELEASE, "a_file_that_names_this_machine_is_refused"),
+    ("scripts/release.py", '"--release", *TRIM_PATHS, ', '"--release", ', *RELEASE, "each_build_is_told_to_leave_the_paths_out"),
     # 2. Every earlier key, not one tag back.
     ("scripts/release.py", "below = sorted(entry for entry in plain_tags() if entry[0] < version_numbers(version))", "below = sorted(entry for entry in plain_tags() if entry[0] < version_numbers(version))[-1:]", *RELEASE, "every_earlier_key_counts_and_not_only_the_newest"),
     ("scripts/release.py", "stranded = {key: tag for key, tag in keys_of_earlier_releases(version).items() if key not in public}", "stranded = dict(list((key, tag) for key, tag in keys_of_earlier_releases(version).items() if key not in public)[:1])", *RELEASE, "every_earlier_key_counts_and_not_only_the_newest"),
