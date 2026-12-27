@@ -422,7 +422,7 @@ pub struct WaitingVar {
     pub value: String,
     /// The `var_key_version` whose naming `key` is in.
     pub key_version: u64,
-    /// `slots-renamed`, `ambiguous`, `taken`, `absent` or `unchecked`.
+    /// `slots-renamed`, `ambiguous`, `taken`, `absent`, `unchecked` or `not-printed`.
     pub why: &'static str,
     /// The same said in a sentence, with how to set it again.
     pub note: String,
@@ -518,6 +518,30 @@ impl PlacedVars {
     /// See [`earlier_notes`].
     pub fn notes(&self) -> Vec<String> {
         earlier_notes(&self.earlier)
+    }
+
+    /// Those of the stack slots that are given to the page and are on none of its
+    /// variables, whose keys are `on_page`: the bytes of such a slot are now a part of a
+    /// larger variable, or the page prints nothing of it. The decompiler drops them
+    /// without a word, and the page alone cannot tell.
+    pub fn not_printed(&self, on_page: &BTreeSet<&str>) -> Vec<WaitingVar> {
+        let given = [(VarMap::Names, &self.var_names), (VarMap::Types, &self.var_types)];
+        let of_slots = given.into_iter().flat_map(|(which, map)| map.iter().map(move |(key, value)| (which, key, value)));
+        of_slots
+            .filter(|(_, key, _)| n0xis_core::is_stack_local_name(key) && !on_page.contains(key.as_str()))
+            .map(|(which, key, value)| WaitingVar {
+                field: which.label(),
+                key: key.clone(),
+                value: value.clone(),
+                key_version: VAR_KEY_VERSION,
+                why: "not-printed",
+                note: format!(
+                    "variable {} `{value}` is saved for `{key}`, and no variable of this page is that slot: it is not printed here, or its bytes are in a larger one, `uint8_t local_..[..]`, whose name says where it starts; to have it shown, set it on the variable the page has (`{} --var <one> --value '{value}'`)",
+                    which.label(),
+                    which.command()
+                ),
+            })
+            .collect()
     }
 }
 
@@ -1268,6 +1292,19 @@ mod tests {
         let gone = placed(&record, Some(&["local_8"]));
         assert_eq!(waiting_vars(&gone.earlier)[0].why, "absent");
         assert_eq!(waiting_vars(&placed(&record, None).earlier)[0].why, "unchecked");
+    }
+
+    /// `count` was given to `local_8`, whose bytes are printed as the second half of
+    /// `local_0` since: the page has no variable to show it on, and the answer says so. What
+    /// names no slot is not listed: a style prints its own registers.
+    #[test]
+    fn a_name_saved_for_a_slot_the_page_has_no_variable_of_is_listed() {
+        let placed = PlacedVars { var_names: names(&[("local_0", "head"), ("local_8", "count"), ("v3", "total")]), var_types: names(&[("local_18", "int")]), earlier: Vec::new() };
+        let listed = placed.not_printed(&BTreeSet::from(["local_0", "rcx"]));
+        let said: Vec<_> = listed.iter().map(|w| (w.field, w.key.as_str(), w.value.as_str(), w.key_version, w.why)).collect();
+        assert_eq!(said, vec![("name", "local_8", "count", 3, "not-printed"), ("type", "local_18", "int", 3, "not-printed")]);
+        assert!(listed[0].note.contains("`count` is saved for `local_8`") && listed[0].note.contains("annotate var --var <one> --value 'count'"), "{}", listed[0].note);
+        assert!(placed.not_printed(&BTreeSet::from(["local_0", "local_8", "local_18"])).is_empty());
     }
 
     /// The magnitude naming's rule speaks of offsets as written too: where the slots

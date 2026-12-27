@@ -1004,8 +1004,7 @@ pub(crate) fn function_vars_at(args: &Value) -> Result<n0xis_project::annotate::
 
 /// Add to an answer about a function, as `waiting_vars`, the variable names and
 /// types its user saved that are applied to nothing in it. Absent when there are none.
-pub(crate) fn list_waiting(data: &mut Value, earlier: &[n0xis_project::annotate::EarlierVar]) {
-    let waiting = n0xis_project::annotate::waiting_vars(earlier);
+pub(crate) fn list_waiting(data: &mut Value, waiting: &[n0xis_project::annotate::WaitingVar]) {
     if !waiting.is_empty()
         && let Some(data) = data.as_object_mut()
     {
@@ -2274,11 +2273,17 @@ impl Plugin for AnalysisPasses {
                         lines.append(arr);
                         *arr = lines;
                     }
-                    list_waiting(&mut val, &placed.earlier);
+                    let on_page: std::collections::BTreeSet<&str> =
+                        val.get("variables").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.get("key")?.as_str()).collect();
+                    let not_printed = placed.not_printed(&on_page);
+                    let mut waiting = n0xis_project::annotate::waiting_vars(&placed.earlier);
+                    waiting.extend(not_printed.iter().cloned());
+                    list_waiting(&mut val, &waiting);
                     let resp = ok_json(n0xis_contracts::schema::v0::DECOMP_PSEUDO, val, label);
                     // What became of a rename saved under an earlier naming is
                     // said first: the page alone cannot tell.
                     let mut notes = placed.notes();
+                    notes.extend(not_printed.into_iter().map(|w| w.note));
                     if style == n0xis_core::DecompStyle::Ssa && !explain {
                         notes.push("optimizer delta omitted (it measured larger than the pseudocode); pass explain:true, or use `ir.explain`".to_string());
                     }

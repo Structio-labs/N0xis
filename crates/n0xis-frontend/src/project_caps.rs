@@ -224,7 +224,7 @@ fn record_answer(target: &Target, record: AnnotationRecord, earlier: &[EarlierVa
         Ok(data) => data,
         Err(e) => return err_pair("serialize", e.to_string()),
     };
-    crate::registry::list_waiting(&mut data, earlier);
+    crate::registry::list_waiting(&mut data, &n0xis_project::annotate::waiting_vars(earlier));
     let answer = target.answer(data);
     if notes.is_empty() { answer } else { answer.with_note(notes.join("; ")) }
 }
