@@ -28,6 +28,15 @@ status = "verified"
 measured = "2026-11-13, 0ddd734. Two runtime DLLs of a Windows compatibility layer: continuations listed 8 and 10 before, 0 after; decomp ends 9 of 9 (0 of 9 before). Five x64 system DLLs of one OS build with their vendor's PDBs, privately: continuations listed 0 (43 to 1 675 before); decomp ends 1 353 of 1 386, 30 of the rest end before an inline jump table, 3 are `pe.ir.inline-table-as-code`."
 
 [[claim]]
+id = "pe.names.coff"
+layer = "names"
+says = "The names of functions and data in a PE's COFF symbol table are served as the file stores them, each at its address, and every function there is a declared start of no stated length. An address with an export name keeps it, and an import slot and its stub keep the import's. Of several names at one address the choice does not depend on the order of the records. Records of a section, a file or a place the linker marks are no names; symbols of no type in code are counted as not read; a table that does not lie whole in the file, or a record that cannot be read, is said to be so."
+oracle = "GNU objdump -t, recorded beside the images; nm, llvm-nm, DWARF DW_TAG_subprogram and .pdata in the measurement"
+status = "verified"
+test = ["every_record_of_the_table_is_accounted_for", "the_commands_print_the_names", "an_export_keeps_its_name", "an_import_keeps_its_name_beside_the_coff_symbols", "the_first_name_does_not_depend_on_the_order_of_the_records", "a_table_that_is_not_whole_in_the_file_is_not_read"]
+measured = "2026-12-27. 27 images of six programs (C, C++, two in Rust, a DLL with exports, one of the MSVC ABI; x86-64, i386, and one ARM64; linked by GNU ld and by lld): 67 612 names, 0 missing, 0 at another address, 0 of a wrong kind; 51 638 starts. Of the functions DWARF states, the ones without a start are not typed as functions in the table (a weak one of each C program) or not in it at all (static functions of images lld linked). The starts neither DWARF nor `.pdata` has are functions of the C runtime, of assembly source and Rust functions of no debug information. Against the engine before: 0 starts, names or ends lost or changed; the starts it did not list, 165 on 23 of these images, are all functions of the table; two stripped images answer as they did. Not measured: a Go program."
+
+[[claim]]
 id = "pe.ir.inline-table-as-code"
 layer = "basic blocks"
 says = "ir build decodes the words of a jump table placed inside a function's stated extent as instructions, and the last one crosses the stated end by a byte."
