@@ -377,8 +377,18 @@ fn a_request_slow_to_serialize_is_not_the_plugins_time() {
         size = ((size as f64 * factor * 1.2) as usize).clamp(size * 2, 128 << 20);
     };
     assert!(serialized > deadline, "serializing took {serialized:?}, inside the {deadline:?} deadline, so this case measured nothing");
-    let reply = plugin_call_once(&helper_argv("reply-unread", None), &request, deadline)
-        .unwrap_or_else(|e| panic!("a plugin that answers at once is answered, whatever serializing took ({serialized:?}): {e:?}"));
+    // Counted as the plugin's, serializing alone is over the deadline each time. A machine
+    // busy enough to start a process later than that is so now and then, and five runs of
+    // this suite under Wine failed by it.
+    const TRIES: usize = 5;
+    let mut late = Vec::new();
+    let reply = loop {
+        match plugin_call_once(&helper_argv("reply-unread", None), &request, deadline) {
+            Ok(reply) => break reply,
+            Err(e @ PluginError::TimedOut { .. }) if late.len() + 1 < TRIES => late.push(e),
+            Err(e) => panic!("a plugin that answers at once is answered, whatever serializing took ({serialized:?}); {TRIES} tries: {e:?}, before it {late:?}"),
+        }
+    };
     assert_eq!(reply["ok"], true);
 }
 
