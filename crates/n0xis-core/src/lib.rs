@@ -14,6 +14,7 @@
 //! optimizing decompiler passes (SSA, propagate/fold, DCE, structuring) are
 //! added in Phase 3 as more `impl Pass` — same shape, same context.
 
+mod alloca;
 mod aob;
 mod aot;
 mod aslr;

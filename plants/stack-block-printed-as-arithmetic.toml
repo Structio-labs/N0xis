@@ -1,0 +1,6 @@
+why = "`alloca(n)` printed as `&local - n` is an address among the function's own variables, and what is written through it goes over them."
+package = "n0xis-core"
+target = "lib"
+test = "alloca::tests::a_block_of_the_stack_is_one_statement"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/alloca.rs: settle"]

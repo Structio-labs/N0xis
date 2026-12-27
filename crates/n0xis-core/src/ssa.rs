@@ -248,11 +248,14 @@ impl Pass for SsaPass {
         "ir.ssa"
     }
 
-    fn run(&self, ctx: &Ctx, cfg: CfgArtifact) -> Result<SsaArtifact, CoreError> {
+    fn run(&self, ctx: &Ctx, mut cfg: CfgArtifact) -> Result<SsaArtifact, CoreError> {
         let mut lifted = LiftPass.run(ctx, cfg.clone())?;
+        crate::alloca::past_probe_calls(ctx, &mut lifted);
+        crate::alloca::past_probes(ctx.arch, &mut cfg, &mut lifted);
         crate::callee::keep_what_callees_leave(ctx, &cfg, &mut lifted);
         let (fr, fr2) = crate::ir::float_return_registers(ctx);
         let mut ssa = build_ssa(ctx.arch, &cfg, &lifted, fr, fr2);
+        crate::alloca::settle(&mut ssa.blocks, ctx.arch, if crate::ir::float_args_share_position(ctx) { 0x20 } else { 0 });
         let word = ctx.arch.pointer_size().map_or(0, |bytes| n0xis_arch::Bits::from(bytes) * 8);
         ssa.raw_flow.floats_passed = floats_passed(&cfg, &ssa.blocks, &crate::typeinfer::abi_arg_regs(ctx), crate::ir::float_arg_registers(ctx));
         ssa.raw_flow.returns = return_evidence(&ssa.blocks, crate::ir::abi_return_register(ctx).as_deref(), word, ctx.arch.stack_pointer().map(|sp| (sp, ctx.arch.pointer_size())));

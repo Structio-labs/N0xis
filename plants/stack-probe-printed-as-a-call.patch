@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/alloca.rs
++++ b/crates/n0xis-core/src/alloca.rs
+@@ -101,7 +101,7 @@
+ /// a register over the call were lost with the size.
+ pub(crate) fn past_probe_calls(ctx: &Ctx, lifted: &mut LiftedFunction) {
+     // On 32-bit x86 the helper moves the stack pointer itself, and its call is that move.
+-    if ctx.arch.name() != "x86-64" {
++    if ctx.arch.name() == "x86-64" {
+         return;
+     }
+     let Some(sp) = ctx.arch.stack_pointer() else { return };

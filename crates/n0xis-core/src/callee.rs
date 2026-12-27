@@ -379,6 +379,8 @@ struct Memo {
     /// The volatile registers a call to each function can change, where its own
     /// instructions are all of it ([`closed_clobbers`]).
     clobbers: HashMap<u64, Option<Arc<BTreeSet<String>>>>,
+    /// Whether each function asked about is a stack probe ([`is_probe`]).
+    probes: HashMap<u64, bool>,
     /// Whether what an earlier process kept for this image was taken in.
     taken_in: bool,
     /// How many answers the store holds, as far as this process knows: more here
@@ -1168,6 +1170,27 @@ fn closed_clobbers(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Arc<BTreeSet<S
         });
     }
     found
+}
+
+/// Is the function at `va` one that touches the pages of its caller's stack and changes
+/// nothing for it ([`crate::alloca::probes_the_stack`])? Another image's is known by name.
+pub(crate) fn is_probe(ctx: &Ctx, va: Va) -> bool {
+    let id = ctx_identity(ctx);
+    if let Some(id) = &id
+        && let Some(known) = with_memo(id, |m| m.probes.get(&va.0).copied())
+    {
+        return known;
+    }
+    let imported = || crate::ir::entry_symbol(ctx, va).is_some_and(|(sym, from)| matches!(from, crate::NameFrom::Import { .. }) && crate::alloca::is_probes_name(&sym.name));
+    let answer = crate::alloca::probes_the_stack(ctx, va, CALLEE_SCAN_SIZE) || imported();
+    if let Some(id) = &id {
+        with_memo(id, |m| {
+            if m.probes.len() < MEMO_MAX {
+                m.probes.insert(va.0, answer);
+            }
+        });
+    }
+    answer
 }
 
 /// The blocks of the function at `va` that lie on a path from its entry which may come

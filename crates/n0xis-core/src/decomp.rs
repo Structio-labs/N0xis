@@ -222,6 +222,7 @@ impl Pass for DecompPass {
         // Every call as the lift has it, with all the convention's argument registers: what
         // the function takes is read off this form, by the same reading as its callers do.
         let mut offered = SsaPass.run(ctx, cfg.clone())?;
+        let cfg = crate::alloca::with_edges_of(cfg, &offered.blocks);
         let unlifted = count_unlifted(&offered.blocks);
         let mut format_strings = HashMap::new();
         crate::stack_args::name_words(ctx, &mut offered.blocks, &offered.raw_flow);

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/alloca.rs
++++ b/crates/n0xis-core/src/alloca.rs
+@@ -233,7 +233,7 @@
+                 // Below the stack pointer, where nothing is anyone's: a zero, or what is there.
+                 None => is_touch(stmt) || matches!(value, MicroExpr::Const { value: 0, .. }),
+             },
+-            MicroStmt::Return(_) => at.sp == 0 && at.regs.iter().all(|(reg, holds)| holds.as_ref() == Some(reg)),
++            MicroStmt::Return(_) => at.sp == 0,
+             MicroStmt::Call { .. } | MicroStmt::Unlifted { .. } => false,
+         }
+     };

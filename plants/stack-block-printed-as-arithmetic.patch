@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/alloca.rs
++++ b/crates/n0xis-core/src/alloca.rs
+@@ -562,7 +562,7 @@
+ /// call's callee may use of its caller's stack under the convention (Win64's 32 bytes),
+ /// which lies under the block where nothing says how far.
+ pub(crate) fn settle(blocks: &mut [SsaBlock], arch: &dyn Arch, below: i128) {
+-    let (Some(sp), Some(word_bytes)) = (arch.stack_pointer(), arch.pointer_size()) else { return };
++    let (Some(sp), Some(word_bytes)) = (arch.stack_pointer().filter(|_| false), arch.pointer_size()) else { return };
+     let frame = Frame::nowhere(Some(word_bytes));
+     // Nearly every function moves its stack pointer by constants alone.
+     let by_constants = |value: &MicroExpr| frame.split(value).is_some_and(|(v, _)| ssa_root(v) == sp);

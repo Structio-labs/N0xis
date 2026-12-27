@@ -339,7 +339,7 @@ impl FrameView {
     /// Where a statement leaves the stack pointer, if it moves it.
     pub(crate) fn moves_stack_pointer(&self, stmt: &MicroStmt) -> Option<Option<(Base, i128)>> {
         match stmt {
-            MicroStmt::Assign { dst, .. } if self.sp.is_some_and(|sp| root(dst) == sp) => Some(self.place_name(dst)),
+            MicroStmt::Assign { dst, .. } | MicroStmt::Call { ret: Some(dst), .. } if self.sp.is_some_and(|sp| root(dst) == sp) => Some(self.place_name(dst)),
             _ => None,
         }
     }
@@ -802,9 +802,10 @@ impl SlotNames {
 
     /// Is this a move of the stack pointer, and no statement of the program? One by a
     /// constant is, and so is any other that leaves it at a known distance from entry:
-    /// by a size in a register, or back from the register it was kept in.
+    /// by a size in a register, or back from the register it was kept in. So is a copy of
+    /// another register, or a constant from one: `mov rsp, rax` after `rax = alloca(n)`.
     pub(crate) fn is_move(&self, dst: &str, value: &MicroExpr, sp: &str) -> bool {
-        root(dst) == sp && (is_bookkeeping(value, sp) || self.places.entry.get(dst).is_some())
+        root(dst) == sp && (is_bookkeeping(value, sp) || self.places.entry.get(dst).is_some() || self.split(value).is_some())
     }
 
     /// Does the text give this version of the stack pointer as a variable? The others
@@ -1289,10 +1290,10 @@ mod tests {
         assert!(text.contains(" = &local_0;"), "the frame pointer is not where it is said to be: {text}");
     }
 
-    /// `sub rsp,rcx` in a loop: the stack pointer is a variable of the function there, so
-    /// what it is before the loop is said as well.
+    /// `sub rsp,rcx` in a loop: a block is taken each time round, and the stack pointer it
+    /// is taken from is no variable the text has to say the start of.
     #[test]
-    fn a_stack_pointer_a_loop_moves_is_assigned_before_it() {
+    fn a_stack_pointer_a_loop_moves_is_a_block_each_time() {
         let code = vec![
             0x55, // push rbp
             0x48, 0x89, 0xe5, // mov rbp,rsp
@@ -1305,8 +1306,8 @@ mod tests {
             0xc3, // ret
         ];
         let text = printed(code, DecompStyle::Ssa);
-        let name = text.lines().find_map(|l| l.trim().strip_suffix(" - rcx);")?.split_once(" = (").map(|(to, _)| to)).unwrap_or_else(|| panic!("no allocation: {text}"));
-        assert!(text.contains(&format!("{name} = &local_neg_20;")), "{name} is read before anything assigns it: {text}");
+        let name = text.lines().find_map(|l| l.trim().strip_suffix(" = alloca(rcx);")).unwrap_or_else(|| panic!("no allocation: {text}"));
+        assert!(text.contains(&format!("*(uint64_t*)rdx = {name};")) && !text.contains("local"), "{text}");
     }
 
     /// `mov rax,rsp; mov [rax+8],rcx`: a slot neither the stack pointer nor the frame
@@ -1417,10 +1418,10 @@ mod tests {
             0x48, 0x89, 0xe1, // mov rcx,rsp
             0x48, 0x29, 0xf1, // sub rcx,rsi
             0x48, 0x39, 0xcc, // cmp rsp,rcx
-            0x74, 0x12, // je 0x21
+            0x74, 0x11, // je 0x20
             0x48, 0x81, 0xec, 0x00, 0x10, 0x00, 0x00, // sub rsp,0x1000
-            0x48, 0x83, 0x8c, 0x24, 0xf8, 0x0f, 0x00, 0x00, 0x00, // or qword [rsp+0xff8],0
-            0xeb, 0xe9, // jmp 0xa
+            0x48, 0x89, 0xbc, 0x24, 0xf8, 0x0f, 0x00, 0x00, // mov [rsp+0xff8],rdi
+            0xeb, 0xea, // jmp 0xa
             0x48, 0x89, 0x27, // mov [rdi],rsp
             0xc9, // leave
             0xc3, // ret

@@ -1,0 +1,6 @@
+why = "A Windows frame over a page takes its size through a helper; read as a call like another, the helper gives a result, and the frame's size, its slots and the arguments in registers are lost."
+package = "n0xis-core"
+target = "lib"
+test = "alloca::tests::a_large_frame_is_a_frame_whoever_touches_its_pages"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/alloca.rs: past_probe_calls"]

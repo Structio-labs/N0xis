@@ -1,0 +1,6 @@
+why = "A function that touches a page of the stack and leaves something else in a register is no probe: with its call taken out, the caller reads what the register had before."
+package = "n0xis-core"
+target = "lib"
+test = "alloca::tests::a_function_that_gives_a_register_back_changed_is_no_probe"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/alloca.rs: probes_the_stack"]
