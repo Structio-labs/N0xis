@@ -10,7 +10,8 @@
 //!   lists three `RuntimeFunction`s, `0x140001000..0x14000102A` (`leaf`),
 //!   `0x14000102A..0x140001051` (`mid`), `0x140001051..0x140001077`
 //!   (`entry`); `--coff-exports` one export, `entry` at RVA `0x1051` with
-//!   `ImageBase` `0x140000000`; `objdump -d` the first call to `0x140001000`
+//!   `ImageBase` `0x140000000`; `objdump -t` names each of the three in the COFF
+//!   symbol table, a function; `objdump -d` the first call to `0x140001000`
 //!   at `0x140001035`, in `mid`. `entry` starts where `mid`'s declared extent
 //!   ends, which is the after-a-declared-end rule's case by construction.
 //! - `n0xis-wasm/tests/fixtures/core.wasm`: `wasm-objdump -d` puts `func[1]`'s
@@ -59,11 +60,12 @@ fn an_address_inside_a_function_names_every_source_of_it() {
                 "start": "0x140001000",
                 "addr_is_start": false,
                 "start_sources": [
+                    {"source": "symbol", "table": "coff"},
                     {"source": "unwind", "table": "pdata"},
                     {"source": "call_target", "from": "0x140001035"},
                 ],
                 "end": {"va": "0x14000102a", "source": "unwind", "table": "pdata"},
-                "name": {"name": "sub_140001000", "source": "fallback", "also": []},
+                "name": {"name": "leaf", "source": "image", "table": "coff", "also": []},
             }}
         })
     );
@@ -79,6 +81,7 @@ fn an_export_is_named_by_the_export_table_and_found_by_three_sources() {
             "addr_is_start": true,
             "start_sources": [
                 {"source": "export"},
+                {"source": "symbol", "table": "coff"},
                 {"source": "unwind", "table": "pdata"},
                 {"source": "after_declared_end"},
             ],

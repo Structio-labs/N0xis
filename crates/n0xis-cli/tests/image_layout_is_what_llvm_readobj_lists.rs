@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use n0xis_contracts::Va;
-use n0xis_sources::{Answer, ExportTo, ImageSource, StartReason, SymbolTable, Unread};
+use n0xis_sources::{Answer, ExportTo, ImageName, ImageSource, StartReason, SymbolTable, Unread};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -157,7 +157,9 @@ fn every_image_is_loaded_and_exports_what_llvm_readobj_lists() {
                     None => {}
                 }
             }
-            let got_names: BTreeMap<u64, String> = img.named_functions().into_iter().map(|(va, n)| (va.0, n)).collect();
+            // The functions a COFF symbol table names beside them are not the exports'.
+            let by_coff = |va: Va| img.named_at(va).is_some_and(|(_, by)| by == ImageName::Table(SymbolTable::Coff));
+            let got_names: BTreeMap<u64, String> = img.named_functions().into_iter().filter(|(va, _)| !by_coff(*va)).map(|(va, n)| (va.0, n)).collect();
             assert_eq!(got_names, want_names, "{fixture}: the names the exports give");
             let want_starts: Vec<Va> = want_names.keys().copied().filter(|&va| in_code(va)).map(Va).collect();
             let got_starts: Vec<Va> =

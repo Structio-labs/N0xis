@@ -11,9 +11,11 @@
 //!
 //! The ground truth is `tests/fixtures/native_pe.dll` — a tiny, deterministic
 //! PE built once with mingw (see `native_pe.c`) at image base 0x140000000, with
-//! an unnamed internal function `mid` (`sub_14000102A`) that calls an unnamed
-//! internal `leaf` (`sub_140001000`). It is committed FROZEN and never rebuilt
-//! in CI; the tests only READ it.
+//! an internal function `mid` (`sub_14000102A`) that calls an internal `leaf`
+//! (`sub_140001000`). It is committed FROZEN and never rebuilt in CI. The
+//! linker left it a COFF symbol table that names both, and the tests need them
+//! unnamed, as they are in the images an index is imported for: they read a
+//! copy whose header states no such table, which is what stripping leaves.
 //!
 //! This replaces the earlier design where these assertions ran against n0xis's
 //! OWN compiled binary. That made their ground truth a build artifact of
@@ -31,6 +33,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -41,10 +44,21 @@ mod support;
 /// back to an RVA against it.
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 
-/// Absolute path to the committed fixture PE, resolved from the crate manifest
-/// so it is found regardless of the test's working directory.
+/// Absolute path to a copy of the committed fixture PE whose header states no
+/// COFF symbol table, made once.
 fn fixture() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("native_pe.dll").to_str().expect("fixture path is utf-8").to_string()
+    static COPY: OnceLock<String> = OnceLock::new();
+    COPY.get_or_init(|| {
+        let mut pe = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/native_pe.dll")).expect("the committed fixture");
+        let header = u32::from_le_bytes(pe[0x3c..0x40].try_into().unwrap()) as usize;
+        // `PointerToSymbolTable` and `NumberOfSymbols`, after the signature and
+        // the first eight bytes of the file header.
+        pe[header + 12..header + 20].fill(0);
+        let copy = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("native_pe_no_symbols_{}.dll", std::process::id()));
+        std::fs::write(&copy, pe).expect("write the copy");
+        copy.to_str().expect("a UTF-8 path").to_string()
+    })
+    .clone()
 }
 
 /// A SECOND, distinct committed PE (`native_pe_b.dll`, built from

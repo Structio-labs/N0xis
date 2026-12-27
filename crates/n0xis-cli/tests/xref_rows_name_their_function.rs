@@ -16,8 +16,7 @@
 //! - `tests/fixtures/native_pe.dll`: `llvm-readobj --unwind` lists three
 //!   `RuntimeFunction`s, `0x140001000..0x14000102A`, `0x14000102A..0x140001051`
 //!   and `0x140001051..0x140001077`; `--coff-exports` one export, `entry` at RVA
-//!   `0x1051` (image base `0x140000000`), so nothing the image's tables hold
-//!   names the second, and it has the list's own name, `sub_14000102A`.
+//!   `0x1051` (image base `0x140000000`); `objdump -t` names the second `mid`.
 //!   `objdump -d` puts the calls to `0x140001000` at `0x140001035` and
 //!   `0x140001040` (in the second function) and `0x140001067` (in `entry`), and
 //!   `entry`'s call to `0x14000102A` at `0x140001059`.
@@ -75,7 +74,7 @@ fn refs(data: &Value) -> Vec<(String, Value)> {
 #[test]
 fn each_caller_of_a_function_is_named_with_its_start() {
     let data = n0xis(&["xref", "to", "--addr", "0x140001000"], &fixture("native_pe.dll"));
-    let mid = json!({"found": {"start": "0x14000102a", "name": "sub_14000102A"}});
+    let mid = json!({"found": {"start": "0x14000102a", "name": "mid"}});
     let entry = json!({"found": {"start": "0x140001051", "name": "entry"}});
     assert_eq!(
         refs(&data),
