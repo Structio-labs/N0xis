@@ -17,7 +17,7 @@ HEAVY = {"function.noreturn", "function.summary", "function.typeflow", "function
 
 
 def case(id, *args, stdin=None, refuses=None, must=None, bound=60, ignore=(), kind_only=False):
-    """`ignore`: keys that are the length of a stored path. `kind_only`: both refuse, and the words are what the OS does with such a path."""
+    """`ignore`: keys that are the length of a stored path or name the system. `kind_only`: both refuse, and the words are what the OS does with such a path."""
     return dict(id=id, args=list(args), stdin=stdin, refuses=refuses, must=must, bound=bound, ignore=ignore, kind_only=kind_only)
 
 
@@ -118,7 +118,8 @@ def stateful(T):
         c("config.set", "config", "set", "update.check", "false"),
         c("config.get", "config", "get", "update.check"),
         # Without --send nothing leaves the machine, so these need no network; --send is asked of a published release only.
-        c("feedback", "feedback", "the sweep's own words", must=["n0xis.feedback.v1"]),
+        # The report and the address of a filled-in issue say which system wrote them.
+        c("feedback", "feedback", "the sweep's own words", must=["n0xis.feedback.v1", "issues/new?title=the%20sweep"], ignore=("issue", "os")),
         c("feedback+not-an-image", "feedback", "x", "--attach", A, refuses="not-an-image"),
         c("capability.list", "capability", "list"),
         c("capability.run", "capability", "run", "decode", "--args", '{"bytes":"48 89 c8 c3","addr":"0x1000"}', must=["mov"]),
@@ -183,7 +184,7 @@ def stateful(T):
         c("concept.grep+term", "concept", "grep", "retry", "--dir", I + "scripts", "--term", "backoff", "--min-distinct", "2"),
         c("sig.validate+samples", "sig", "validate", "--sample", "48 8b 05 aa bb 48", "--sample", "48 8b 05 11 22 48", "--sample", "48 8b 05 33 44 48", "--signature", "48 8B 05 ?? ?? 48", "--varied", "input,session,seed", must=["48 8b 05 ?? ?? 48"]),
         c("sig.validate+files", "sig", "validate", "--sample-file", I + "sample1.bin", "--sample-file", I + "sample2.bin", "--sample-file", I + "sample3.bin", "--varied", "input,session,seed"),
-        c("sig.gen+window", "sig", "gen", "--file", A, "--window", "16"),
+        c("sig.gen+window", "sig", "gen", "--file", I + "app.dll", "--window", "16"),
         c("il2cpp.import", "il2cpp", "import", "--script-json", I + "script.json", "--name", "idx", "--file", A, "--force", ignore=("bytes_written",)),
         c("il2cpp.symbols", "il2cpp", "symbols", "--name", "idx", "--limit", "10"),
         c("il2cpp.symbols+query", "il2cpp", "symbols", "--name", "idx", "--query", "Tick", must=["Tick"]),
@@ -221,6 +222,8 @@ REFUSALS = {
     "no-native-pointers": {"il2cpp.obj": ("wasm",), "rtti.scan": ("wasm",)},
     "not-a-variable": {"annotate.var": NATIVE, "annotate.vartype": NATIVE},
     "not-checked": {"annotate.var": ("wasm",), "annotate.vartype": ("wasm",)},
+    # No name in the file (`where`, `strip`), or only in a COFF symbol table, which is not read (`app`, `pe32`).
+    "no-named-functions": {"sig.gen": ("where", "app", "strip", "pe32")},
     "no-range": {"strings+snapshot": NATIVE, "find+snapshot": NATIVE, "function.discover+snapshot": NATIVE},
     "discover-failed": {"function.discover+pdata": ("pe32", "elf", "so", "arm64", "wasm")},
     "no-exception-table": {"function.eh": ("wasm",)},
