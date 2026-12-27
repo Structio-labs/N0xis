@@ -1,0 +1,6 @@
+why = "The bytes that align a frame behind its last `int` are no part of it; declared with them, a lone number is an array and every access to it a cast."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_slot_whose_address_goes_on_is_longer_than_its_access_where_more_than_alignment_follows"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: aligning"]

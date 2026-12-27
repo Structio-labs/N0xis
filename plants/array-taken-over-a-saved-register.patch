@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/parts.rs
 +++ b/crates/n0xis-core/src/parts.rs
-@@ -86,7 +86,7 @@
-                 None => {
-                     let mut run = s.element;
-                     for (from, to) in slots.range(run.0..) {
--                        if *from > run.1 || !own((run.0, *to)) {
-+                        if *from > run.1 {
-                             break;
-                         }
-                         run.1 = run.1.max(*to);
+@@ -101,7 +101,7 @@
+         // The slots that follow one another from `run`.
+         let on_from = |mut run: Span| {
+             for (from, to) in slots.range(run.0..) {
+-                if *from > run.1 || !own((run.0, *to)) {
++                if *from > run.1 {
+                     break;
+                 }
+                 run.1 = run.1.max(*to);

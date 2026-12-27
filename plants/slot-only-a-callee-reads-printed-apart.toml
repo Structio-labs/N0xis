@@ -1,0 +1,6 @@
+why = "A field stored for the callee that is given the structure prints as a variable of its own nothing reads, and the callee sees the structure without it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::what_only_a_callee_can_read_is_in_the_object_it_is_given"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

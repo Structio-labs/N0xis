@@ -1,0 +1,6 @@
+why = "An array a callee fills is declared as one byte, or as the one element the function reads itself, and what the callee writes goes over the variables beside it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_object_known_by_its_address_has_the_room_up_to_the_next"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]

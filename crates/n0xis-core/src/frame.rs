@@ -1249,8 +1249,9 @@ mod tests {
         ];
         for style in [DecompStyle::Ssa, DecompStyle::Goto] {
             let text = printed(code.clone(), style);
-            let writes = text.lines().filter(|l| l.contains("local_18 = ")).count();
-            assert!(writes == 2 && !text.contains("local_58"), "one slot has two names: {text}");
+            // The second word of the object the callee is given.
+            let writes = text.lines().filter(|l| l.contains("&local_10[0x8] = ")).count();
+            assert!(writes == 2 && !text.contains("local_58") && !text.contains("local_18"), "one slot has two names: {text}");
         }
     }
 
@@ -1450,7 +1451,7 @@ mod tests {
             0xc3, // ret
         ];
         let text = printed(code, DecompStyle::Ssa);
-        assert!(text.contains("local_40 = ") && text.contains("= &local_48;") && text.contains("= &local_0;"), "the frame has lost its names: {text}");
+        assert!(text.contains("&local_0[0x40] = ") && text.contains("= &local_48;") && text.contains("= &local_0;"), "the frame has lost its names: {text}");
         assert!(!text.contains("&local_0 = "), "an address is assigned to: {text}");
     }
 

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -57,7 +57,7 @@
+ /// the seven looked up are an array or a structure read at its start.
+ fn aligning(width: i64, at_the_end: bool) -> i64 {
+     match (at_the_end, width) {
+-        (true, _) => 16,
++        (true, _) => 1,
+         // A `char` or a `bool` stands right before the next one: nothing in between is aligned.
+         (false, ..=2) => 1,
+         (false, _) => 8,

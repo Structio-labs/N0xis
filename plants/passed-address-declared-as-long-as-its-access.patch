@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -179,7 +179,7 @@
+             if !has_no_end && seen.handed_out.range(from..to).next().is_none() || !own((from, to)) {
+                 continue;
+             }
+-            if let Some(&next) = begins.range(to..).next()
++            if let Some(&next) = begins.range(to..).next().filter(|_| false)
+                 && next - to >= if has_no_end { 1 } else { aligning(to - from, foreign.iter().any(|f| f.0 == next)) }
+             {
+                 longer.push((i, next));

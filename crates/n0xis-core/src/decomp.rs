@@ -803,6 +803,9 @@ fn struct_name_of(ty: &str) -> String {
     ty.trim().trim_end_matches('*').trim().to_string()
 }
 
+/// What is said where a variable is declared by its address alone.
+const ROOM: &str = "    // only its address is used: this is the room up to the next variable";
+
 /// The typed-locals declaration lines for a function's body — one
 /// `type local_XX;` per recovered stack local that actually appears in the
 /// rendered `body`, in stack-offset order. Filtering on appearance keeps the
@@ -810,9 +813,10 @@ fn struct_name_of(ty: &str) -> String {
 /// leaves no reference to declare. The `local_XX` name matches the renderer's
 /// (both derive it from the offset — single source of truth).
 ///
-/// A slot the body names and no access of a known width reaches is declared too, a
-/// byte, and the line says that its address is all there is of it: the names are
-/// distances, and one that is not declared leaves the reader to guess which.
+/// A slot the body names and no access of a known width reaches is declared too, with the
+/// room up to the next place known ([`crate::parts`]) or as a byte where none is, and the
+/// line says that its address is all there is of it: the names are distances, and one that
+/// is not declared leaves the reader to guess which.
 fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, String>, body: &[String]) -> Vec<String> {
     let joined = body.join("\n");
     let words: std::collections::HashSet<&str> = joined.split(|c| !in_a_name(c)).collect();
@@ -825,7 +829,8 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
         .map(|l| {
             let ty = l.type_override.clone().unwrap_or_else(|| c_type(l.size_bits, l.signed).to_string());
             let elements = l.elements.map(|n| format!("[0x{n:x}]")).unwrap_or_default();
-            (l.offset, format!("    {ty} {}{elements};", l.name))
+            let room = if l.elements.is_some() && l.access_count == 0 { ROOM } else { "" };
+            (l.offset, format!("    {ty} {}{elements};{room}", l.name))
         })
         .collect();
     for (offset, name) in named.iter().filter(|(_, name)| shown(name)) {

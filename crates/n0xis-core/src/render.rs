@@ -421,8 +421,15 @@ impl RenderNames {
     /// the object the next lines read.
     fn unsaid_frame_address(&self, e: &MicroExpr) -> Option<String> {
         let (base, offset) = self.slots.split(e)?;
-        let unsaid = self.is_stack_variable(base) && self.is_stack_address_base(base);
+        let unsaid = self.is_stack_variable(base) && self.is_stack_address_base(base) || self.is_kept_frame(base);
         unsaid.then(|| Place::local(base, offset, self))?.map(|place| format!("&{}", place.bare()))
+    }
+
+    /// Is this a frame pointer at a known place of the frame, `lea rbp, [rsp-0x170]`? Each
+    /// slot found through it is called by its own name, so the text has no use for the
+    /// register: what it is set to is no statement, and it is the address of a slot.
+    fn is_kept_frame(&self, name: &str) -> bool {
+        !self.is_stack_variable(name) && self.frames.as_ref().is_some_and(|frames| frames.contains(name)) && self.slots.offset(name, 0).is_some()
     }
 
     /// Does this address name a slot of this function's frame?
@@ -780,7 +787,9 @@ impl RenderNames {
     fn is_frame_bookkeeping(&self, dst: &str, value: &MicroExpr) -> bool {
         let Some(sp) = self.stack_var.as_deref() else { return false };
         let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
-        !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp) || self.slots.is_spent(dst) && !has_call(value)
+        !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp)
+            || self.slots.is_spent(dst) && !has_call(value)
+            || self.is_kept_frame(dst) && self.slots.split(value).is_some()
     }
 }
 
@@ -942,8 +951,25 @@ fn stepped_into_part(addr: &MicroExpr, access: Access, names: &RenderNames) -> O
     {
         return Some(format!("(({ty}*)&{place})[{}]", render_expr(index, names)));
     }
+    Some(format!("*({ty}*)({})", stepped(slot, first, &by, names)))
+}
+
+/// The address of `slot`, in the part from `first`, and what is added to it. The address of
+/// a whole part would step by the whole of it.
+fn stepped(slot: i64, first: i64, by: &[&MicroExpr], names: &RenderNames) -> String {
+    let place = Place::local_at(slot, names).bare();
     let from = if slot == first { format!("{place}[0x0]") } else { place };
-    Some(format!("*({ty}*)(&{from} + {})", by.iter().map(|e| render_expr(e, names)).collect::<Vec<_>>().join(" + ")))
+    format!("&{from} + {}", by.iter().map(|e| render_expr(e, names)).collect::<Vec<_>>().join(" + "))
+}
+
+/// The same for an address that is a value here: `lea rax,[rbp+rcx*4-0x30]` is of the
+/// variable at -0x30, wherever in the sum the constant stands.
+fn stepped_address(e: &MicroExpr, names: &RenderNames) -> Option<String> {
+    if names.parts.is_empty() || !matches!(e, MicroExpr::Binary(BinOp::Add | BinOp::Sub, ..)) {
+        return None;
+    }
+    let (slot, by) = crate::parts::stepped_from(e, names)?;
+    Some(format!("({})", stepped(slot, names.part_with(slot)?, &by, names)))
 }
 
 /// An operand of a sum. The address of a whole part is one of all its bytes to C, and a
@@ -1236,6 +1262,9 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
     let word = if under_narrow_cast { None } else { names.word_bits };
     if let Some(slot) = names.unsaid_frame_address(e) {
         return slot;
+    }
+    if let Some(address) = stepped_address(e, names) {
+        return address;
     }
     match e {
         MicroExpr::Const { value, bits } => names.number_name(*value).unwrap_or_else(|| render_const(*value, *bits)),

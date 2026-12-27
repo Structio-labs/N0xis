@@ -16,14 +16,19 @@
 //! access to it says which of them and how wide. They are known to be from what is printed:
 //!
 //! * two accesses share bytes, or an address is taken of the middle of what is accessed;
-//! * an access is at a computed index: it may be to any of the slots that follow the one it
-//!   starts from without a gap, and where the index has a known greatest value, to exactly
-//!   the elements up to it;
+//! * an access or an address is at a computed index: it may be to any of the slots that
+//!   follow the one it starts from without a gap, and into the gap after them; where the
+//!   index has a known greatest value, to exactly the elements up to it;
 //! * a slot is read that nothing printed stores to, while the address of one below it is
 //!   handed out: what is read can only have come through that address, so the slot is in
-//!   the object the address is of.
+//!   the object the address is of;
+//! * the other way round, a slot is stored to that nothing printed reads: `s.b = 2; f(&s)`
+//!   gives the store a reader only in whoever has the address;
+//! * the address of a slot is handed out, and no access says how wide the slot is: whoever
+//!   has the address may write up to the next place known, so the object has the room up to
+//!   there. As one byte, it had the callee write over the variables beside it.
 //!
-//! The last two reach over slots no access joins, so they stop at what is no object of the
+//! All but the first reach over what no access joins, so they stop at what is no object of the
 //! function: what its caller put there (the return address and up) and the slots of the
 //! registers it gives back.
 //!
@@ -43,6 +48,20 @@ pub(crate) type Span = (i64, i64);
 
 fn meet(a: Span, b: Span) -> bool {
     a.0 < b.1 && b.0 < a.1
+}
+
+/// How many bytes behind a variable of `width` are more than what aligns the next one, or,
+/// `at_the_end` of the frame, the frame. In 3 986 functions of eight programs of known
+/// source, 45 of the 48 gaps shorter than eight bytes behind a variable whose address goes on
+/// are of four to seven, behind an `int` or a pointer; there are 17 longer ones, and six of
+/// the seven looked up are an array or a structure read at its start.
+fn aligning(width: i64, at_the_end: bool) -> i64 {
+    match (at_the_end, width) {
+        (true, _) => 16,
+        // A `char` or a `bool` stands right before the next one: nothing in between is aligned.
+        (false, ..=2) => 1,
+        (false, _) => 8,
+    }
 }
 
 /// The variables of a function that more than one place of the frame is in.
@@ -79,38 +98,64 @@ impl Parts {
 
         let foreign = std::cell::LazyCell::new(foreign);
         let own = |span: Span| by_user.range(span.0..span.1).next().is_none() && !foreign.iter().any(|f| meet(*f, span));
-        let mut stored: Vec<Span> = Vec::new();
+        // The slots that follow one another from `run`.
+        let on_from = |mut run: Span| {
+            for (from, to) in slots.range(run.0..) {
+                if *from > run.1 || !own((run.0, *to)) {
+                    break;
+                }
+                run.1 = run.1.max(*to);
+            }
+            run
+        };
+        // Where something begins that has no end to be seen: an index nothing bounds, or an
+        // address and no access.
+        let mut open: BTreeSet<i64> = BTreeSet::new();
+        let (mut stored, mut read): (Vec<Span>, Vec<Span>) = Default::default();
         for s in &seen.stepped {
             let reach = match s.last {
-                Some(last) => Some((s.element.0, s.element.1.saturating_add(last))).filter(|all| own(*all)),
+                Some(last) => Some((s.element.0, s.element.1.saturating_add(last))).filter(|all| own(*all)).unwrap_or(s.element),
                 None => {
-                    let mut run = s.element;
-                    for (from, to) in slots.range(run.0..) {
-                        if *from > run.1 || !own((run.0, *to)) {
-                            break;
-                        }
-                        run.1 = run.1.max(*to);
-                    }
-                    Some(run)
+                    open.insert(s.element.0);
+                    on_from(s.element)
                 }
             };
-            let reach = reach.unwrap_or(s.element);
             spans.push(reach);
-            if s.stores {
-                stored.push(reach);
-            }
+            if s.stores { &mut stored } else { &mut read }.push(reach);
         }
-        stored.extend(seen.accesses.iter().filter(|a| a.stores).map(|a| a.bytes));
-        let read = seen.accesses.iter().filter(|a| !a.stores).map(|a| a.bytes).chain(seen.stepped.iter().filter(|s| !s.stores).map(|s| s.element));
-        for slot in read.collect::<BTreeSet<Span>>() {
-            if stored.iter().any(|s| meet(*s, slot)) {
-                continue;
-            }
-            if let Some(from) = seen.handed_out.range(..=slot.0).next_back()
-                && *from < slot.0
+        for a in &seen.accesses {
+            if a.stores { &mut stored } else { &mut read }.push(a.bytes);
+        }
+        // What only whoever has the address of a slot below can have stored, and what only
+        // they can read.
+        let elements = seen.stepped.iter().filter(|s| !s.stores).map(|s| (s.element, false));
+        let one_way = seen.accesses.iter().map(|a| (a.bytes, a.stores)).chain(elements);
+        for slot in one_way.filter(|(slot, stores)| !if *stores { &read } else { &stored }.iter().any(|o| meet(*o, *slot))).map(|(slot, _)| slot).collect::<BTreeSet<Span>>() {
+            let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max();
+            if let Some(from) = below.filter(|_| !seen.handed_out.contains(&slot.0))
                 && own((*from, slot.1))
             {
                 spans.push((*from, slot.1));
+            }
+        }
+        for &from in &seen.indexed {
+            let byte = (from, from.saturating_add(1));
+            if own(byte) {
+                open.insert(from);
+                spans.push(on_from(byte));
+            }
+        }
+        for &from in seen.handed_out.iter().filter(|from| !slots.contains_key(from)) {
+            let byte = (from, from.saturating_add(1));
+            if !own(byte) || spans.iter().any(|s| meet(*s, byte)) {
+                continue;
+            }
+            match declared.iter().find(|l| l.offset == from) {
+                Some(l) => spans.push((from, from + i64::from(l.size_bits / 8))),
+                None => {
+                    open.insert(from);
+                    spans.push(byte);
+                }
             }
         }
 
@@ -122,11 +167,36 @@ impl Parts {
                 _ => joined.push(span),
             }
         }
-        // One place alone is a slot, whatever its accesses. A part the user's type would lie
-        // in is none either.
+        // What somebody else has the address of may go on up to the next thing known, and does
+        // where nothing else says what lies between.
+        let begins = std::cell::LazyCell::new(|| {
+            let slots = declared.iter().map(|l| l.offset).chain(seen.addresses.iter().copied());
+            slots.chain(joined.iter().map(|s| s.0)).chain(foreign.iter().map(|f| f.0)).collect::<BTreeSet<i64>>()
+        });
+        let mut longer: Vec<(usize, i64)> = Vec::new();
+        for (i, &(from, to)) in joined.iter().enumerate() {
+            let has_no_end = open.range(from..to).next().is_some();
+            if !has_no_end && seen.handed_out.range(from..to).next().is_none() || !own((from, to)) {
+                continue;
+            }
+            if let Some(&next) = begins.range(to..).next()
+                && next - to >= if has_no_end { 1 } else { aligning(to - from, foreign.iter().any(|f| f.0 == next)) }
+            {
+                longer.push((i, next));
+            }
+        }
+        drop(begins);
+        let mut rooms: BTreeSet<i64> = BTreeSet::new();
+        for (i, next) in longer {
+            joined[i].1 = next;
+            rooms.insert(joined[i].0);
+        }
+        // One place alone is a slot, whatever its accesses, unless it goes on behind them. A
+        // part the user's type would lie in is none either.
         joined.retain(|(from, to)| {
             let inside = (from + 1)..*to;
-            let more = slots.range(inside.clone()).next().is_some() || seen.addresses.range(inside).next().is_some();
+            let longer = slots.get(from).map_or(from + 1, |end| *end) < *to || rooms.contains(from);
+            let more = longer || slots.range(inside.clone()).next().is_some() || seen.addresses.range(inside).next().is_some();
             more && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
         });
         Parts { spans: joined }
@@ -174,9 +244,12 @@ struct Seen {
     stepped: Vec<Stepped>,
     /// The slots whose address is printed.
     addresses: BTreeSet<i64>,
-    /// Those of them whose address goes somewhere the text does not follow it to: into a
-    /// call, into memory, into a variable.
+    /// The slots an address goes from that goes somewhere the text does not follow it to:
+    /// into a call, into memory, into a variable.
     handed_out: BTreeSet<i64>,
+    /// The slots an address starts from with something computed on top, which need be no
+    /// start of a variable: `&own[i + 1]` starts from the middle of one.
+    indexed: BTreeSet<i64>,
 }
 
 impl Seen {
@@ -188,6 +261,8 @@ impl Seen {
             }
         }
         let mut reader = Reader { names, values, seen: Seen::default() };
+        // The addresses kept in slots, and where.
+        let mut kept: Vec<(i64, i64)> = Vec::new();
         for b in blocks {
             for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
                 match &s.stmt {
@@ -195,7 +270,13 @@ impl Seen {
                     MicroStmt::Assign { dst, value } => reader.expr(value, !names.is_frame_register(dst)),
                     MicroStmt::Store { addr, value, bits } => {
                         reader.access(addr, *bits, true);
-                        reader.expr(value, true);
+                        match (names.slot_at(addr), names.slot_at(value)) {
+                            (Some(to), Some(of)) => {
+                                reader.seen.addresses.insert(of);
+                                kept.push((to, of));
+                            }
+                            _ => reader.expr(value, true),
+                        }
                     }
                     MicroStmt::Call { target, args, .. } => reader.call(target, args),
                     MicroStmt::Return(Some(e)) => reader.expr(e, true),
@@ -206,7 +287,15 @@ impl Seen {
                 reader.expr(c, true);
             }
         }
-        reader.seen
+        // One kept where nobody reads goes nowhere: the stack pointer as it was before an
+        // array of variable length is, and what puts it back is no line of the text.
+        let mut seen = reader.seen;
+        let read: BTreeSet<i64> = seen.accesses.iter().filter(|a| !a.stores).map(|a| a.bytes.0).collect();
+        let first = seen.handed_out.first().into_iter().chain(seen.indexed.first()).min().copied();
+        let goes = |to: i64| read.contains(&to) || first.is_some_and(|first| first <= to) || !seen.stepped.is_empty();
+        let going: Vec<i64> = kept.iter().filter(|(to, _)| goes(*to)).map(|(_, of)| *of).collect();
+        seen.handed_out.extend(going);
+        seen
     }
 }
 
@@ -226,6 +315,11 @@ impl<'b> Reader<'b> {
             if kept {
                 self.seen.handed_out.insert(slot);
             }
+            return;
+        }
+        if let Some((slot, by)) = stepped_from(e, self.names) {
+            self.seen.indexed.insert(slot);
+            by.into_iter().for_each(|e| self.expr(e, kept));
             return;
         }
         match e {
@@ -406,7 +500,7 @@ mod tests {
     #[test]
     fn an_address_of_the_middle_of_what_is_accessed_is_of_the_same_variable() {
         let text = printed("4883ec1848893c24488d4c2404e8fb000000488b04244883c418c3");
-        says(&text, &["uint8_t local_0[0x8];", "*(uint64_t*)&local_0 = ", "(&local_0[0x4])"]);
+        says(&text, &["uint8_t local_0[0x18];", "*(uint64_t*)&local_0 = ", "(&local_0[0x4])"]);
     }
 
     /// The style that declares nothing names the same variable, or the two texts of one
@@ -429,12 +523,12 @@ mod tests {
     }
 
     /// `mov eax,[rsp+rcx*4]` over three slots in a row and, right behind them, the
-    /// register the function saves: nothing bounds the index, and what is saved for the
-    /// caller is no element.
+    /// register the function saves: nothing bounds the index, so it may go on to there, and
+    /// what is saved for the caller is no element.
     #[test]
     fn an_array_of_unknown_length_stops_at_a_saved_register() {
         let text = printed("534883ec104889f3893c2489742404895424088b048c01d84883c4105bc3");
-        says(&text, &["uint8_t local_0[0xc];", "((uint32_t*)&local_0)[rcx]", "*(uint32_t*)&local_0[0x4] = "]);
+        says(&text, &["uint8_t local_0[0x10];", "((uint32_t*)&local_0)[rcx]", "*(uint32_t*)&local_0[0x4] = "]);
         // The style that shows the save, and a fourth slot that reaches up to it.
         let code = "534883ec104889f3893c2489742404895424088954240c8b048c01d84883c4105bc3";
         let text = decompiled(code, DecompStyle::Structured, &[]).pseudo.join("\n");
@@ -472,7 +566,7 @@ mod tests {
     fn a_step_into_a_part_is_one_of_bytes() {
         // mov [rsp],rdi; mov byte [rsp+rsi+2],0; mov byte [rsp+4],1; lea rcx,[rsp+rsi]; call f; mov rax,[rsp]
         let text = printed("4883ec1848893c24c644340200c644240401488d0c34e8fb000000488b04244883c418c3");
-        says(&text, &["uint8_t local_0[0x8];", "*(uint8_t*)(&local_0[0x2] + rsi", "(&local_0[0x0] + rsi"]);
+        says(&text, &["uint8_t local_0[0x18];", "*(uint8_t*)(&local_0[0x2] + rsi", "(&local_0[0x0] + rsi"]);
     }
 
     /// What the user says a slot is stands, and what lies around it is as it was.
@@ -481,5 +575,54 @@ mod tests {
         let text = decompiled(WIDE, DecompStyle::Ssa, &[("local_8", "float")]).pseudo.join("\n");
         says(&text, &["__m128 local_0;", "float local_8;", "local_0 = ", "local_8"]);
         assert!(!text.contains("[0x"), "{text}");
+    }
+
+    /// `mov rcx,rsp; call f` over 32 bytes with a slot of the function's own behind them, and
+    /// `lea rcx,[rsp+8]` with a saved register behind: the callee may write up to there. As
+    /// one byte, compiled, it wrote over whatever lay beside it.
+    #[test]
+    fn an_object_known_by_its_address_has_the_room_up_to_the_next() {
+        let text = printed("4883ec3848895424204889e1e8fb000000488b4424204883c438c3");
+        says(&text, &["uint8_t local_0[0x20];    // only its address is used", "uint64_t local_20;", "(&local_0 "]);
+        let text = printed("534883ec204889cb488d4c2408e8fb0000004889d84883c4205bc3");
+        says(&text, &["uint8_t local_8[0x18];    // only its address is used", "(&local_8)"]);
+    }
+
+    /// `s.a = ..; s.b = ..; s.c = ..; f(&s)`: nothing here reads the two behind the first,
+    /// so whoever has the address does.
+    #[test]
+    fn what_only_a_callee_can_read_is_in_the_object_it_is_given() {
+        let text = printed("4883ec18890c24895424044c894424084889e1e8fb0000004883c418c3");
+        says(&text, &["uint8_t local_0[0x10];", "*(uint32_t*)&local_0 = ", "*(uint32_t*)&local_0[0x4] = ", "*(uint64_t*)&local_0[0x8] = "]);
+    }
+
+    /// `v[0] = 0; f(v); v[0]` with 36 bytes behind the four, and the same with the eight
+    /// that align a frame: the first is an array, the second a number.
+    #[test]
+    fn a_slot_whose_address_goes_on_is_longer_than_its_access_where_more_than_alignment_follows() {
+        let text = printed("4883ec28c70424000000004889e1e8fb0000008b04244883c428c3");
+        says(&text, &["uint8_t local_0[0x28];", "*(uint32_t*)&local_0 = 0x0;"]);
+        let text = printed("4883ec28c744241c00000000488d4c241ce8fb0000008b44241c4883c428c3");
+        says(&text, &["uint32_t local_1c;", "local_1c = 0x0;", "(&local_1c)"]);
+    }
+
+    /// `lea rbp,[rsp-0x20]` and then `sub rsp,0x40`: where the frame pointer stands, in the
+    /// middle of an array, is no place of the function's, and setting it is no statement.
+    #[test]
+    fn a_frame_pointer_in_the_middle_of_an_object_does_not_end_it() {
+        let text = printed("55488d6c24e04883ec4048895518488d4c2410e8fb000000488b45184883c4405dc3");
+        says(&text, &["uint8_t local_neg_10[0x28];", "local_18 = ", "(&local_neg_10"]);
+        assert!(!text.contains("rbp"), "the frame pointer is in\n{text}");
+    }
+
+    /// `lea rcx,[rsp+rdx*4+0x10]`, and `mov [rsp+rcx*4],edx; mov eax,[rsp+r8*4]`: an index
+    /// nothing bounds goes over the whole room, and the address is of the slot the constant
+    /// says, wherever in the sum it stands.
+    #[test]
+    fn an_index_goes_over_the_room_behind_its_slot() {
+        let text = printed("4883ec38488d4c9410e8fb0000004883c438c3");
+        says(&text, &["uint8_t local_10[0x28];", "(&local_10[0x0] + (rdx * 0x4))"]);
+        let text = printed("4883ec4889148c428b04844883c448c3");
+        says(&text, &["uint8_t local_0[0x48];", "((uint32_t*)&local_0)[rcx] = ", "((uint32_t*)&local_0)[r8]"]);
     }
 }
