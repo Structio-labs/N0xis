@@ -183,3 +183,44 @@ E W po_first_filled(W a, W b) {
     po_fill_first(s.first, a);
     return s.second * 3 + ((W)s.first[3] << 32 ^ (W)s.first[1] << 8 ^ s.first[2]);
 }
+// The rest of an object is known by nothing but the address of its first bytes: fields
+// stored here that only the callee reads,
+struct po_fields { uint32_t a, b; W c; };
+__attribute__((noinline)) static W po_read_fields(const struct po_fields *p) {
+    W r, t;
+    ASM("movl (%2),%k0\n movl 4(%2),%k1\n leaq (%0,%1,4),%0\n xorq 8(%2),%0", "=&r"(r), "=&r"(t) : "r"(p));
+    return r;
+}
+E W po_by_fields(W a, W b) {
+    struct po_fields s;
+    s.a = a;
+    s.b = b;
+    s.c = a * 3 + b;
+    return po_read_fields(&s) + b;
+}
+// bytes the callee writes behind the one stored here,
+__attribute__((noinline)) static void po_write_all(unsigned char *p, W a) {
+    ASM("addq %0,(%1)\n movq %0,8(%1)\n notq %0\n movq %0,16(%1)", "+r"(a) : "r"(p));
+}
+E W po_first_byte(W a, W b) {
+    unsigned char v[24];
+    v[0] = b;
+    po_write_all(v, a << 8);
+    return v[0] * 5 + b;
+}
+// elements only an index leads to,
+E W po_by_index(W a, W b) {
+    volatile uint32_t v[16];
+    for (unsigned i = 0; i < 16; i++) v[i] = a + i * b;
+    return (W)v[a & 15] << 32 ^ v[b & 15];
+}
+// and an address worked out from the middle of an array.
+__attribute__((noinline)) static void po_fill_five(W *p, W a) {
+    ASM("movq %0,(%1)\n addq $3,%0\n movq %0,8(%1)\n addq $5,%0\n movq %0,16(%1)\n movq %0,24(%1)\n movq %0,32(%1)", "+r"(a) : "r"(p));
+}
+E W po_by_address(W a, W b) {
+    W v[5];
+    po_fill_five(v, b);
+    po_write_all((unsigned char *)(v + (a & 1) + 1), a);
+    return v[0] + v[1] * 3 + v[2] * 5 + v[3] * 7 + v[4] * 9;
+}

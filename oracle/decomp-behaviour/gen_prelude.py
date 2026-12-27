@@ -137,6 +137,7 @@ A('''
 #define __atomic_xadd(o,v) ((o)+(v))
 #define __atomic_xchg(o,v) ((void)(o),(v))
 #define __atomic_cmpxchg(o,e,v) ((o)==(e)?(v):(o))
+#define alloca(n) ((uint64_t)__builtin_alloca(n))
 ''')
 # The rest of the packed operations, each by the compiler's own name for the instruction, or lane by lane where that wants a
 # constant selector. SSSE3 to SSE4.2 ones carry their target with them, so a body needs no flag.
