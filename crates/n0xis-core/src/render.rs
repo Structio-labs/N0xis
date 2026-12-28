@@ -19,6 +19,9 @@ use crate::interface::as_possible;
 use crate::signatures::{known_signature, KnownSignature};
 use crate::typeinfer::{is_stack_base, stack_local_name, TypeArtifact};
 
+mod sums;
+use sums::{signature_of, InC};
+
 /// Before a read of what a register held when the function was called, which its
 /// signature names no parameter for.
 pub(crate) const FROM_CALLER: &str = "from caller";
@@ -92,6 +95,8 @@ pub struct RenderNames {
     /// sets. Whether a register is a parameter is decided once, by
     /// `typeinfer::collect_definite_param_regs`, and read from here.
     params: HashSet<String>,
+    /// The parameters whose type in the signature is no number's, by the name printed there.
+    typed: HashMap<String, InC>,
     /// The names the text gives a value: the signature's, and those a printed line
     /// assigns. `None` where an expression is rendered on its own, with no body to look
     /// for one in. Every other name says at each read that nothing explains it
@@ -205,8 +210,9 @@ enum LocalDecl {
     /// Declared with the type recovered from its accesses.
     Inferred { bits: n0xis_arch::Bits, signed: bool },
     /// Declared with a type the user gave (`annotate vartype`). The user's word
-    /// for what the slot is; this renderer cannot read a width out of its text.
-    ByUser,
+    /// for what the slot is; this renderer cannot read a width out of its text, only
+    /// whether it is a pointer.
+    ByUser(InC),
 }
 
 /// One variable as the renderer printed it.
@@ -256,6 +262,7 @@ impl RenderNames {
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
+            typed: HashMap::new(),
             given: None,
             hands_over: HashSet::new(),
             known_by_body: HashSet::new(),
@@ -370,8 +377,8 @@ impl RenderNames {
                 .locals
                 .iter()
                 .map(|l| {
-                    let decl = match l.type_override {
-                        Some(_) => LocalDecl::ByUser,
+                    let decl = match &l.type_override {
+                        Some(ty) => LocalDecl::ByUser(InC::declared(ty)),
                         None => LocalDecl::Inferred { bits: l.size_bits, signed: l.signed },
                     };
                     (l.offset, decl)
@@ -382,6 +389,8 @@ impl RenderNames {
         self.structs = types.structs.iter().map(|s| (s.base_var.clone(), std::collections::BTreeMap::new())).collect();
         self.param_names = types.signature.entries().map(|(entry, p)| (entry, p.name.clone())).collect();
         self.params = types.signature.entries().map(|(entry, _)| entry).collect();
+        let typed = types.signature.params.iter().filter_map(|p| Some((p.name.clone(), InC::declared(p.ty.name.as_deref()?))));
+        self.typed = typed.filter(|(_, kind)| *kind != InC::Number).collect();
         // Only a *measured* void suppresses the return line; an unknown one
         // must not, or a value the function does return disappears.
         self.void_return = types.signature.ret.is_void();
@@ -493,7 +502,7 @@ impl RenderNames {
     fn declares_access(&self, offset: i128, access: Access) -> bool {
         let Some(decls) = &self.local_decls else { return true };
         match decls.get(&(offset as i64)) {
-            Some(LocalDecl::ByUser) => true,
+            Some(LocalDecl::ByUser(_)) => true,
             Some(LocalDecl::Inferred { bits, signed }) => match access {
                 Access::Read { bits: read, signed: extended } => *bits == read && (*signed == extended || read >= 32),
                 Access::Write { bits: written } => *bits == written,
@@ -959,7 +968,7 @@ fn stepped_into_part(addr: &MicroExpr, access: Access, names: &RenderNames) -> O
 fn stepped(slot: i64, first: i64, by: &[&MicroExpr], names: &RenderNames) -> String {
     let place = Place::local_at(slot, names).bare();
     let from = if slot == first { format!("{place}[0x0]") } else { place };
-    format!("&{from} + {}", by.iter().map(|e| render_expr(e, names)).collect::<Vec<_>>().join(" + "))
+    format!("&{from} + {}", by.iter().map(|e| names.number(e, render_expr(e, names))).collect::<Vec<_>>().join(" + "))
 }
 
 /// The same for an address that is a value here: `lea rax,[rbp+rcx*4-0x30]` is of the
@@ -972,12 +981,32 @@ fn stepped_address(e: &MicroExpr, names: &RenderNames) -> Option<String> {
     Some(format!("({})", stepped(slot, names.part_with(slot)?, &by, names)))
 }
 
-/// An operand of a sum. The address of a whole part is one of all its bytes to C, and a
-/// step from it is as long as they are: `&local_0 + rax` over `uint8_t local_0[0x10]` is
-/// sixteen times too far. The address of its first byte steps by bytes.
-fn summed(e: &MicroExpr, text: String, names: &RenderNames) -> String {
+/// The operands of a sum, a difference, a product or an operator on bits, each as C computes
+/// with it what the machine does ([`InC`]).
+fn operation(op: BinOp, (l, left): (&MicroExpr, String), (r, right): (&MicroExpr, String), names: &RenderNames) -> String {
+    let pointers = (names.in_c(l).is_pointer(), names.in_c(r).is_pointer());
+    // One pointer steps by what is added to it or taken from it. Of two, and before any
+    // other operator, there are numbers.
+    let steps = match op {
+        BinOp::Add => (pointers.0, pointers.1 && !pointers.0),
+        BinOp::Sub => (pointers.0 && !pointers.1, false),
+        _ => (false, false),
+    };
+    let one = |e, text, steps| if steps { stepping(e, text, names) } else { names.number(e, text) };
+    format!("({} {} {})", one(l, left, steps.0), bin_op_text(op), one(r, right, steps.1))
+}
+
+/// A pointer that something is added to, stepping by bytes. The address of a whole part is
+/// one of all its bytes to C, and a step from it is as long as they are: `&local_0 + rax`
+/// over `uint8_t local_0[0x10]` is sixteen times too far. The address of its first byte
+/// steps by bytes.
+fn stepping(e: &MicroExpr, text: String, names: &RenderNames) -> String {
     let whole = !names.parts.is_empty() && text.starts_with('&') && names.slot_at(e).is_some_and(|slot| names.parts.contains_key(&slot));
-    if whole { format!("{text}[0x0]") } else { text }
+    match names.in_c(e) {
+        _ if whole => format!("{text}[0x0]"),
+        InC::ToMore => format!("(uint8_t*){text}"),
+        _ => text,
+    }
 }
 
 /// The whole address of an access. A number standing alone there is an address by what
@@ -1217,7 +1246,7 @@ fn signed_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> St
 /// [`signed_side`]'s twin: an operand C reads as unsigned for an unsigned operator.
 fn unsigned_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
     match e {
-        MicroExpr::Cast { signed: false, .. } | MicroExpr::Load { signed: false, .. } => render_expr(e, names),
+        MicroExpr::Cast { signed: false, .. } | MicroExpr::Load { signed: false, .. } => names.number(e, render_expr(e, names)),
         MicroExpr::Const { value, .. } if (0..=0x7fff_ffff).contains(value) => render_expr(e, names),
         MicroExpr::Cast { signed: true, bits, .. } | MicroExpr::Load { signed: true, bits, .. } if *bits < word => {
             format!("({}){}", c_type(*bits, false), render_expr(e, names))
@@ -1275,7 +1304,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 Some(w) => at_word(v, w, names),
                 None => render_computed(v, names, under_narrow_cast),
             };
-            format!("{}{text}", if matches!(op, UnOp::Neg) { "-" } else { "~" })
+            format!("{}{}", if matches!(op, UnOp::Neg) { "-" } else { "~" }, names.number(v, text))
         }
         MicroExpr::Binary(BinOp::Xor, l, r) if stack_guard_operand(l, r, names).is_some() => {
             let guarded = stack_guard_operand(l, r, names).expect("just checked is_some");
@@ -1291,7 +1320,9 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 Some(w) if signed_already != shift_signed => format!("({})", c_type(w, shift_signed)),
                 _ => String::new(),
             };
-            format!("({cast}{} >> {})", render_expr(l, names), render_expr(r, names))
+            let shifted = render_expr(l, names);
+            let shifted = if cast.is_empty() { names.number(l, shifted) } else { shifted };
+            format!("({cast}{shifted} >> {})", render_expr(r, names))
         }
         // A constant is an `int` to C, and `<<` computes in the type of what it shifts:
         // `mov eax,1; shl rax,cl` printed as `0x1 << n`, which C shifts in 32 bits, where
@@ -1303,7 +1334,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         }
         MicroExpr::Binary(BinOp::Shl, l, r) if word.is_some() => {
             let w = word.expect("just checked");
-            format!("({} << {})", at_word(l, w, names), render_expr(r, names))
+            format!("({} << {})", names.number(l, at_word(l, w, names)), render_expr(r, names))
         }
         // A signed order is signed by its operator, and C's by the types of what it
         // compares: `test %rsi,%rsi; jle` printed `rsi <= 0x0` of a `uint64_t`, which C
@@ -1326,12 +1357,12 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) if word.is_some() => {
             let w = word.expect("just checked");
             let (cast_l, cast_r) = widen_left(l, r, w);
-            let side = |e, cast| if cast { at_word(e, w, names) } else { summed(e, render_expr(e, names), names) };
-            format!("({} {} {})", side(l, cast_l), bin_op_text(*op), side(r, cast_r))
+            let side = |e, cast| if cast { at_word(e, w, names) } else { render_expr(e, names) };
+            operation(*op, (l, side(l, cast_l)), (r, side(r, cast_r)), names)
         }
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::And | BinOp::Or | BinOp::Xor), l, r) => {
-            let side = |e| summed(e, render_computed(e, names, under_narrow_cast), names);
-            format!("({} {} {})", side(l), bin_op_text(*op), side(r))
+            let side = |e| render_computed(e, names, under_narrow_cast);
+            operation(*op, (l, side(l)), (r, side(r)), names)
         }
         // Zero is what a false condition is, so this is the condition negated, and `!`
         // is how C says that of a truth value.
@@ -1493,11 +1524,7 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
         // Unreachable: intrinsics return above. Kept total and non-panicking.
         (None, CallTarget::Intrinsic(name)) => name.clone(),
     };
-    let known = match (slot, target) {
-        (Some(name), _) => known_signature(name.rsplit('!').next().unwrap_or(name)),
-        (None, CallTarget::Direct { va }) => names.known_sig_for(*va),
-        (None, CallTarget::Indirect(_)) | (None, CallTarget::Intrinsic(_)) => None,
-    };
+    let known = signature_of(target, names);
     let certain = args.iter().position(|a| as_possible(a).is_some()).unwrap_or(args.len());
     let (args, possible) = args.split_at(certain);
     let mut shown: Vec<String> = match known {

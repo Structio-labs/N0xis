@@ -20,7 +20,8 @@ Level 1: the same text through one mechanical layer, each rule counted per body:
   rel      a relational is signed unless marked /*u*/: spelled in C at the first operand's width, however deep it is
            nested; == and != against an operand cast narrow compare at that width too
   callee   a callee is bound by address in the image; imports by name
-  untyped_ptr `void *x`/`struct_x_0 *x` with no printed definition: x is an integer; x->field_0xN reads 64 bits at x+N
+  untyped_ptr `struct_x_0 *x` with no printed definition: x points at 24 bytes, and a step from it goes that far, as C has it;
+           x->field_0xN reads 64 bits, N bytes from x
   subscript x[i] on an integer: elements of the width of the cast in front, else 64 bits
   call_slot (*x)(...) on an integer: a call to the value x holds, as the engine prints it; (**x)(...) and
            (*x->field_0xN)(...): a call to what is read there; x_N(...) a call to the value
@@ -460,11 +461,11 @@ def layer(text, sig, rules):
     # A floating parameter is its register, which every operation in the body takes as bits.
     h2 = re.sub(r"\b(?:double|float)\s+(xmm\d+)\b", r"bh_u128 \1", h2)
     h2 = words_on_the_stack(h2)
-    h3 = re.sub(r"\b(?:struct_\w+|void)\s*\*\s*(\w+)", r"uint64_t \1", h2)
+    h3 = re.sub(r"\bstruct_\w+(\s*\*\s*\w+)", r"bh_struct_t\1", h2)
     if h3 != h2:
         rules.add("untyped_ptr")
-    r2 = re.sub(r"\b([A-Za-z_]\w*)->field_neg_(0x[0-9a-f]+)", r"(*(bh_star_t*)(\1 - \2))", rest)
-    r2 = re.sub(r"\b([A-Za-z_]\w*)->field_(0x[0-9a-f]+)", r"(*(bh_star_t*)(\1 + \2))", r2)
+    r2 = re.sub(r"\b([A-Za-z_]\w*)->field_neg_(0x[0-9a-f]+)", r"(*(bh_star_t*)((uint8_t*)\1 - \2))", rest)
+    r2 = re.sub(r"\b([A-Za-z_]\w*)->field_(0x[0-9a-f]+)", r"(*(bh_star_t*)((uint8_t*)\1 + \2))", r2)
     if r2 != rest:
         rules.add("untyped_ptr")
     t = h3 + sep + r2

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1004,7 +1004,7 @@
+     let whole = !names.parts.is_empty() && text.starts_with('&') && names.slot_at(e).is_some_and(|slot| names.parts.contains_key(&slot));
+     match names.in_c(e) {
+         _ if whole => format!("{text}[0x0]"),
+-        InC::ToMore => format!("(uint8_t*){text}"),
++        InC::ToMore => text,
+         _ => text,
+     }
+ }

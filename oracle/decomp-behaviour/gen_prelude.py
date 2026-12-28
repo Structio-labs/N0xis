@@ -22,6 +22,8 @@ typedef uint64_t (*bh_fn)();
 #define BH_UNDEF 0
 #endif
 typedef BH_STAR bh_star_t;
+/* a structure no definition is printed of: of some size, and not one byte */
+typedef struct { uint8_t b[24]; } bh_struct_t;
 extern uint64_t G_BASE, G_RDI, G_RSI, G_RDX, G_RCX, G_R8, G_R9;
 extern uint8_t bh_fs[4096];
 extern void __stack_chk_fail();

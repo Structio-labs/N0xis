@@ -479,10 +479,11 @@ measured = "2026-12-26, d96ba8c, a private image (x86-64 ELF, clang 22, link-tim
 [[claim]]
 id = "decomp.typed-pointer-steps"
 layer = "the decompiled body"
-says = "Arithmetic on a pointer the user gave a type steps by whole elements, as C reads it."
-oracle = "objdump: `add rdi,0x10` on a pointer to a 16-byte struct"
-status = "false"
-measured = "2026-12-23, cf1372c: with a 16-byte `Item` and `rdi` typed `Item *`, `add rdi,0x10` prints `items = (items + 0x10)`, which in C is 0x100 bytes; `items->id` beside it reads as C."
+says = "What is added to a pointer, or taken from it, is bytes in the text as it is in the machine: a parameter or a local that the printed declaration makes a pointer to more than a byte says `(uint8_t*)p + n`, whether the type is the user's or inferred, and a pointer under `&`, `|`, `^`, a shift, a product, or beside a second pointer says it is a number, as a field of a type the user defined does."
+oracle = "the processor: the printed statements compiled as they stand, run beside the source"
+status = "verified"
+test = ["a_pointer_in_a_sum_steps_by_bytes_and_is_a_number_elsewhere", "a_declared_type_says_how_far_a_step_goes"]
+measured = "2026-12-28, by gcc 16 at `-O1`, a loop over `Item *` of 16 bytes, the type set by the user: the printed loop gives the source's sum for 0 to 4 items; before, `rdi + 0x10` gave 114 for 9 at two. 1 202 functions of a large MSVC program: 97 texts, 184 lines change, by such casts alone, most of them of a parameter whose type the decompiler inferred itself."
 
 [[claim]]
 id = "decomp.stack-slots"

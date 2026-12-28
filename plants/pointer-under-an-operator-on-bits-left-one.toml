@@ -1,0 +1,6 @@
+why = "C has no `&`, no product and no sum of two pointers: a line that says so is not C, and a reader who drops the type to make it one loses what the sum steps by."
+package = "n0xis-core"
+target = "lib"
+test = "render::sums::tests::a_pointer_in_a_sum_steps_by_bytes_and_is_a_number_elsewhere"
+message = "left: \"(rsi - rdi)\""
+breaks = ["crates/n0xis-core/src/render.rs: operation"]

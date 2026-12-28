@@ -1,0 +1,6 @@
+why = "`add rdi, 16` of an `Item *rdi` printed as `rdi + 16` is sixteen items on in C, where the machine is at the next one."
+package = "n0xis-core"
+target = "lib"
+test = "render::sums::tests::a_pointer_in_a_sum_steps_by_bytes_and_is_a_number_elsewhere"
+message = "left: \"(rdi + rsi)\""
+breaks = ["crates/n0xis-core/src/render.rs: stepping"]

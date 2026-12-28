@@ -1524,7 +1524,7 @@ mod tests {
         assert!(line.contains(")(&local_") && line.ends_with(", rsi.1);"), "the address of the result, and the object: {line}");
         // mov rax,[rdi+0x10]; add rdi,0x10; jmp [rax+8]: the second base of the object.
         let line = last("sysv", &[0x48, 0x8b, 0x47, 0x10, 0x48, 0x83, 0xc7, 0x10, 0xff, 0x60, 0x08]);
-        assert!(line.ends_with(")((rdi + 0x10));") || line.ends_with("(rdi.1);"), "{line}");
+        assert!(line.ends_with(")(((uint8_t*)rdi + 0x10));") || line.ends_with("(rdi.1);"), "{line}");
         // mov rdi,[rdi+0x18]; jmp [rdi+8]: a pointer in the object itself.
         let line = last("sysv", &[0x48, 0x8b, 0x7f, 0x18, 0xff, 0x67, 0x08]);
         assert!(line.contains("maybe: rdi.1"), "what a kept pointer is given is not known: {line}");

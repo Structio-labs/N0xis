@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -992,7 +992,7 @@
+         BinOp::Sub => (pointers.0 && !pointers.1, false),
+         _ => (false, false),
+     };
+-    let one = |e, text, steps| if steps { stepping(e, text, names) } else { names.number(e, text) };
++    let one = |e, text, steps| if steps { stepping(e, text, names) } else { text };
+     format!("({} {} {})", one(l, left, steps.0), bin_op_text(op), one(r, right, steps.1))
+ }
+ 
