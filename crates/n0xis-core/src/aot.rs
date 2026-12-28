@@ -1113,8 +1113,8 @@ pub fn audit_invoke_owners(src: &dyn MemorySource, image_base: Va) -> Result<Aot
         }
         let Some(table) = read_rva(src, base, mt + MT_FIXED_SIZE, slots * 8) else { continue };
         audit.method_tables_with_slots += 1;
-        for slot in table.chunks_exact(8) {
-            let va = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+        for slot in table.as_chunks::<8>().0 {
+            let va = u64::from_le_bytes(*slot);
             if let Some(rva) = va.checked_sub(base).and_then(|r| u32::try_from(r).ok()).filter(|&r| r != 0) {
                 holders.entry(rva).or_default().push(mt);
             }
