@@ -34,7 +34,7 @@ pub(crate) const ALLOCA: &str = "alloca";
 fn bare(mut e: &MicroExpr, word_bits: u32) -> &MicroExpr {
     loop {
         match e {
-            MicroExpr::Cast { bits, expr, .. } if u32::from(*bits) >= word_bits => e = expr,
+            MicroExpr::Cast { bits, expr, .. } if *bits >= word_bits => e = expr,
             MicroExpr::AddrOf(inner) => e = inner,
             _ => return e,
         }
@@ -437,7 +437,7 @@ impl<'b> Reader<'b> {
     fn kept(&self, value: &'b MicroExpr) -> Option<&'b MicroExpr> {
         let MicroExpr::Load { addr, bits, .. } = bare(value, self.word_bits) else { return None };
         let (base, off) = self.frame.split(addr)?;
-        let (off, bits) = (self.frame.wrap(off), u32::from(*bits));
+        let (off, bits) = (self.frame.wrap(off), *bits);
         let ends = |at: i128, bits: u32| at + i128::from(bits / 8);
         let mut there = self.stores.get(base)?.iter().filter(|(at, wide, _)| *at < ends(off, bits) && off < ends(*at, *wide));
         let (Some((at, wide, value)), None) = (there.next(), there.next()) else { return None };
@@ -496,9 +496,9 @@ impl<'b> Reader<'b> {
             return (e.clone(), whole);
         }
         match e {
-            MicroExpr::Cast { signed, bits, expr } if !signed || u32::from(*bits) >= self.word_bits => {
+            MicroExpr::Cast { signed, bits, expr } if !signed || *bits >= self.word_bits => {
                 let (of, mask) = self.masked(expr, depth - 1);
-                (of, mask & if u32::from(*bits) >= self.word_bits { whole } else { (1 << u32::from(*bits)) - 1 })
+                (of, mask & if *bits >= self.word_bits { whole } else { (1 << *bits) - 1 })
             }
             MicroExpr::Binary(BinOp::And, l, r) => match r.as_ref() {
                 MicroExpr::Const { value, .. } => {
@@ -580,7 +580,7 @@ pub(crate) fn settle(blocks: &mut [SsaBlock], arch: &dyn Arch, below: i128) {
                     }
                     MicroStmt::Store { addr, value, bits } => {
                         if let Some((base, off)) = frame.split(addr) {
-                            stores.entry(base).or_default().push((frame.wrap(off), u32::from(*bits), value));
+                            stores.entry(base).or_default().push((frame.wrap(off), *bits, value));
                         }
                     }
                     _ => {}
