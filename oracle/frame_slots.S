@@ -138,11 +138,13 @@ PLAIN fs_merged             # two depths meet: rsp+0x20 is rbp-0x30 or rbp-0x20
     mov rax,[rbp-0x30]
 DROP fs_merged
 
-PLAIN fs_allocated          # rsp goes down by an argument
+PLAIN fs_allocated          # rsp goes down by an argument, and the block is written
     mov [rbp-0x30],rsi
-    sub rsp,rdi
+    lea rax,[rdi+0x40]
+    sub rsp,rax
     mov [rsp+0x20],rdx
     mov rax,[rbp-0x30]
+    add rax,[rsp+0x20]
 DROP fs_allocated
 
 PLAIN fs_aligned            # rbp-0x38 rounded down to 16 is rbp-0x40

@@ -485,6 +485,8 @@ pub struct Emulator<'a> {
     /// to nothing. `None` after a stubbed call: no body ran, so there is no
     /// register file, and the marker stays what it says — unknown.
     after_call: Option<HashMap<String, u128>>,
+    /// Bytes of stack taken by `alloca` so far ([`Emulator::block_of`]).
+    taken: u64,
     /// How deep the call stack is *right now*. On the emulator rather than
     /// threaded through as a parameter: a tail call reaches [`Emulator::call`]
     /// from inside `eval`, which has no depth in hand, and handing it a zero
@@ -521,6 +523,7 @@ impl<'a> Emulator<'a> {
             calls: 0,
             stubbed: 0,
             after_call: None,
+            taken: 0,
             depth: 0,
         }
     }
@@ -802,6 +805,18 @@ impl<'a> Emulator<'a> {
         }
     }
 
+    /// A block of `size` bytes no other has: what `alloca` gives. It lies far under the
+    /// frames of a run and each under the last, with room below it for what a function
+    /// passes to its calls there.
+    fn block_of(&mut self, size: u64) -> u64 {
+        const UNDER_THE_FRAMES: u64 = 0x100_0000;
+        const ROOM: u64 = 0x1_0000;
+        self.taken = self.taken.wrapping_add(size);
+        let block = self.cfg.stack_top.wrapping_sub(UNDER_THE_FRAMES).wrapping_sub(self.taken) & !15;
+        self.taken = self.taken.wrapping_add(ROOM);
+        block
+    }
+
     /// Perform a call: decide who the callee is, build its frame, run it.
     ///
     /// The frame is the whole point. A callee does not receive "the arguments"
@@ -821,6 +836,12 @@ impl<'a> Emulator<'a> {
         return_to: Option<Va>,
         frame: &mut Frame,
     ) -> Result<Option<u64>, EmuError> {
+        if let (CallTarget::Intrinsic(name), [size]) = (target, args)
+            && name == crate::alloca::ALLOCA
+        {
+            let size = self.eval(size, va, frame)? as u64;
+            return Ok(Some(self.block_of(size)));
+        }
         let CallPolicy::Execute { max_depth } = self.cfg.calls else {
             return Err(EmuError::CallNotModelled(describe_target(target)));
         };
