@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/discover.rs
++++ b/crates/n0xis-core/src/discover.rs
+@@ -931,7 +931,7 @@
+             // as functions, all but none of their starts inside a stated range.)
+             let a_pad = ctx.function_holding(Va(va)).is_some_and(|f| f.has_a_pad_at(Va(va)));
+             let inside = |(from, end): (u64, u64)| {
+-                marker && !a_pad && after_a_call(from, va) != Some(true) && computed.get(&(from, end)) != Some(&true)
++                marker && after_a_call(from, va) != Some(true) && computed.get(&(from, end)) != Some(&true)
+             };
+             let entry = match (part_around(va), declared_around(va)) {
+                 (Some(range), _) => range.0 != va && inside(range),

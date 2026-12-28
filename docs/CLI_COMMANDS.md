@@ -661,6 +661,11 @@ targets and prologues, in its executable ranges by default.
 - `--limit` / `--offset` — one page of the address-ordered list; `--limit 0` = everything
   from `--offset`.
 - A row is `va`, `name` and, where an extent is known, `end`. There is no `start` or `size` field to read.
+- `part_of_a_function: true` on a row — no function: the unwind table states a frame at its first
+  instruction, which nothing there has made. It is code of a function placed apart from it (gcc's
+  `.cold`), which a jump or an exception of that function enters; the table does not say whose. The
+  function's own body holds it, and an answer about its address says what it is. One entered before
+  its function has made a frame looks like a function and has no such mark.
 - `--pdata` — list the PE `.pdata` exception table alone: every
   function with unwind info, exact start+end, no heuristic and no cap (x64 `--pid`/`--file` only).
 - `--arch` (not with `--pdata`, which reads the table in the layout the image's header states and

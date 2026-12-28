@@ -1,0 +1,6 @@
+why = "What a signal's handler returns to, in the frame the kernel made, is listed as a part of some function."
+package = "n0xis-core"
+target = "lib"
+test = "eh::tests::a_frame_at_the_first_instruction_is_no_functions"
+message = "__restore_rt"
+breaks = ["crates/n0xis-core/src/eh.rs: begins_in_a_frame"]

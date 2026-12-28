@@ -854,6 +854,14 @@ fn outside_code_note(src: &Src, start: Va) -> Option<String> {
     ))
 }
 
+/// What a listing from `start` is of, where that is a part of a function and none itself.
+fn a_part_note(ctx: &n0xis_core::Ctx, start: Va) -> Option<String> {
+    ctx.function_holding(start).filter(|f| f.start == start && f.is_a_part())?;
+    Some(format!(
+        "{start} is no function but a part of one, placed apart from it: the image's unwind table states a frame at its first instruction, which nothing there has made. A jump or an exception of that function enters it, and what it reads before it sets is that function's, no parameter"
+    ))
+}
+
 /// Add a remark without discarding one the capability already made. `with_note`
 /// replaces, and a capability that explains its own result (`decomp pseudo`
 /// does) would silently lose that explanation.
@@ -1168,7 +1176,7 @@ fn with_cfg_ctx(
                 ctx = ctx.with_vtables(vtables, slots).with_subclassed(subclassed);
             }
             ctx = ctx.with_string_ends(&string_ends).with_image(pe.as_ref());
-            work(&ctx, input, &label, &scope)
+            add_note(work(&ctx, input, &label, &scope), a_part_note(&ctx, start))
         }
         Src::Live(l) => {
             let full;
@@ -3594,6 +3602,7 @@ mod tests {
             start: Va(start),
             end: Va(end),
             detached: Vec::new(),
+            begins_in_a_frame: false,
             regions: vec![n0xis_core::EhRegion { try_start: Va(start), try_end: Va(start), landing_pad: Va(tag), pushed_arguments: false, entered: n0xis_core::PadEntry::WithTheException }],
         }
     }

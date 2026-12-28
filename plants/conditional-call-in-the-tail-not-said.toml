@@ -1,0 +1,6 @@
+why = "`if (p == 0) return other(p);`, the call made by the branch itself, is a comment about a jump: neither the condition nor the call is in the body."
+package = "n0xis-core"
+target = "lib"
+test = "pointer_tail::tests::a_branch_to_another_function_is_a_call_in_the_tail"
+message = "without resolved"
+breaks = ["crates/n0xis-core/src/pointer_tail.rs: with_conditional_tail_calls"]

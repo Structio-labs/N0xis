@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -480,7 +480,7 @@
+     let of_pads: Vec<(Va, u64)> = own
+         .map(|r| r.landing_pad)
+         .filter_map(|pad| ctx.function_holding(pad))
+-        .filter(|f| f.start != start && f.start < f.end)
++        .filter(|f| f.start == start && f.start < f.end)
+         .map(|f| (f.start, f.end.0 - f.start.0))
+         .collect();
+ 

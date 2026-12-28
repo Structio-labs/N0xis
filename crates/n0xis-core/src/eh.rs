@@ -30,7 +30,7 @@
 //! format-neutral so it can carry both.
 
 use n0xis_contracts::Va;
-use n0xis_sources::{ByteOrder, MemorySource};
+use n0xis_sources::{ByteOrder, Isa, MemorySource};
 
 /// One protected range and the landing pad it unwinds to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +75,10 @@ pub struct EhFunction {
     /// unwind continuation placed elsewhere ([`n0xis_sources::UnwindFunction::detached`]).
     /// An FDE states none.
     pub detached: Vec<n0xis_sources::FunctionPart>,
+    /// The table states a frame at the first instruction, before it has made one: no
+    /// function begins so. The entry is a part of a function, placed apart from it and
+    /// entered by a jump with that function's frame (GCC's `.cold`).
+    pub begins_in_a_frame: bool,
     pub regions: Vec<EhRegion>,
 }
 
@@ -114,6 +118,7 @@ fn word(b: &[u8], order: ByteOrder) -> u64 {
 /// read as a byte-swapped number past the section's end: the walk stopped at
 /// the first record and the image answered "no FDEs" — `ok: true`, empty —
 /// exactly as a binary with no unwind table would.
+#[derive(Clone)]
 struct Cur<'a> {
     b: &'a [u8],
     p: usize,
@@ -223,10 +228,15 @@ struct Cie {
     has_z: bool,
     /// What an advance of the location is counted in.
     code_align: u64,
+    /// Its functions are what a signal's handler returns to, in the frame the kernel made
+    /// (augmentation `S`).
+    signal: bool,
+    /// The frame's address at the entry of every function ([`Row::cfa`]).
+    cfa: Option<(u64, u64)>,
 }
 
-/// Parse a CIE's augmentation. Only the fields that matter here are kept; the data
-/// alignment and the initial CFI program are the unwinder's business.
+/// Parse a CIE. Only the fields that matter here are kept; the data alignment and where
+/// its program says registers are kept are the unwinder's business.
 fn parse_cie(content: &[u8], order: ByteOrder) -> Option<Cie> {
     let mut c = Cur::new(content, order);
     if c.u32()? != 0 {
@@ -267,15 +277,15 @@ fn parse_cie(content: &[u8], order: ByteOrder) -> Option<Cie> {
                     // must be *consumed* or every following field misparses.
                     c.encoded(enc, 0)?;
                 }
-                b'S' => {}
                 _ => {}
             }
         }
         // Validate that the augmentation block is well-formed and inside the
-        // record; nothing after it is read, so the cursor itself is done.
-        aug_start.checked_add(aug_len).filter(|e| *e <= content.len())?;
+        // record; the program begins after it.
+        c.p = aug_start.checked_add(aug_len).filter(|e| *e <= content.len())?;
     }
-    Some(Cie { fde_enc, lsda_enc, has_z, code_align })
+    let cfa = row_at(&mut c, Row::default()).and_then(|row| row.cfa);
+    Some(Cie { fde_enc, lsda_enc, has_z, code_align, signal: aug.contains(&b'S'), cfa })
 }
 
 /// The `[from, to)` ranges of a function where its unwind program, `c` at its first
@@ -318,6 +328,61 @@ fn pushed_arguments(mut c: Cur, cie: Cie, start: u64, end: u64, field: impl Fn(u
     }
     out.extend(since.map(|from| (from, end)));
     Some(out)
+}
+
+/// What an unwind program states at one address, as far as a frame shows in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Row {
+    /// The frame's address, as a register and an offset; `None` where an expression gives it.
+    cfa: Option<(u64, u64)>,
+    /// A register's value is in the frame.
+    saves: bool,
+}
+
+/// `row` after the instructions, `c` at the first of them, that apply to one address: all
+/// before one that goes on to a later address, which `c` is left at. `None` where one of
+/// them is not known.
+fn row_at(c: &mut Cur, mut row: Row) -> Option<Row> {
+    while let Some(&op) = c.b.get(c.p) {
+        if op >> 6 == 1 || matches!(op, 0x01..=0x04) {
+            break;
+        }
+        c.p += 1;
+        match (op >> 6, op) {
+            (2, _) => (row.saves, _) = (true, c.uleb()?),
+            (_, 0x05 | 0x11 | 0x14 | 0x15 | 0x2f) => (row.saves, _) = (true, (c.uleb()?, c.uleb()?)),
+            (_, 0x10 | 0x16) => (row.saves, _) = (true, c.uleb().and_then(|_| c.uleb()).and_then(|n| c.take(n as usize))?),
+            (_, 0x0c) => row.cfa = Some((c.uleb()?, c.uleb()?)),
+            (_, 0x0d) => row.cfa = Some((c.uleb()?, row.cfa.unwrap_or_default().1)),
+            (_, 0x0e) => row.cfa = Some((row.cfa.unwrap_or_default().0, c.uleb()?)),
+            (_, 0x0f) => (row.cfa, _) = (None, c.uleb().and_then(|n| c.take(n as usize))?),
+            (_, 0x06..=0x08 | 0x2e) => _ = c.uleb()?,
+            (_, 0x09) => _ = (c.uleb()?, c.uleb()?),
+            (3, _) | (_, 0x00 | 0x0a | 0x0b | 0x2d) => {}
+            _ => return None,
+        }
+    }
+    Some(row)
+}
+
+/// Whether an unwind program, `c` at its first byte, states a frame at the function's first
+/// address already ([`EhFunction::begins_in_a_frame`]). GCC puts a `nop` before a part that
+/// begins with a landing pad, for a pad at the very start would read as none, and states the
+/// frame after it: `starts_with_nop` is asked where the program goes on by one byte.
+fn begins_in_a_frame(mut c: Cur, cie: Cie, starts_with_nop: impl Fn() -> bool) -> bool {
+    if cie.signal {
+        return false;
+    }
+    let entry = Row { cfa: cie.cfa, saves: false };
+    match row_at(&mut c, entry) {
+        Some(row) if row == entry => {}
+        row => return row.is_some(),
+    }
+    // `advance_loc` by one.
+    if cie.code_align != 1 || c.u8() != Some(0x41) {
+        return false;
+    }
+    row_at(&mut c, entry).is_some_and(|row| row != entry) && starts_with_nop()
 }
 
 /// One line of an LSDA's call-site table: a range of code, and where an exception out of it
@@ -459,6 +524,8 @@ pub fn scan_eh_frame(src: &dyn MemorySource, eh_frame: (Va, u64), order: ByteOrd
                         }
                         c.p = aug_start.saturating_add(aug_len as usize);
                     }
+                    let starts_with_nop = || src.read(Va(pc_begin), 1).is_ok_and(|b| b == [0x90]);
+                    let begins_in_a_frame = begins_in_a_frame(c.clone(), cie, starts_with_nop);
                     let mut regions = lsda.map(|l| parse_lsda(src, l, pc_begin, order)).unwrap_or_default();
                     if !regions.is_empty() {
                         let pushed = pushed_arguments(c, cie, pc_begin, pc_begin.saturating_add(pc_range), |at| base + (content_start + at) as u64);
@@ -470,6 +537,7 @@ pub fn scan_eh_frame(src: &dyn MemorySource, eh_frame: (Va, u64), order: ByteOrd
                         start: Va(pc_begin),
                         end: Va(pc_begin.saturating_add(pc_range)),
                         detached: Vec::new(),
+                        begins_in_a_frame,
                         regions,
                     });
                 }
@@ -528,10 +596,11 @@ pub fn scan_pdata(src: &dyn MemorySource, image_base: Va, pdata: (Va, u64)) -> V
     let size = pdata.1.min(MAX_EH_FRAME as u64) as usize;
     let code = src.code_ranges();
     let is_code = |va: u64| code.iter().any(|(s, n)| va >= s.get() && va < s.get().saturating_add(*n));
+    let isa = n0xis_sources::pe_isa(src, image_base);
     // One function per root entry, its continuations as parts
     // ([`n0xis_sources::read_unwind_table`]): a continuation carries no handler
     // data of its own, and it is no function.
-    let Ok(table) = n0xis_sources::read_unwind_table(src, image_base, pdata.0, size, n0xis_sources::pe_isa(src, image_base)) else {
+    let Ok(table) = n0xis_sources::read_unwind_table(src, image_base, pdata.0, size, isa) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -551,9 +620,20 @@ pub fn scan_pdata(src: &dyn MemorySource, image_base: Va, pdata: (Va, u64)) -> V
         if let Some(data) = handler.filter(|_| regions.is_empty()) {
             regions = gcc_regions(src, Va(image_base.get().saturating_add(data)), start, &within, &is_code);
         }
-        out.push(EhFunction { start, end, detached, regions });
+        let begins_in_a_frame = isa == Isa::X64 && pe_frame_from_the_first(src, image_base, u64::from(f.unwind_rva()));
+        out.push(EhFunction { start, end, detached, begins_in_a_frame, regions });
     }
     out
+}
+
+/// Whether the `UNWIND_INFO` at `unwind_rva` states a frame and no instructions that make it:
+/// a prologue of no bytes, and codes for it. (`UWOP_PUSH_MACHFRAME` first is what the
+/// processor pushed for an interrupt's handler, which is a function.)
+pub(crate) fn pe_frame_from_the_first(src: &dyn MemorySource, image_base: Va, unwind_rva: u64) -> bool {
+    const PUSH_MACHFRAME: u8 = 10;
+    let Ok(head) = src.read(Va(image_base.get().saturating_add(unwind_rva)), 6) else { return false };
+    let &[ver_flags, prolog, count, _frame, _at, op] = head.as_slice() else { return false };
+    matches!(ver_flags & 7, 1 | 2) && (ver_flags >> 3) & UNW_FLAG_CHAININFO == 0 && prolog == 0 && count > 0 && op & 0xf != PUSH_MACHFRAME
 }
 
 /// Where the private data of an `UNWIND_INFO`'s handler begins, as an RVA, if it has one.
@@ -1047,12 +1127,30 @@ mod tests {
         assert_eq!(landing_pads(&fns).into_iter().collect::<Vec<_>>(), vec![0x40d0]);
     }
 
+    /// Under a CIE that says `rsp + 8`, as every x86-64 function begins. A part placed apart
+    /// begins with its function's frame: at its first byte, or past the `nop` gcc puts before
+    /// a landing pad. A `push` is one byte long too, and makes the frame it is said to.
+    #[test]
+    fn a_frame_at_the_first_instruction_is_no_functions() {
+        let cie = Cie { fde_enc: 0, lsda_enc: 0, has_z: true, code_align: 1, signal: false, cfa: Some((7, 8)) };
+        let read = |program: &[u8], nop| begins_in_a_frame(Cur::new(program, ByteOrder::Little), cie, || nop);
+        assert!(read(&[0x0e, 0x50, 0x83, 0x07, 0x41, 0x0e, 0x08], false), "def_cfa_offset 80; offset rbx");
+        assert!(read(&[0x0c, 0x06, 0x10], false), "def_cfa rbp, 16");
+        assert!(read(&[0x41, 0x0e, 0xf0, 0x06, 0x83, 0x07], true), "nop, and the frame");
+        assert!(!read(&[0x41, 0x0e, 0x10, 0x86, 0x02], false), "push rbp");
+        assert!(!read(&[0x44, 0x0e, 0x50], true), "sub rsp, 72");
+        assert!(!read(&[0x0c, 0x07, 0x08, 0x44, 0x0e, 0x50], false), "the entry's own, said again");
+        assert!(!read(&[], false));
+        let of_the_kernel = Cie { signal: true, ..cie };
+        assert!(!begins_in_a_frame(Cur::new(&[0x0e, 0x50], ByteOrder::Little), of_the_kernel, || false), "`__restore_rt`");
+    }
+
     /// Where arguments are on the stack for a call: from the instruction the program says
     /// so at to the one where it says there are none. Written as gcc writes it (an advance
     /// of one byte, of a word, `args_size`, `def_cfa_offset`, `offset`).
     #[test]
     fn the_unwind_program_says_where_arguments_are_pushed() {
-        let cie = Cie { fde_enc: 0, lsda_enc: 0, has_z: true, code_align: 1 };
+        let cie = Cie { fde_enc: 0, lsda_enc: 0, has_z: true, code_align: 1, signal: false, cfa: None };
         let read = |program: &[u8]| pushed_arguments(Cur::new(program, ByteOrder::Little), cie, 0x1000, 0x1100, |_| 0);
         assert_eq!(read(&[0x41, 0x0e, 0x10, 0x86, 0x02, 0x02, 0x20, 0x2e, 0x10, 0x48, 0x2e, 0x00, 0x00]), Some(vec![(0x1021, 0x1029)]));
         assert_eq!(read(&[0x44, 0x2e, 0x08, 0x44, 0x2e, 0x10]), Some(vec![(0x1004, 0x1100)]), "to the end of the function");
@@ -1099,5 +1197,20 @@ mod tests {
         assert_eq!(c.encoded(0x10 | 0x0b, 0x1000), Some(0x1000 + 0x4433_2211));
         let mut c = Cur::new(&[0x11, 0x22, 0x33, 0x44], ByteOrder::Big);
         assert_eq!(c.encoded(0x10 | 0x0b, 0x1000), Some(0x1000 + 0x1122_3344), "sdata4 in the cursor's order");
+    }
+
+    /// `UNWIND_INFO` of a prologue of no bytes that has made a frame, and the ones that are
+    /// a function's: a prologue with bytes, no codes, and what the processor pushed.
+    #[test]
+    fn a_prologue_of_no_bytes_makes_no_frame() {
+        let read = |info: [u8; 6]| {
+            let source = n0xis_sources::Snapshot::builder().region(Va(0x1000), info.to_vec()).build();
+            pe_frame_from_the_first(&source, Va(0), 0x1000)
+        };
+        assert!(read([1, 0, 2, 0, 0, 0x62]), "UWOP_ALLOC_SMALL at 0");
+        assert!(!read([1, 4, 1, 0, 4, 0x62]), "a prologue of four bytes");
+        assert!(!read([1, 0, 0, 0, 0, 0]), "no frame");
+        assert!(!read([1, 0, 1, 0, 0, 0x0a]), "UWOP_PUSH_MACHFRAME");
+        assert!(!read([0x21, 0, 2, 0, 0, 0x62]), "a continuation of another entry");
     }
 }

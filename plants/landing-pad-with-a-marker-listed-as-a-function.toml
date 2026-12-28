@@ -1,0 +1,6 @@
+why = "In code built with marks for indirect jumps each place an exception comes to is listed as a function, one more start inside another."
+package = "n0xis-core"
+target = "lib"
+test = "discover::tests::a_marker_an_exception_comes_to_is_not_an_entry"
+message = "left: [4096, 4128]"
+breaks = ["crates/n0xis-core/src/discover.rs: DiscoverPass::run"]

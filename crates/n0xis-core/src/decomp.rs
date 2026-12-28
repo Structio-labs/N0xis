@@ -216,6 +216,7 @@ impl Pass for DecompPass {
 
     fn run(&self, ctx: &Ctx, mut input: DecompInput) -> Result<PseudoFunction, CoreError> {
         let cfg = crate::pointer_tail::with_tail_calls_through_pointers(ctx, input.cfg)?;
+        let cfg = crate::pointer_tail::with_conditional_tail_calls(ctx, cfg)?;
         let cfg = crate::landing_pad::with_an_entry_of_their_own(ctx, cfg);
         let cfg = crate::coalesce::with_an_entry_of_its_own(cfg);
 

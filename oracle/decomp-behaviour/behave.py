@@ -2,7 +2,7 @@
 """Behaviour: each body the engine prints, compiled with one prelude, run against the original on generated inputs.
 
 Usage: behave.py ENGINE OUTDIR [--only SET]
-`--only muldiv` (or `callargs`, `atomics`, `lanes`, `shapes`, `alloca`) runs one set outside the default run instead (`ONLY` below).
+`--only muldiv` (or `callargs`, `atomics`, `lanes`, `shapes`, `alloca`, `apart`) runs one set outside the default run instead (`ONLY` below).
 Builds the libraries, asks ENGINE for every function of each (`function discover`, then one `decomp pseudo` per start,
 each under `ulimit -v 4194304` in a project of its own), and prints the counts per set. Everything goes under OUTDIR:
 results.json, functions.tsv (one line per function per build, what `report.py` reads), lib/, bodies/, runs/.
@@ -48,10 +48,12 @@ HELD = {  # kinds, source return bits (0 void), returns a string
     "h_satadd": ("vv", 32), "h_toupper": ("c", 8), "h_ispow2": ("v", 32), "h_bswap": ("v", 64), "h_count_eq": ("Bnc", 32), "h_fill16": ("bnc", 0), "h_collatz": ("v", 64), "h_call3": ("vv", 32), "h_call_loop": ("v", 32), "h_table": ("v", 32), "h_name": ("n", 64),
     "mf_branch": ("vv", 64), "mf_signed": ("vvv", 64), "mf_three": ("vvv", 64), "mf_select": ("vvv", 64), "mf_twice": ("vvv", 64), "mf_loop": ("vv", 64), "mf_overwritten": ("bv", 64), "mf_strcmp": ("ss", 64), "mf_borrow": ("vvv", 64), "pf_two_names": ("vv", 64), "pf_part": ("v", 64), "pf_indexed": ("vv", 64), "sl_refused": ("s", 64), "sl_nested": ("sv", 64), "po_wide": ("b", 64), "po_halves": ("vv", 64), "po_astride": ("vv", 64), "po_filled": ("vv", 64), "po_first_filled": ("vv", 64), "po_by_fields": ("vv", 64), "po_first_byte": ("vv", 64), "po_by_index": ("vv", 64), "po_by_address": ("vv", 64),
     "ln_int_d": ("bv", 0), "ln_long_d": ("bv", 0), "ln_int_f": ("bv", 0), "ln_vex_int_d": ("bv", 0), "ln_vex_int_f": ("bv", 0), "ln_widen": ("b", 0), "ln_narrow": ("b", 0), "ln_root_d": ("b", 0), "ln_root_f": ("b", 0), "ln_sum_d": ("b", 0), "ln_sum_f": ("b", 0), "ln_move_d": ("b", 0), "ln_move_f": ("b", 0), "ln_move_q": ("b", 0), "ln_upper": ("bv", 64), "ln_low": ("bv", 64), "ln_alone": ("bv", 0), "ln_loaded": ("bv", 0), "ln_loop": ("bv", 0), "ln_choice": ("bv", 0),
+    "ap_note": ("vv", 64), "ap_step": ("vv", 64), "ap_other": ("vv", 64), "ap_loop": ("bnv", 64), "ap_leaves": ("bnv", 64), "ap_early": ("vvv", 64), "ap_early_back": ("vv", 64),
+    "ap_two_ways": ("bnv", 64), "ap_cases": ("vv", 64), "ap_keeps": ("vvv", 64), "ap_calls": ("vv", 64),
     "al_mix": ("bn", 64), "al_fill": ("bnv", 0), "al_one": ("n", 64), "al_array": ("n", 64), "al_many_pages": ("n", 64), "al_beside": ("nv", 64), "al_two": ("nn", 64), "al_one_way": ("nv", 64),
     "al_in_a_loop": ("nv", 64), "al_passed_on_the_stack": ("nv", 64), "al_reversed": ("bn", 64), "al_of_known_size": ("nv", 64),
     "at_xadd8": ("bv", 64), "at_xadd16": ("bv", 64), "at_xadd32": ("bv", 64), "at_xadd64": ("bv", 64), "at_xsub32": ("bv", 64), "at_add_new32": ("bv", 64), "at_add_only32": ("bv", 0), "at_release": ("b", 64), "at_swap8": ("bv", 64), "at_swap32": ("bv", 64), "at_swap64": ("bv", 64), "at_store32": ("bv", 0), "at_store_then_swap": ("bv", 64), "at_cas32": ("bvv", 64), "at_cas64": ("bvv", 64), "at_cas_seen32": ("bvv", 64), "at_cas_found32": ("bv", 64), "at_mul32": ("bv", 64), "at_max64": ("bv", 64), "at_and32": ("bv", 64), "at_or_test64": ("bv", 64), "at_xor8": ("bv", 64), "at_nand16": ("bv", 64)}
-SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c", "shapes": ORACLE + "/shapes.c", "alloca": ORACLE + "/alloca.c"}
+SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c", "shapes": ORACLE + "/shapes.c", "alloca": ORACLE + "/alloca.c", "apart": ORACLE + "/apart.c"}
 LIBS = [("emu", "gcc", "-O1"), ("emu_fp", "gcc", "-O1"), ("emu_calls", "gcc", "-O1"), ("emu_switch", "gcc", "-O1"), ("emu_simd", "gcc", "-O1"),
         ("emu", "gcc", "-O2"), ("emu_fp", "gcc", "-O2"), ("emu_calls", "gcc", "-O2"), ("emu_switch", "gcc", "-O2"), ("emu_simd", "gcc", "-O2"),
         ("heldout", "gcc", "-O1"), ("heldout", "gcc", "-O2"), ("heldout", "clang", "-O2"), ("emu", "clang", "-O2"), ("emu_switch", "clang", "-O2"), ("emu_calls", "clang", "-O2")]
@@ -60,6 +62,8 @@ LIBS = [("emu", "gcc", "-O1"), ("emu_fp", "gcc", "-O1"), ("emu_calls", "gcc", "-
 ONLY = {s: [(s, c, o) for c in ("gcc", "clang") for o in ("-O1", "-O2")] for s in ("muldiv", "callargs", "atomics", "lanes", "shapes")}
 # How a block is taken depends on the flag, and gcc -O0 works the size out with a division.
 ONLY["alloca"] = [("alloca", c, o + p) for c in ("gcc", "clang") for o in ("-O0", "-O2") for p in (" -fno-stack-clash-protection", " -fstack-clash-protection")]
+# gcc places parts of a function apart from -O2 on.
+ONLY["apart"] = [("apart", c, o) for c in ("gcc", "clang") for o in ("-O2", "-O3")]
 
 def libname(s, c, o):
     return f"{s}.{c}{o}".replace(" ", "")
@@ -732,7 +736,7 @@ def jobs(outdir, discovered):
         for fn, sig in source_fns(SRC[s]).items():
             # Without its row a function that takes a buffer is called with numbers: the
             # source and any printed body fail alike, and that counts as the same.
-            if s in ("atomics", "lanes", "shapes", "alloca") and fn not in HELD:
+            if s in ("atomics", "lanes", "shapes", "alloca", "apart") and fn not in HELD:
                 sys.exit(f"{fn}: no row in HELD says what it takes")
             kinds, bits = HELD.get(fn, ("v" * 4, 64))
             js.append(("SRC", lib, fn, sig, SRC[s], kinds, bits, so, f"{outdir}/runs/source/{lib}/{fn}"))

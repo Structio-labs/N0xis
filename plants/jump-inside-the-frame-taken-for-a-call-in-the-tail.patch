@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/pointer_tail.rs
++++ b/crates/n0xis-core/src/pointer_tail.rs
+@@ -61,7 +61,7 @@
+     let versions = crate::callee::Versions::of(&cfg, &ssa.blocks);
+     for id in candidates {
+         let Some(end) = ssa.blocks.get(id).filter(|b| b.id == id).map(|b| b.stmts.len()) else { continue };
+-        if versions.before(id, end, sp).and_then(|v| frame.get(&v)) != Some(0) {
++        if versions.before(id, end, sp).and_then(|v| frame.get(&v)).is_none() {
+             continue;
+         }
+         let Some(jump) = cfg.blocks[id].insns.last().cloned() else { continue };

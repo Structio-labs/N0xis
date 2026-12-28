@@ -199,14 +199,15 @@ measured = "2026-11-15: the audit's fixture: flags [cut], returns {at_least: 0};
 [[claim]]
 id = "audit.discover-starts-inside"
 layer = "function discovery"
-says = "function discover lists no label of a computed goto as a function: an endbr64 inside an unwind range that jumps through a computed address is where that jump lands."
+says = "function discover lists no label of a computed goto as a function: an endbr64 inside an unwind range that jumps through a computed address is where that jump lands. Nor a landing pad the exception table states, which carries the same mark."
 oracle = "nm on the unstripped twin: sized symbols; objdump for the labels"
 test = [
   "discovery_lists_no_label_of_a_computed_goto_as_a_function",
   "a_marker_a_computed_goto_lands_on_is_not_an_entry",
+  "a_marker_an_exception_comes_to_is_not_an_entry",
 ]
 status = "verified"
-measured = "2026-11-15: the stripped static executable of the claims audit: 0 of 1 102 starts inside a sized symbol, the 24 removed exactly the 24 inside, nothing else changed; before (0891678) 24 of 1 126, every one an endbr64 at a label of printf_positional or __printf_buffer. The rule's class, counted with readelf, objdump and nm without n0xis: endbr64 strictly inside an FDE, aligned, not after a call: static executable 24 in ranges with an indirect jmp (none a symbol), 1 in a range with none (_dl_tlsdesc_undefweak, kept); the shared C library 103 and 2 (nm -D, none a symbol); a Python 3.14 runtime 6 and 0."
+measured = "2026-11-15: the stripped static executable of the claims audit: 0 of 1 102 starts inside a sized symbol, the 24 removed exactly the 24 inside, nothing else changed; before (0891678) 24 of 1 126, every one an endbr64 at a label of printf_positional or __printf_buffer. The rule's class, counted with readelf, objdump and nm without n0xis: endbr64 strictly inside an FDE, aligned, not after a call: static executable 24 in ranges with an indirect jmp (none a symbol), 1 in a range with none (_dl_tlsdesc_undefweak, kept); the shared C library 103 and 2 (nm -D, none a symbol); a Python 3.14 runtime 6 and 0. 2026-12-28, landing pads, by the exception tables: a C++ runtime 90 of 5 529 listed starts -> 0, a Qt library 249 of 14 829 -> 0, no other start gone or new."
 
 [[claim]]
 id = "audit.params-past-registers"
@@ -551,6 +552,15 @@ test = ["a_landing_pad_is_given_what_the_unwinder_brings", "a_pad_is_entered_fro
 measured = "2026-12-24, on ELF, against main without the change. Seven C++ functions, g++ and clang++, `-O0` and `-O2`, each covered call told to throw in turn, the printed page compiled and run beside the original: 0 -> 28 of 28 right. 150 functions of a 245 MB clang-built C++ ELF, against its debug information: 58 -> 54 with a wrong answer of the classes counted, none new; the four that left had dropped an argument in a pad, and each is the value the instructions before the call put there. Its 345 pads (73 functions) were marked 538 times, 34 functions with too many marks or too few; now 345, one each. Lines past the first pad that read a register nobody set: 19 -> 2 (one read against the text: the caller's value, not yet replaced at the first call). Open set, 48 images, 3 986 functions: no verdict moved, none refused. 300 functions with a `__try` in two Windows system libraries: only version numbers differ, in 8. User instructions on 49 functions: +0.8 %."
 
 [[claim]]
+id = "decomp.parts-placed-apart"
+layer = "the decompiled body"
+says = "Code of a function the compiler placed apart from it (gcc's `.cold`) is in the function's body, in an image without names too: where the unwind table states a frame at the part's first instruction, where the part's code jumps back into the function past its entry, or where the function's own exception table leads into it. A branch to another function with the frame given back is `if (…) return other(…);`. Not covered: a part entered before the function has made a frame that never comes back, which is printed as a call in the tail; what an exception thrown inside a part does; and an image with no unwind table."
+oracle = "the symbol table of the same program before it is stripped, for which code is a part and whose; the processor running the source beside the printed bodies"
+status = "verified"
+test = ["a_body_reads_the_same_without_the_names_of_its_parts", "a_part_is_listed_as_one_and_its_listing_says_so", "a_part_placed_apart_is_found_without_a_name", "a_part_that_only_an_exception_enters_is_found", "a_branch_to_another_function_is_a_call_in_the_tail", "a_frame_at_the_first_instruction_is_no_functions", "a_prologue_of_no_bytes_makes_no_frame"]
+measured = "2026-12-28. Which code is a part, against the names, in a static C++ program: 281 of 292 parts begin with a frame nothing there made, none of its 4 559 functions does. 750 random functions of five system libraries, shipped without names: the text loses a branch in 119 -> 0. Two programs and their stripped twins, six images for x86-64, i386, AArch64 and Windows: no branch lost in the 186 functions with a part, nor in 360 others but for 3 on i386, the same three with names. The source beside the printed bodies, `behave.py --only apart`: 26 -> 44 of 44."
+
+[[claim]]
 id = "decomp.call-interface"
 layer = "the decompiled body"
 says = "On x86-64 a function's own line and every call to it that names it are printed from one list, but where the line is a demangled name (`decomp.demangled-line`): the registers and the stack words its body reads before it writes them, what its name or a library's prototype declares beside that, and how wide each is. Where nothing describes the callee, what was set for the call alone is an argument and what only may be one stands in a comment at the place; a place the callee is known not to read says so."
@@ -630,7 +640,7 @@ measured = "2026-12-25, glibc 2.44: `setjmp` and `__sigsetjmp` print a parameter
 [[claim]]
 id = "decomp.run-time-frames"
 layer = "the decompiled body"
-says = "Stack a function takes by a size known only as it runs (`alloca`, an array of variable length) is `v = alloca(size)`, and what is read, stored or passed there is written from `v`. The loop that touches each page of it is not in the text, and neither is the call of a helper that does and gives back every register: the frame of a Windows function GCC built keeps its size, its slots and the arguments that were in registers."
+says = "Stack a function takes by a size known only as it runs (`alloca`, an array of variable length) is `v = alloca(size)`, and what is read, stored or passed there is written from `v`. The loop that touches each page of it is not in the text, and neither is the call of a helper that does and gives back every register: the frame of a Windows function GCC built keeps its size, its slots and the arguments that were in registers. What is written from `v` is taken to stay in the block, as a compiler's code does: assembly written by hand that reaches its fixed slots past the block's end is printed as if it did not."
 oracle = "the processor running the source beside the printed bodies"
 status = "verified"
 test = ["a_block_of_the_stack_is_one_statement", "a_block_taken_after_a_probe_is_one_statement", "a_large_frame_is_a_frame_whoever_touches_its_pages", "a_function_that_gives_a_register_back_changed_is_no_probe"]

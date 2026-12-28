@@ -1,0 +1,6 @@
+why = "A function that is called is read with the exception table of the one that calls it, and takes in that one's landing pads and what they lead to: every callee of a function that catches holds its caller."
+package = "n0xis-core"
+target = "lib"
+test = "ir::tests::a_part_that_only_an_exception_enters_is_found"
+message = "left: 1"
+breaks = ["crates/n0xis-core/src/ir.rs: fold_parts_entered"]

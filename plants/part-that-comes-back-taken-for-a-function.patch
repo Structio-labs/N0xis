@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -514,7 +514,7 @@
+ fn part_entered_at(ctx: &Ctx, parent: Option<&str>, at: Va, of: (Va, &BTreeSet<u64>)) -> Option<(Va, u64)> {
+     if let Some(f) = ctx.function_holding(at).filter(|f| f.start != of.0) {
+         let size = f.end.0.saturating_sub(f.start.0);
+-        if size > 0 && (f.is_a_part() || comes_back(ctx, f.start, size, of)) {
++        if size > 0 && (f.is_a_part() && comes_back(ctx, f.start, size, of)) {
+             return Some((f.start, size));
+         }
+     }

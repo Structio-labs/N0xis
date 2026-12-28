@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/origin.rs
++++ b/crates/n0xis-core/src/origin.rs
+@@ -62,7 +62,7 @@
+     /// The function an unwind table states, with its parts apart.
+     pub fn of_unwind(f: &crate::EhFunction, by: StatedBy) -> Self {
+         let pads = pads_of(f.regions.iter().map(|r| r.landing_pad).collect());
+-        StatedFunction { start: f.start, end: f.end, detached: f.detached.clone(), a_part: f.begins_in_a_frame, pads, stated_by: Sources::one(by) }
++        StatedFunction { start: f.start, end: f.end, detached: f.detached.clone(), a_part: false, pads, stated_by: Sources::one(by) }
+     }
+ 
+     /// The parts of this function that do not continue `[start, end)`, in

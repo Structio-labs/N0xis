@@ -1359,6 +1359,7 @@ mod tests {
             start: Va(0x1000),
             end: Va(0x1030),
             detached: vec![n0xis_sources::FunctionPart { start: Va(0x1100), end: Va(0x1110) }],
+            begins_in_a_frame: false,
             regions: Vec::new(),
         };
         let functions = vec![crate::StatedFunction::of_unwind(&f, crate::origin::StatedBy::EhFrame)];

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ir.rs
++++ b/crates/n0xis-core/src/ir.rs
+@@ -476,7 +476,7 @@
+     // read in the same context, none of the ranges is its own.
+     let extent = start.0..instrs.last().map_or(start.0, |i| i.va.0 + u64::from(i.len));
+     let of_this = |va: Va| extent.contains(&va.0) || stated.is_some_and(|f| f.holds(va));
+-    let own = ctx.eh.unwrap_or(&[]).iter().filter(|r| r.entered == crate::PadEntry::WithTheException && of_this(r.try_start));
++    let own = ctx.eh.unwrap_or(&[]).iter().filter(|r| r.entered == crate::PadEntry::WithTheException && (of_this(r.try_start) || r.try_end > r.try_start));
+     let of_pads: Vec<(Va, u64)> = own
+         .map(|r| r.landing_pad)
+         .filter_map(|pad| ctx.function_holding(pad))

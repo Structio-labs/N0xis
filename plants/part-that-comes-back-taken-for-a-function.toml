@@ -1,0 +1,6 @@
+why = "A part that is entered before its function has a frame, and goes back into it, is called as a function, and the code it goes back to runs a second time or not at all in the text."
+package = "n0xis-core"
+target = "lib"
+test = "ir::tests::a_part_placed_apart_is_found_without_a_name"
+message = "left: 0"
+breaks = ["crates/n0xis-core/src/ir.rs: part_entered_at"]

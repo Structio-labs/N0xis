@@ -56,6 +56,12 @@ pub struct FunctionCandidate {
     /// whose table splits a function apart.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub detached: Vec<n0xis_sources::FunctionPart>,
+    /// This is no function: the image's unwind table states a frame at its first
+    /// instruction ([`crate::StatedFunction::is_a_part`]), so it is a part of one, placed
+    /// apart from it, that a jump or an exception enters. Listed, for the table lists it
+    /// like the functions and does not say whose it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub part_of_a_function: bool,
 }
 
 /// Authoritative function discovery from the PE exception directory (the
@@ -122,6 +128,7 @@ pub fn discover_pdata(source: &dyn MemorySource, module_base: Va) -> Result<Vec<
             end: Some(f.contiguous_end()),
             index: None,
             detached: f.detached(),
+            part_of_a_function: isa == n0xis_sources::Isa::X64 && crate::eh::pe_frame_from_the_first(source, module_base, u64::from(f.unwind_rva())),
         })
         .collect())
 }
@@ -650,6 +657,7 @@ impl Discovered {
                 end,
                 index: function_index(ctx, va),
                 detached: entry.stated_end.as_ref().map(|s| s.detached.clone()).unwrap_or_default(),
+                part_of_a_function: ctx.function_holding(va).is_some_and(|f| f.start == va && f.is_a_part()),
             });
         }
         DiscoverArtifact {
@@ -916,8 +924,14 @@ pub fn discover_entries(ctx: &Ctx, start: Va, size: usize) -> Result<Discovered,
             // of the unstripped twin; on the shared C library and a Python
             // runtime, 103 and 6 markers in such ranges, none a symbol's
             // start).
+            //
+            // Nor where the range's exception table has a landing pad: the unwinder
+            // comes to it by an indirect jump, and the compiler marks it. (A C++
+            // runtime and a Qt library built with the marks: 90 and 249 pads listed
+            // as functions, all but none of their starts inside a stated range.)
+            let a_pad = ctx.function_holding(Va(va)).is_some_and(|f| f.has_a_pad_at(Va(va)));
             let inside = |(from, end): (u64, u64)| {
-                marker && after_a_call(from, va) != Some(true) && computed.get(&(from, end)) != Some(&true)
+                marker && !a_pad && after_a_call(from, va) != Some(true) && computed.get(&(from, end)) != Some(&true)
             };
             let entry = match (part_around(va), declared_around(va)) {
                 (Some(range), _) => range.0 != va && inside(range),
@@ -1272,6 +1286,26 @@ mod tests {
             .run(&ctx, DiscoverInput { start: Va(0x1000), size: 64, limit: 100, offset: 0 })
             .unwrap();
         assert_eq!(art.functions.iter().map(|f| f.va).collect::<Vec<_>>(), vec![Va(0x1000)], "the label is not a function");
+    }
+
+    #[test]
+    fn a_marker_an_exception_comes_to_is_not_an_entry() {
+        let mut code = vec![0xF3, 0x0F, 0x1E, 0xFA]; // 0x1000 endbr64, the stated start
+        code.resize(0x20, 0x90);
+        code.extend_from_slice(&[0xF3, 0x0F, 0x1E, 0xFA]); // 0x1020 endbr64
+        code.resize(0x40, 0x90);
+        let snap = Snapshot::builder().region(Va(0x1000), code).build();
+        let arch = X64::new();
+        let starts = |regions: Vec<crate::EhRegion>| {
+            let f = crate::EhFunction { start: Va(0x1000), end: Va(0x1040), detached: Vec::new(), begins_in_a_frame: false, regions };
+            let stated = [StatedFunction::of_unwind(&f, crate::StatedBy::EhFrame)];
+            let ctx = Ctx::new(&snap, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let art = DiscoverPass.run(&ctx, DiscoverInput { start: Va(0x1000), size: 64, limit: 100, offset: 0 }).unwrap();
+            art.functions.iter().map(|f| f.va.0).collect::<Vec<_>>()
+        };
+        let pad = crate::EhRegion { try_start: Va(0x1008), try_end: Va(0x100d), landing_pad: Va(0x1020), pushed_arguments: false, entered: crate::PadEntry::WithTheException };
+        assert_eq!(starts(vec![pad]), [0x1000]);
+        assert_eq!(starts(Vec::new()), [0x1000, 0x1020], "with no table the marker is an entry");
     }
 
     #[test]

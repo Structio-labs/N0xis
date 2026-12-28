@@ -395,13 +395,11 @@ impl CfgPass {
             (false, _) => (decode_stream(ctx, &bytes, input.start, limit), GraphEnd::NotAsked),
         };
 
-        // Fold in any `.cold` partition the compiler split out of this function
-        // (`-freorder-blocks-and-partition`, on at gcc `-O2`). Its address is
-        // unrelated to the primary range's — routinely *below* it — so the
-        // forward decode window never sees it, and a branch into it would read
-        // as a tail call into a separate function, leaving a dispatch block's
-        // conditional branch with no in-function successor.
-        let instrs = fold_cold_partitions(ctx, input.start, instrs);
+        // The parts of this function placed elsewhere and entered by its jumps. Their
+        // addresses are unrelated to the primary range's, routinely *below* it, so the
+        // forward decode window never sees them, and a branch into one would leave the
+        // function: a dispatch block's conditional branch with no successor in it.
+        let instrs = fold_parts_entered(ctx, input.start, instrs);
         // And every part the unwind table states for it apart from its first
         // range: the same shape, stated by the image rather than recognized by
         // a name, so it needs no symbol table.
@@ -458,87 +456,93 @@ fn decode_stream(ctx: &Ctx, bytes: &[u8], va: Va, max: usize) -> Vec<DecodedInsn
     out
 }
 
-/// Fold in any `.cold` partition the compiler split out of the function at
-/// `start`, so `build` sees one **discontiguous** function rather than a
-/// spurious tail call into a separate one.
+/// Fold in the parts the compiler split out of the function at `start` and placed elsewhere,
+/// so `build` sees one **discontiguous** function rather than a jump out of it.
 ///
-/// gcc's `-freorder-blocks-and-partition` (default at `-O2`) moves a function's
-/// unlikely blocks — a switch's default case, an error path — into
-/// `.text.unlikely` under the symbol `<parent>.cold`, reached only by a branch
-/// from the parent and never called. The signal that identifies it is exactly
-/// that symbol name: a direct branch whose target is named `<parent>.cold` (or
-/// `<parent>.cold.N`) lands on this function's own cold partition, not on a
-/// separate function. Each such partition is decoded (its extent is the
-/// symbol's own `st_size`) and appended after the primary range, keeping the
-/// entry — the instruction at `start` — first, which the whole stack downstream
-/// requires (the entry is block index 0 and id 0).
-///
-/// **Requires a symbol table.** Without one (a stripped image) a cold partition
-/// cannot be told from a genuinely separate function, so nothing is folded and
-/// the split stands — the safe refusal rather than a heuristic that might weld
-/// two real functions together.
-fn fold_cold_partitions(ctx: &Ctx, start: Va, mut instrs: Vec<DecodedInsn>) -> Vec<DecodedInsn> {
-    let Some(syms) = ctx.symbols else { return instrs };
-    let parent = match syms.symbol_at(start) {
-        Some(s) if !s.name.is_empty() => s.name,
-        _ => return instrs,
-    };
-    // `<parent>.cold` and `<parent>.cold.N` (gcc numbers partitions when a
-    // function is split more than once), but not an unrelated `<parent>foo`.
-    let is_cold_of_parent = |name: &str| {
-        name.strip_prefix(parent.as_str())
-            .and_then(|rest| rest.strip_prefix(".cold"))
-            .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
-    };
+/// gcc's `-freorder-blocks-and-partition` (default at `-O2`) moves a function's unlikely
+/// blocks, a switch's default case, an error path, what a `catch` does, away from it. A part
+/// is reached by a jump of its function, or by an exception, and by nothing else
+/// ([`part_entered_at`]). Each is decoded to its stated end and appended after the primary
+/// range, keeping the entry, the instruction at `start`, first, which the whole stack
+/// downstream requires (the entry is block index 0 and id 0).
+fn fold_parts_entered(ctx: &Ctx, start: Va, mut instrs: Vec<DecodedInsn>) -> Vec<DecodedInsn> {
+    // Code asked about from its middle is no function, and has no parts.
+    let stated = ctx.function_holding(start);
+    if stated.is_some_and(|f| f.start != start) {
+        return instrs;
+    }
+    let parent = ctx.symbols.and_then(|s| s.symbol_at(start)).map(|s| s.name).filter(|n| !n.is_empty());
+    // The table of the context is the one of the function asked about. For one it calls,
+    // read in the same context, none of the ranges is its own.
+    let extent = start.0..instrs.last().map_or(start.0, |i| i.va.0 + u64::from(i.len));
+    let of_this = |va: Va| extent.contains(&va.0) || stated.is_some_and(|f| f.holds(va));
+    let own = ctx.eh.unwrap_or(&[]).iter().filter(|r| r.entered == crate::PadEntry::WithTheException && of_this(r.try_start));
+    let of_pads: Vec<(Va, u64)> = own
+        .map(|r| r.landing_pad)
+        .filter_map(|pad| ctx.function_holding(pad))
+        .filter(|f| f.start != start && f.start < f.end)
+        .map(|f| (f.start, f.end.0 - f.start.0))
+        .collect();
 
-    // Addresses already decoded, so a partition is folded at most once and a
-    // branch back into the primary range is not mistaken for a new partition.
-    let mut present: std::collections::BTreeSet<u64> = instrs.iter().map(|i| i.va.0).collect();
-
-    // A cold partition can branch to another cold partition, so iterate to a
-    // fixpoint. Bounded: each round folds a partition whose start was not yet
-    // present, and there are finitely many symbols.
+    // Addresses already decoded, or found to begin no part: each is looked at once, and a
+    // branch back into the primary range is not mistaken for a new part.
+    let mut seen: BTreeSet<u64> = instrs.iter().map(|i| i.va.0).collect();
+    let mut from = 0;
+    let mut parts = of_pads;
+    // A part can jump into another, so what a part brings is looked at too.
     loop {
-        let mut next_cold: Option<(Va, u64)> = None;
-        for ins in &instrs {
-            if !matches!(ins.kind, InsnKind::Jump | InsnKind::CondJump) {
+        let jumps = instrs[from..].iter().filter(|i| matches!(i.kind, InsnKind::Jump | InsnKind::CondJump)).filter_map(|i| i.target);
+        parts.extend(jumps.filter(|t| !seen.contains(&t.0)).filter_map(|t| part_entered_at(ctx, parent.as_deref(), t, (start, &seen))));
+        from = instrs.len();
+        for (at, size) in std::mem::take(&mut parts) {
+            // Never size a read from a stated length unbounded (the OOM rule).
+            let Ok(bytes) = ctx.source.read(at, (size as usize).min(MAX_DECLARED_EXTENT)) else { continue };
+            if seen.contains(&at.0) {
                 continue;
             }
-            let Some(t) = ins.target else { continue };
-            if present.contains(&t.0) {
-                continue;
-            }
-            let names_cold_partition =
-                syms.symbol_at(t).is_some_and(|s| s.va == t && is_cold_of_parent(&s.name));
-            if !names_cold_partition {
-                continue;
-            }
-            let Some(size) = syms.symbol_size(t).filter(|n| *n > 0) else {
-                // A cold partition with no stated extent cannot be bounded
-                // safely; leave the branch as it was rather than guess a length.
-                present.insert(t.0);
-                continue;
-            };
-            next_cold = Some((t, size));
-            break;
+            let end = at.0 + bytes.len() as u64;
+            let part = decode_stream(ctx, &bytes, at, bytes.len().max(DEFAULT_MAX_INSNS));
+            instrs.extend(part.into_iter().filter(|i| i.va.0 < end && seen.insert(i.va.0)));
         }
-        let Some((cold_start, size)) = next_cold else { break };
-        // Never size a read from a stated length unbounded (the OOM rule).
-        let cap = (size as usize).min(MAX_DECLARED_EXTENT);
-        let Ok(bytes) = ctx.source.read(cold_start, cap) else {
-            present.insert(cold_start.0); // do not spin on an unreadable partition
-            continue;
-        };
-        let end = cold_start.0 + bytes.len() as u64;
-        let cold = decode_stream(ctx, &bytes, cold_start, DEFAULT_MAX_INSNS);
-        for c in cold {
-            if c.va.0 < end {
-                present.insert(c.va.0);
-                instrs.push(c);
-            }
+        if instrs.len() == from {
+            return instrs;
         }
     }
-    instrs
+}
+
+/// The part of the function `of` (its entry, and the addresses of its instructions) that a
+/// jump of it to `at` enters, as its first address and length, where `at` is in one:
+/// - the unwind table states a frame at the part's first instruction, which nothing there
+///   has made ([`crate::StatedFunction::is_a_part`]);
+/// - or the code the table states there jumps back into the function, past its entry;
+/// - or a symbol names it so, `<parent>.cold` or `<parent>.cold.N` (gcc numbers them when a
+///   function is split more than once).
+///
+/// Without any of them it cannot be told from a function of its own, and the jump stands as
+/// one that leaves: a part entered before the function has made a frame, that never comes
+/// back, in an image without names.
+fn part_entered_at(ctx: &Ctx, parent: Option<&str>, at: Va, of: (Va, &BTreeSet<u64>)) -> Option<(Va, u64)> {
+    if let Some(f) = ctx.function_holding(at).filter(|f| f.start != of.0) {
+        let size = f.end.0.saturating_sub(f.start.0);
+        if size > 0 && (f.is_a_part() || comes_back(ctx, f.start, size, of)) {
+            return Some((f.start, size));
+        }
+    }
+    let syms = ctx.symbols?;
+    let name = syms.symbol_at(at).filter(|s| s.va == at)?.name;
+    let of_parent = name.strip_prefix(parent?)?.strip_prefix(".cold")?;
+    // One with no stated extent cannot be bounded: the jump stays as it was.
+    let size = if of_parent.is_empty() || of_parent.starts_with('.') { syms.symbol_size(at)? } else { 0 };
+    (size > 0).then_some((at, size))
+}
+
+/// Whether the code of `size` bytes at `part` jumps to an instruction of the function `of`
+/// that is not its entry.
+fn comes_back(ctx: &Ctx, part: Va, size: u64, (entry, instrs): (Va, &BTreeSet<u64>)) -> bool {
+    let Ok(bytes) = ctx.source.read(part, (size as usize).min(MAX_DECLARED_EXTENT)) else { return false };
+    let decoded = decode_stream(ctx, &bytes, part, bytes.len().max(DEFAULT_MAX_INSNS));
+    let mut jumps = decoded.iter().filter(|i| matches!(i.kind, InsnKind::Jump | InsnKind::CondJump)).filter_map(|i| i.target);
+    jumps.any(|t| t != entry && instrs.contains(&t.0))
 }
 
 /// Fold in every part of the function at `start` that the image's unwind table
@@ -2458,5 +2462,56 @@ mod tests {
         };
         let (few, many) = (bytes_read(16), bytes_read(64));
         assert!(many < 6 * few, "four times the tables, read {few} bytes of and then {many}");
+    }
+
+    /// `f` at 0x1000 in an image without names, and code of another entry of its unwind
+    /// table at 0x800 that a branch of it goes to. The body goes on there, wherever in it the
+    /// branch lands, when the table states a frame at that entry's start or its code comes
+    /// back into `f`; else it is a function, and the branch leaves.
+    #[test]
+    fn a_part_placed_apart_is_found_without_a_name() {
+        // 1000: test edi,edi; js T; xor eax,eax; ret
+        let f = |to: u64| [&[0x85, 0xff, 0x0f, 0x88][..], &((to as i64 - 0x1008) as i32).to_le_bytes(), &[0x31, 0xc0, 0xc3]].concat();
+        let blocks_in_the_part = |to: u64, part: &[u8], begins_in_a_frame: bool| {
+            let source = Snapshot::builder().region(Va(0x800), part.to_vec()).region(Va(0x1000), f(to)).build();
+            let entry = |start: u64, len: usize, begins_in_a_frame| {
+                let f = crate::EhFunction { start: Va(start), end: Va(start + len as u64), detached: Vec::new(), begins_in_a_frame, regions: Vec::new() };
+                crate::StatedFunction::of_unwind(&f, crate::StatedBy::EhFrame)
+            };
+            let stated = [entry(0x800, part.len(), begins_in_a_frame), entry(0x1000, f(to).len(), false)];
+            let arch = X64::new();
+            let ctx = Ctx::new(&source, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+            let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 64)).expect("a graph");
+            assert_eq!(cfg.blocks[0].start, Va(0x1000), "the entry is first");
+            cfg.blocks.iter().filter(|b| b.start.0 < 0x1000).count()
+        };
+        let returns = [0x90, 0xb8, 1, 0, 0, 0, 0xc3]; // nop; mov eax,1; ret
+        assert_eq!(blocks_in_the_part(0x800, &returns, true), 1);
+        assert_eq!(blocks_in_the_part(0x801, &returns, true), 2, "the branch lands past its first byte");
+        assert_eq!(blocks_in_the_part(0x800, &returns, false), 0, "a function");
+        // mov eax,1; jmp 0x100a, the `ret`.
+        let back = [&[0xb8, 1, 0, 0, 0, 0xe9][..], &(0x100a_i32 - 0x80a).to_le_bytes()].concat();
+        assert_eq!(blocks_in_the_part(0x800, &back, false), 1);
+        // jmp 0x1000: a call of `f` in the tail of another function.
+        let calls = [&[0xe9][..], &(0x1000_i32 - 0x805).to_le_bytes()].concat();
+        assert_eq!(blocks_in_the_part(0x800, &calls, false), 0);
+    }
+
+    /// A landing pad in another entry's code is this function's all the same: the function's
+    /// own table says its exceptions go there.
+    #[test]
+    fn a_part_that_only_an_exception_enters_is_found() {
+        // 1000: sub rsp,8; call 0x2000; add rsp,8; ret    800: nop; mov rdi,rax; ud2
+        let code = [0x48, 0x83, 0xec, 8, 0xe8, 0xf7, 0x0f, 0, 0, 0x48, 0x83, 0xc4, 8, 0xc3];
+        let source = Snapshot::builder().region(Va(0x800), vec![0x90, 0x48, 0x89, 0xc7, 0x0f, 0x0b]).region(Va(0x1000), code.to_vec()).build();
+        let stated = [(0x800, 0x806), (0x1000, 0x100e)].map(|(s, e)| crate::StatedFunction::new(Va(s), Va(e), crate::StatedBy::EhFrame));
+        let region = crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1009), landing_pad: Va(0x801), pushed_arguments: false, entered: crate::PadEntry::WithTheException };
+        let arch = X64::new();
+        let ctx = Ctx::new(&source, &arch).with_stated_functions(&stated, n0xis_sources::StartCoverage::Some);
+        let pads = |eh: &[crate::EhRegion]| CfgPass.run(&ctx.with_eh(eh), CfgInput::new(Va(0x1000), 64)).expect("a graph").blocks.iter().filter(|b| b.start == Va(0x801)).count();
+        assert_eq!((pads(std::slice::from_ref(&region)), pads(&[])), (1, 0));
+        // The table of the function that calls this one, read in its context.
+        let of_a_caller = crate::EhRegion { try_start: Va(0x3000), try_end: Va(0x3005), ..region };
+        assert_eq!(pads(&[of_a_caller]), 0);
     }
 }

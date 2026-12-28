@@ -47,23 +47,39 @@ pub struct StatedFunction {
     /// which takes a function the table's reader built from a root entry, can
     /// state any.
     detached: Vec<n0xis_sources::FunctionPart>,
+    /// [`crate::EhFunction::begins_in_a_frame`]: a part of some function, and none itself.
+    a_part: bool,
+    /// Where an exception enters it, in address order.
+    pads: Vec<Va>,
     pub stated_by: Sources<StatedBy>,
 }
 
 impl StatedFunction {
     pub fn new(start: Va, end: Va, by: StatedBy) -> Self {
-        StatedFunction { start, end, detached: Vec::new(), stated_by: Sources::one(by) }
+        StatedFunction { start, end, detached: Vec::new(), a_part: false, pads: Vec::new(), stated_by: Sources::one(by) }
     }
 
     /// The function an unwind table states, with its parts apart.
     pub fn of_unwind(f: &crate::EhFunction, by: StatedBy) -> Self {
-        StatedFunction { start: f.start, end: f.end, detached: f.detached.clone(), stated_by: Sources::one(by) }
+        let pads = pads_of(f.regions.iter().map(|r| r.landing_pad).collect());
+        StatedFunction { start: f.start, end: f.end, detached: f.detached.clone(), a_part: f.begins_in_a_frame, pads, stated_by: Sources::one(by) }
     }
 
     /// The parts of this function that do not continue `[start, end)`, in
     /// address order.
     pub fn detached(&self) -> &[n0xis_sources::FunctionPart] {
         &self.detached
+    }
+
+    /// Whether the unwind table says this is a part of a function, entered by a jump with
+    /// that function's frame, and no function: which one's, the jump says.
+    pub fn is_a_part(&self) -> bool {
+        self.a_part
+    }
+
+    /// Whether an exception enters this function at `va`, by its exception table.
+    pub fn has_a_pad_at(&self, va: Va) -> bool {
+        self.pads.binary_search(&va).is_ok()
     }
 
     /// Whether `va` is code of this function: in `[start, end)` or in one of
@@ -104,12 +120,21 @@ impl StatedFunction {
                         }
                     }
                     last.detached.sort_unstable();
+                    last.a_part |= f.a_part;
+                    last.pads.extend(f.pads);
+                    last.pads = pads_of(std::mem::take(&mut last.pads));
                 }
                 _ => out.push(f),
             }
         }
         out
     }
+}
+
+fn pads_of(mut pads: Vec<Va>) -> Vec<Va> {
+    pads.sort_unstable();
+    pads.dedup();
+    pads
 }
 
 /// Why discovery lists a function start: a declaration, or the rule that

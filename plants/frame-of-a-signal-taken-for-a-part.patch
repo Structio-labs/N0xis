@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/eh.rs
++++ b/crates/n0xis-core/src/eh.rs
+@@ -370,7 +370,7 @@
+ /// begins with a landing pad, for a pad at the very start would read as none, and states the
+ /// frame after it: `starts_with_nop` is asked where the program goes on by one byte.
+ fn begins_in_a_frame(mut c: Cur, cie: Cie, starts_with_nop: impl Fn() -> bool) -> bool {
+-    if cie.signal {
++    if cie.signal && cie.cfa.is_none() {
+         return false;
+     }
+     let entry = Row { cfa: cie.cfa, saves: false };

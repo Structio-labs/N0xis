@@ -1,0 +1,6 @@
+why = "A branch to a part of the function that nothing shows to be one is printed as a call of another function, which returns with this function's frame still on the stack."
+package = "n0xis-core"
+target = "lib"
+test = "pointer_tail::tests::a_branch_to_another_function_is_a_call_in_the_tail"
+message = "return sub_2000"
+breaks = ["crates/n0xis-core/src/pointer_tail.rs: with_conditional_tail_calls"]
