@@ -84,7 +84,7 @@ static WIN64_CC: CallConv = CallConv {
     ret_float_second: Some("xmm1"),
     float_args: WIN64_FLOAT_ARGS,
     float_args_share_position: true,
-    landing_pad: None,
+    landing_pad: Some(LandingPad { object: x64reg::RAX, selector: x64reg::RDX }),
 };
 
 // System V AMD64 (Linux/macOS ELF) argument/return/volatile registers — the

@@ -1,0 +1,6 @@
+why = "The block of an `__except` finds the exception's code in the result's register; called an exception object, a number is read as an address, and the block is entered from calls alone, where a load that faults leads to it too."
+package = "n0xis-core"
+target = "lib"
+test = "eh::tests::a_pe_scope_table_becomes_protected_ranges_and_their_pads"
+message = "WithTheException"
+breaks = ["crates/n0xis-core/src/eh.rs: pe_regions"]

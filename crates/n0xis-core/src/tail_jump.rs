@@ -456,8 +456,8 @@ mod tests {
         assert_eq!(tails_among_functions(&scaled, &[]), 0);
     }
 
-    /// A function that cleans up after a call that may throw: `push rbx; mov rbx,rsi; call
-    /// [rdi]; mov rax,rbx; pop rbx; jmp rax`, then the pad the unwinder enters, `ud2`. The
+    /// A function that goes on in an `__except` after a call that may throw: `push rbx; mov
+    /// rbx,rsi; call [rdi]; mov rax,rbx; pop rbx; jmp rax`, then the block of it, `ud2`. The
     /// block that ends in the jump has the pad among its successors, and the jump is no
     /// less one whose target the graph has not found.
     #[test]
@@ -465,7 +465,7 @@ mod tests {
         let code = vec![0x53, 0x48, 0x89, 0xf3, 0xff, 0x17, 0x48, 0x89, 0xd8, 0x5b, 0xff, 0xe0, 0x0f, 0x0b];
         let snap = Snapshot::builder().region(Va(0x1000), code).build();
         let arch = X64::new();
-        let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1006), landing_pad: Va(0x100c), pushed_arguments: false }];
+        let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1006), landing_pad: Va(0x100c), pushed_arguments: false, entered: crate::PadEntry::WithTheCode }];
         let ctx = Ctx::new(&snap, &arch).with_eh(&eh);
         let cfg = CfgPass.run(&ctx, CfgInput::new(Va(0x1000), 14)).expect("cfg builds");
         assert_eq!(cfg.blocks[0].successors.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), ["eh"]);

@@ -1,0 +1,6 @@
+why = "In a 64-bit Windows program GCC built, a function that catches is said to have no handler, and nothing leads to its `catch`."
+package = "n0xis-cli"
+target = { test = "gcc_pads_of_a_pe64_are_where_the_compiler_put_them" }
+test = "function_eh_lists_the_ranges_and_pads_gcc_wrote_into_a_pe64"
+message = "left: {}"
+breaks = ["crates/n0xis-core/src/eh.rs: scan_pdata"]

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/eh.rs
++++ b/crates/n0xis-core/src/eh.rs
+@@ -548,7 +548,7 @@
+         // function's bytes are all of its parts, not its first entry's.
+         let within = |lo: Va, hi: Va| (lo >= start && hi <= end) || detached.iter().any(|p| lo >= p.start && hi <= p.end);
+         regions.retain(|r| within(r.try_start, r.try_end));
+-        if let Some(data) = handler.filter(|_| regions.is_empty()) {
++        if let Some(data) = handler.filter(|_| !regions.is_empty()) {
+             regions = gcc_regions(src, Va(image_base.get().saturating_add(data)), start, &within, &is_code);
+         }
+         out.push(EhFunction { start, end, detached, regions });

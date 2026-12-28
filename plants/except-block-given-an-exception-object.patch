@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/eh.rs
++++ b/crates/n0xis-core/src/eh.rs
+@@ -631,7 +631,7 @@
+         }
+         // The edge: the `__except` body, or the `__finally` routine.
+         let (pad, entered) = if jump != 0 {
+-            (jump, PadEntry::WithTheCode)
++            (jump, PadEntry::WithTheException)
+         } else if handler > 1 {
+             (handler, PadEntry::AsAFunction)
+         } else {

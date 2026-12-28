@@ -1045,7 +1045,8 @@ struct ThrowingCalls {
 }
 
 impl ThrowingCalls {
-    /// `None` where the convention does not say what a pad is entered with.
+    /// `None` where the convention does not say what a pad is entered with, and where any
+    /// instruction may throw into one: a load that faults is what a `__try` is for.
     ///
     /// The unwinder looks a frame up by its return address less one, so a call is in a
     /// range by its last byte. No other instruction throws, unless the function was
@@ -1056,6 +1057,9 @@ impl ThrowingCalls {
     /// to hold a call it does not show, and the pads are read as entered from the calls.
     fn of(ctx: &Ctx, instrs: &[DecodedInsn], valid: &BTreeSet<u64>) -> Option<ThrowingCalls> {
         abi_conv(ctx)?.landing_pad?;
+        if ctx.eh.unwrap_or(&[]).iter().any(|r| r.entered != crate::PadEntry::WithTheException) {
+            return None;
+        }
         let calls: BTreeMap<u64, u64> = instrs.iter().filter(|i| i.kind == InsnKind::Call).map(|i| (i.va.0 + u64::from(i.len), i.va.0)).collect();
         let mut pads: BTreeMap<(u64, u64), Vec<u64>> = BTreeMap::new();
         for r in ctx.eh.unwrap_or(&[]).iter().filter(|r| r.try_start < r.try_end && valid.contains(&r.landing_pad.0) && valid.contains(&r.try_start.0)) {

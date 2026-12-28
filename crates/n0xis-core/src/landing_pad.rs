@@ -19,6 +19,7 @@ use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 
 use crate::coalesce::SYNTHETIC_VA_BASE;
+use crate::eh::PadEntry;
 use crate::ir::{CfgArtifact, CfgBlock, Successor, EH_EDGE};
 use crate::lift::LiftedStmt;
 use crate::ssa::SsaBlock;
@@ -28,6 +29,9 @@ use crate::Ctx;
 /// selector: which handler it is for, or that only a cleanup is asked for.
 const EXCEPTION_OBJECT: &str = "__exception_object";
 const EXCEPTION_SELECTOR: &str = "__exception_selector";
+
+/// What the block of an `__except` finds in the register of a result ([`PadEntry::WithTheCode`]).
+const EXCEPTION_CODE: &str = "__exception_code";
 
 /// What is said of the stack pointer where it is no more the one of the call.
 const STACK_POINTER_LEFT: &str = "the stack pointer the unwinder leaves";
@@ -42,7 +46,7 @@ pub(crate) fn is_the_selector(value: &MicroExpr) -> bool {
 /// Is this a value the unwinder gives?
 pub(crate) fn is_the_unwinders(value: &MicroExpr) -> bool {
     match value {
-        MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => name == EXCEPTION_OBJECT || is_the_selector(value),
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => name == EXCEPTION_OBJECT || name == EXCEPTION_CODE || is_the_selector(value),
         MicroExpr::Unknown(why) => why == STACK_POINTER_LEFT,
         _ => false,
     }
@@ -60,19 +64,28 @@ impl LandingPads {
         let regs = ctx.arch.regs();
         let destroyed: Vec<&str> = conv.volatile.iter().filter(|r| **r != entered.object && **r != entered.selector).filter_map(|r| regs.name(*r)).chain(conv.volatile_float.iter().copied()).collect();
         for pad in targets(cfg, |kind| kind == EH_EDGE) {
+            let stated = match cfg.blocks.iter().find(|b| b.start == pad) {
+                Some(entry) if crate::coalesce::is_synthetic_va(pad) => entry.successors[0].to,
+                _ => pad,
+            };
+            let ranges = || ctx.eh.unwrap_or(&[]).iter().filter(|r| r.landing_pad == stated);
+            let by = |entry: PadEntry| ranges().any(|r| r.entered == entry);
+            if by(PadEntry::AsAFunction) {
+                continue;
+            }
             // Where a branch leads to a pad too, and it has no entry of its own
             // ([`with_an_entry_of_their_own`]), nothing true of both ways in can be said.
             let given = |what: &str| match branched.contains(&pad) {
                 true => unknown("the unwinder's, or what a branch brings"),
                 false => MicroExpr::Call { target: CallTarget::Intrinsic(what.to_string()), args: Vec::new() },
             };
-            let stated = match cfg.blocks.iter().find(|b| b.start == pad) {
-                Some(entry) if crate::coalesce::is_synthetic_va(pad) => entry.successors[0].to,
-                _ => pad,
-            };
             // The stack pointer is no more the one of the call, and no slot is named by it.
-            let moved = ctx.eh.unwrap_or(&[]).iter().any(|r| r.landing_pad == stated && r.pushed_arguments);
-            let head = [(entered.object, given(EXCEPTION_OBJECT)), (entered.selector, given(EXCEPTION_SELECTOR))]
+            let moved = ranges().any(|r| r.pushed_arguments);
+            let (object, selector) = match by(PadEntry::WithTheCode) {
+                true => (given(EXCEPTION_CODE), unknown(n0xis_arch::CALL_CLOBBER)),
+                false => (given(EXCEPTION_OBJECT), given(EXCEPTION_SELECTOR)),
+            };
+            let head = [(entered.object, object), (entered.selector, selector)]
                 .into_iter()
                 .filter_map(|(reg, value)| Some((regs.name(reg)?, value)))
                 .chain(ctx.arch.stack_pointer().filter(|_| moved).map(|sp| (sp, unknown(STACK_POINTER_LEFT))))
@@ -170,21 +183,21 @@ mod tests {
     use crate::{CfgInput, CfgPass, DecompInput, DecompPass, DecompStyle, EhRegion, Pass};
     use n0xis_sources::{MemorySource, Snapshot, SourceError};
 
-    /// Bytes under the System V convention, which says what a pad is entered with.
-    struct SysV(Snapshot);
+    /// Bytes under the convention of this name.
+    struct Under(&'static str, Snapshot);
 
-    impl MemorySource for SysV {
+    impl MemorySource for Under {
         fn read(&self, va: Va, len: usize) -> Result<Vec<u8>, SourceError> {
-            self.0.read(va, len)
+            self.1.read(va, len)
         }
         fn contains(&self, va: Va) -> bool {
-            self.0.contains(va)
+            self.1.contains(va)
         }
         fn label(&self) -> String {
-            self.0.label()
+            self.1.label()
         }
         fn abi_name(&self) -> &'static str {
-            "sysv"
+            self.0
         }
     }
 
@@ -209,11 +222,15 @@ mod tests {
     ];
 
     fn region(from: u64, to: u64, pad: u64) -> EhRegion {
-        EhRegion { try_start: Va(from), try_end: Va(to), landing_pad: Va(pad), pushed_arguments: false }
+        EhRegion { try_start: Va(from), try_end: Va(to), landing_pad: Va(pad), pushed_arguments: false, entered: crate::PadEntry::WithTheException }
     }
 
     fn printed(code: &[u8], eh: &[EhRegion], style: DecompStyle) -> (CfgArtifact, Vec<String>) {
-        let source = SysV(Snapshot::builder().region(Va(0x1000), code.to_vec()).build());
+        printed_under("sysv", code, eh, style)
+    }
+
+    fn printed_under(abi: &'static str, code: &[u8], eh: &[EhRegion], style: DecompStyle) -> (CfgArtifact, Vec<String>) {
+        let source = Under(abi, Snapshot::builder().region(Va(0x1000), code.to_vec()).build());
         let arch = n0xis_arch::X64::new();
         let ctx = Ctx::new(&source, &arch).with_eh(eh);
         // To the end of the code, as an unwind table states it: a pad comes after the return.
@@ -314,5 +331,22 @@ mod tests {
         let (_, text) = printed(&code, &[region(0x100e, 0x1014, 0x101d)], DecompStyle::Ssa);
         let given = text.iter().find_map(|l| l.split_once("(**(uint64_t*)(0x2010))(")).unwrap_or_else(|| panic!("a call in {text:#?}")).1;
         assert!(!given.starts_with("rdi)") && !given.starts_with("rdi,") && given != ");", "what was stored before the call: {text:#?}");
+    }
+
+    /// On Win64 a pad of GCC's is entered as anywhere, and the block of an `__except` with
+    /// the exception's code. Neither is what the call returned, which both were given.
+    #[test]
+    fn a_pad_on_windows_is_given_what_its_table_says() {
+        // sub rsp,28h; call [2000h]; add rsp,28h; ret; pad: mov rcx,rax; call [2010h]; ud2
+        let code = [
+            0x48, 0x83, 0xec, 0x28, 0xff, 0x15, 0xf6, 0x0f, 0x00, 0x00, 0x48, 0x83, 0xc4, 0x28, 0xc3, // 100f:
+            0x48, 0x89, 0xc1, 0xff, 0x15, 0xf8, 0x0f, 0x00, 0x00, 0x0f, 0x0b,
+        ];
+        for (entered, given) in [(PadEntry::WithTheException, "__exception_object()"), (PadEntry::WithTheCode, "__exception_code()")] {
+            let (_, text) = printed_under("win64", &code, &[EhRegion { entered, ..region(0x1004, 0x100a, 0x100f) }], DecompStyle::Ssa);
+            let call = text.iter().find_map(|l| l.split_once("(**(uint64_t*)(0x2010))(")).unwrap_or_else(|| panic!("a call in {text:#?}")).1;
+            assert!(call.starts_with(given), "{text:#?}");
+            assert!(text[0].contains("(void)"), "what a pad reads is no parameter: {text:#?}");
+        }
     }
 }

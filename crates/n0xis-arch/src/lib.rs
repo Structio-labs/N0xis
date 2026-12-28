@@ -174,9 +174,10 @@ pub struct CallConv {
     ///
     /// The Itanium C++ ABI has the personality routine set two registers before it
     /// enters a pad, which gcc calls `__builtin_eh_return_data_regno(0)` and `(1)`:
-    /// neither is a result of the call that threw. `None` where a handler is not entered
-    /// that way: Win64 runs a funclet with a frame of its own, or goes on in a `__except`
-    /// block that is given nothing in a register but the exception code.
+    /// neither is a result of the call that threw. On Win64 a function GCC built is
+    /// entered so too; MSVC's `__except` block is given the exception's code in the first
+    /// of them, and its `catch` is a function with a frame of its own. Which it is, the
+    /// table of the function says. `None` where no table is read.
     pub landing_pad: Option<LandingPad>,
 }
 

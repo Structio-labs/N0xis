@@ -47,6 +47,21 @@ pub struct EhRegion {
     /// (`DW_CFA_GNU_args_size`), which the unwinder takes off before it enters the
     /// pad: the stack pointer there is not the one of the call.
     pub pushed_arguments: bool,
+    pub entered: PadEntry,
+}
+
+/// What a landing pad is entered with. The convention says in which registers
+/// ([`n0xis_arch::LandingPad`]), and the table by whom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadEntry {
+    /// By a personality routine of the Itanium C++ ABI, GCC's on Windows among them: the
+    /// exception object and the selector.
+    WithTheException,
+    /// The block of an `__except`: the exception's code, which `__C_specific_handler` gives
+    /// `RtlUnwindEx` for the result's register and which `GetExceptionCode()` reads there.
+    WithTheCode,
+    /// Called as a function with a frame of its own: a `catch` of MSVC's, a `__finally`.
+    AsAFunction,
 }
 
 /// One function's exception information, as recovered from its FDE + LSDA.
@@ -305,18 +320,37 @@ fn pushed_arguments(mut c: Cur, cie: Cie, start: u64, end: u64, field: impl Fn(u
     Some(out)
 }
 
-/// Parse the GCC LSDA (`.gcc_except_table`) at `lsda_addr` for a function
-/// starting at `func_start`, returning its landing-pad regions. `order` is the
-/// image's: the LSDA's fixed-size fields (a `udata4` call-site table, an
-/// absolute `lpstart`) are in the same byte order as the FDE that points here.
+/// One line of an LSDA's call-site table: a range of code, and where an exception out of it
+/// goes, if anywhere.
+struct CallSite {
+    from: u64,
+    to: u64,
+    pad: Option<u64>,
+}
+
+/// The landing-pad regions of the GCC LSDA (`.gcc_except_table`) at `lsda_addr`, for a
+/// function starting at `func_start`. A zero landing pad means "no handler here", not an
+/// edge to address 0.
 fn parse_lsda(src: &dyn MemorySource, lsda_addr: u64, func_start: u64, order: ByteOrder) -> Vec<EhRegion> {
+    regions_of(&read_call_sites(src, lsda_addr, func_start, order).0)
+}
+
+fn regions_of(sites: &[CallSite]) -> Vec<EhRegion> {
+    let region = |s: &CallSite| Some(EhRegion { try_start: Va(s.from), try_end: Va(s.to), landing_pad: Va(s.pad?), pushed_arguments: false, entered: PadEntry::WithTheException });
+    sites.iter().filter_map(region).collect()
+}
+
+/// The call-site table of the LSDA at `lsda_addr`, and whether all of it was read. `order`
+/// is the image's: the LSDA's fixed-size fields (a `udata4` call-site table, an absolute
+/// `lpstart`) are in the same byte order as the FDE that points here.
+fn read_call_sites(src: &dyn MemorySource, lsda_addr: u64, func_start: u64, order: ByteOrder) -> (Vec<CallSite>, bool) {
     // A generous fixed read: the call-site table of a real function is small,
     // and the size is NOT taken from the parsed header (OOM rule).
-    let Ok(buf) = src.read(Va(lsda_addr), 64 * 1024) else { return Vec::new() };
+    let Ok(buf) = src.read(Va(lsda_addr), 64 * 1024) else { return (Vec::new(), false) };
     let mut c = Cur::new(&buf, order);
     let mut out = Vec::new();
 
-    let Some(lp_enc) = c.u8() else { return out };
+    let Some(lp_enc) = c.u8() else { return (out, false) };
     // `DW_EH_PE_omit` means "landing pads are relative to the function start",
     // which is the overwhelmingly common case gcc/clang emit.
     let lp_start = if lp_enc == DW_EH_PE_OMIT {
@@ -324,20 +358,20 @@ fn parse_lsda(src: &dyn MemorySource, lsda_addr: u64, func_start: u64, order: By
     } else {
         match c.encoded(lp_enc, lsda_addr + c.p as u64) {
             Some(v) => v,
-            None => return out,
+            None => return (out, false),
         }
     };
-    let Some(ttype_enc) = c.u8() else { return out };
+    let Some(ttype_enc) = c.u8() else { return (out, false) };
     if ttype_enc != DW_EH_PE_OMIT && c.uleb().is_none() {
-        return out; // ttype table offset — located and skipped, see the module doc
+        return (out, false); // ttype table offset — located and skipped, see the module doc
     }
-    let Some(cs_enc) = c.u8() else { return out };
-    let Some(cs_len) = c.uleb() else { return out };
+    let Some(cs_enc) = c.u8() else { return (out, false) };
+    let Some(cs_len) = c.uleb() else { return (out, false) };
 
     let table_start = c.p;
-    let Some(table_end) = table_start.checked_add(cs_len as usize) else { return out };
+    let Some(table_end) = table_start.checked_add(cs_len as usize) else { return (out, false) };
     if table_end > buf.len() {
-        return out; // truncated read: report nothing rather than half a table
+        return (out, false); // truncated read: report nothing rather than half a table
     }
     let mut seen = 0usize;
     while c.p < table_end && seen < MAX_CALLSITES {
@@ -347,20 +381,13 @@ fn parse_lsda(src: &dyn MemorySource, lsda_addr: u64, func_start: u64, order: By
         let Some(cs_range) = c.encoded(cs_enc, lsda_addr + c.p as u64) else { break };
         let Some(cs_lp) = c.encoded(cs_enc, lsda_addr + c.p as u64) else { break };
         let Some(_action) = c.uleb() else { break };
-        // A zero landing pad means "no handler here" — not an edge to address 0.
-        if cs_lp == 0 {
-            continue;
-        }
-        let (Some(ts), Some(te), Some(pad)) = (
-            func_start.checked_add(cs_start),
-            func_start.checked_add(cs_start).and_then(|s| s.checked_add(cs_range)),
-            lp_start.checked_add(cs_lp),
-        ) else {
-            break;
-        };
-        out.push(EhRegion { try_start: Va(ts), try_end: Va(te), landing_pad: Va(pad), pushed_arguments: false });
+        let from = func_start.checked_add(cs_start);
+        let pad = if cs_lp == 0 { Some(None) } else { lp_start.checked_add(cs_lp).map(Some) };
+        let (Some(from), Some(to), Some(pad)) = (from, from.and_then(|s| s.checked_add(cs_range)), pad) else { break };
+        out.push(CallSite { from, to, pad });
     }
-    out
+    let whole = c.p == table_end;
+    (out, whole)
 }
 
 /// Walk `.eh_frame` linearly and return every function that carries exception
@@ -510,7 +537,8 @@ pub fn scan_pdata(src: &dyn MemorySource, image_base: Va, pdata: (Va, u64)) -> V
     let mut out = Vec::new();
     for f in table.functions.into_iter().take(MAX_RECORDS) {
         let (start, end, detached) = (f.start(), f.contiguous_end(), f.detached());
-        let mut regions = pe_regions(src, image_base, u64::from(f.unwind_rva()), &is_code);
+        let handler = pe_handler(src, image_base, u64::from(f.unwind_rva()));
+        let mut regions = handler.map(|data| pe_regions(src, image_base, data, &is_code)).unwrap_or_default();
         // Attribute a protected range to the function whose bytes it covers.
         // MSVC compiles each `catch` into a **funclet** with its own `.pdata`
         // entry, and every one of them points at the *parent's* `FuncInfo` — so
@@ -520,34 +548,53 @@ pub fn scan_pdata(src: &dyn MemorySource, image_base: Va, pdata: (Va, u64)) -> V
         // function's bytes are all of its parts, not its first entry's.
         let within = |lo: Va, hi: Va| (lo >= start && hi <= end) || detached.iter().any(|p| lo >= p.start && hi <= p.end);
         regions.retain(|r| within(r.try_start, r.try_end));
+        if let Some(data) = handler.filter(|_| regions.is_empty()) {
+            regions = gcc_regions(src, Va(image_base.get().saturating_add(data)), start, &within, &is_code);
+        }
         out.push(EhFunction { start, end, detached, regions });
     }
     out
 }
 
-/// The protected ranges one `UNWIND_INFO` describes, or none.
-fn pe_regions(src: &dyn MemorySource, image_base: Va, unwind_rva: u64, is_code: &impl Fn(u64) -> bool) -> Vec<EhRegion> {
-    let va = |rva: u64| image_base.get().saturating_add(rva);
-    let Ok(head) = src.read(Va(va(unwind_rva)), 4) else { return Vec::new() };
+/// Where the private data of an `UNWIND_INFO`'s handler begins, as an RVA, if it has one.
+fn pe_handler(src: &dyn MemorySource, image_base: Va, unwind_rva: u64) -> Option<u64> {
+    let head = src.read(Va(image_base.get().saturating_add(unwind_rva)), 4).ok()?;
     let mut h = Cur::new(&head, PE_ORDER);
-    let (Some(ver_flags), Some(_prolog), Some(count), Some(_frame)) = (h.u8(), h.u8(), h.u8(), h.u8()) else {
-        return Vec::new();
-    };
+    let (ver_flags, _prolog, count, _frame) = (h.u8()?, h.u8()?, h.u8()?, h.u8()?);
     // Version 1 and 2 share this layout; anything else is not a shape we know.
     if !matches!(ver_flags & 7, 1 | 2) {
-        return Vec::new();
+        return None;
     }
     let flags = ver_flags >> 3;
     if flags & UNW_FLAG_CHAININFO != 0 || flags & (UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER) == 0 {
-        return Vec::new();
+        return None;
     }
     // Unwind codes are 2 bytes each and padded to an even count; the handler
     // RVA and then its private data follow.
     let codes = 2 * ((count as u64 + 1) & !1);
-    let data_rva = unwind_rva.saturating_add(4).saturating_add(codes);
-    let Ok(head2) = src.read(Va(va(data_rva)), 8) else { return Vec::new() };
-    let mut d = Cur::new(&head2, PE_ORDER);
-    let (Some(_handler), Some(first)) = (d.u32(), d.u32()) else { return Vec::new() };
+    unwind_rva.checked_add(4 + codes + 4)
+}
+
+/// The protected ranges of a function whose handler is GCC's (`__gxx_personality_seh0`, and
+/// those of the other languages MinGW compiles, Rust among them): its data is an LSDA, in
+/// place, the same table an ELF keeps in `.gcc_except_table`.
+///
+/// Nothing in it says what it is, so it is taken by evidence, as the scope table is: it is
+/// read to its end, its ranges follow one another and lie in the function, and what they
+/// lead to is code. A table with one entry that does not fit is none.
+fn gcc_regions(src: &dyn MemorySource, lsda: Va, start: Va, within: &impl Fn(Va, Va) -> bool, is_code: &impl Fn(u64) -> bool) -> Vec<EhRegion> {
+    let (sites, whole) = read_call_sites(src, lsda.get(), start.get(), PE_ORDER);
+    let in_order = sites.windows(2).all(|w| w[0].to <= w[1].from);
+    let fits = |s: &CallSite| s.from < s.to && within(Va(s.from), Va(s.to)) && s.pad.is_none_or(is_code);
+    if whole && in_order && sites.iter().all(fits) { regions_of(&sites) } else { Vec::new() }
+}
+
+/// The protected ranges the handler's data at `data_rva` describes, where it is one of
+/// MSVC's, or none.
+fn pe_regions(src: &dyn MemorySource, image_base: Va, data_rva: u64, is_code: &impl Fn(u64) -> bool) -> Vec<EhRegion> {
+    let va = |rva: u64| image_base.get().saturating_add(rva);
+    let Ok(head) = src.read(Va(va(data_rva)), 4) else { return Vec::new() };
+    let Some(first) = Cur::new(&head, PE_ORDER).u32() else { return Vec::new() };
     // For MSVC C++ EH the dword is not data — it is an **RVA to a `FuncInfo`**,
     // and reading it in place is how this first concluded the format was absent
     // from binaries full of it. Dereference before deciding.
@@ -561,7 +608,7 @@ fn pe_regions(src: &dyn MemorySource, image_base: Va, unwind_rva: u64, is_code: 
         return Vec::new();
     }
     let n = first as usize;
-    let Ok(body) = src.read(Va(va(data_rva.saturating_add(8))), n * 16) else { return Vec::new() };
+    let Ok(body) = src.read(Va(va(data_rva.saturating_add(4))), n * 16) else { return Vec::new() };
     if body.len() < n * 16 {
         return Vec::new();
     }
@@ -583,14 +630,14 @@ fn pe_regions(src: &dyn MemorySource, image_base: Va, unwind_rva: u64, is_code: 
             return Vec::new();
         }
         // The edge: the `__except` body, or the `__finally` routine.
-        let pad = if jump != 0 {
-            jump
+        let (pad, entered) = if jump != 0 {
+            (jump, PadEntry::WithTheCode)
         } else if handler > 1 {
-            handler
+            (handler, PadEntry::AsAFunction)
         } else {
             continue;
         };
-        regions.push(EhRegion { try_start: Va(va(b)), try_end: Va(va(e)), landing_pad: Va(va(pad)), pushed_arguments: false });
+        regions.push(EhRegion { try_start: Va(va(b)), try_end: Va(va(e)), landing_pad: Va(va(pad)), pushed_arguments: false, entered });
     }
     regions
 }
@@ -686,7 +733,7 @@ fn cxx_regions(src: &dyn MemorySource, image_base: Va, info_rva: u64, is_code: &
         // The bytes those states cover, merged into contiguous runs.
         for (start, end) in state_runs(&states, low, high) {
             for &pad in &pads {
-                out.push(EhRegion { try_start: Va(va(start)), try_end: Va(va(end)), landing_pad: Va(va(pad)), pushed_arguments: false });
+                out.push(EhRegion { try_start: Va(va(start)), try_end: Va(va(end)), landing_pad: Va(va(pad)), pushed_arguments: false, entered: PadEntry::AsAFunction });
             }
         }
     }
@@ -809,8 +856,8 @@ mod tests {
         assert_eq!(
             fns[0].regions,
             vec![
-                EhRegion { try_start: Va(0x1110), try_end: Va(0x1140), landing_pad: Va(0x1150), pushed_arguments: false },
-                EhRegion { try_start: Va(0x1150), try_end: Va(0x1160), landing_pad: Va(0x1220), pushed_arguments: false },
+                EhRegion { try_start: Va(0x1110), try_end: Va(0x1140), landing_pad: Va(0x1150), pushed_arguments: false, entered: PadEntry::WithTheCode },
+                EhRegion { try_start: Va(0x1150), try_end: Va(0x1160), landing_pad: Va(0x1220), pushed_arguments: false, entered: PadEntry::AsAFunction },
             ]
         );
     }
@@ -868,7 +915,7 @@ mod tests {
         // into one run [0x210, 0x250); state -1 ends it.
         assert_eq!(
             fns[0].regions,
-            vec![EhRegion { try_start: Va(0x1210), try_end: Va(0x1250), landing_pad: Va(0x1260), pushed_arguments: false }],
+            vec![EhRegion { try_start: Va(0x1210), try_end: Va(0x1250), landing_pad: Va(0x1260), pushed_arguments: false, entered: PadEntry::AsAFunction }],
             "the protected bytes come from the IP-to-state map, not from the try block itself"
         );
     }
@@ -994,7 +1041,7 @@ mod tests {
         assert_eq!(f.end, Va(0x4100), "pc_range is an authoritative extent");
         assert_eq!(
             f.regions,
-            vec![EhRegion { try_start: Va(0x4010), try_end: Va(0x4030), landing_pad: Va(0x40d0), pushed_arguments: false }],
+            vec![EhRegion { try_start: Va(0x4010), try_end: Va(0x4030), landing_pad: Va(0x40d0), pushed_arguments: false, entered: PadEntry::WithTheException }],
             "the cs_lp == 0 entry is not an edge to address zero"
         );
         assert_eq!(landing_pads(&fns).into_iter().collect::<Vec<_>>(), vec![0x40d0]);

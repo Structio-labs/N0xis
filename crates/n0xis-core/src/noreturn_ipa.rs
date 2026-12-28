@@ -533,7 +533,7 @@ mod tests {
             f.extend(call_then(0x1004, 0x9000, pad));
             let end = f.len() as u64;
             let source = SysV(Snapshot::builder().region(Va(0x1000), f).symbol(named(0x9000, "__cxa_throw")).symbol(named(0x9100, "_Unwind_Resume")).build());
-            let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1009), landing_pad: Va(0x1009), pushed_arguments: false }];
+            let eh = [crate::EhRegion { try_start: Va(0x1004), try_end: Va(0x1009), landing_pad: Va(0x1009), pushed_arguments: false, entered: crate::PadEntry::WithTheException }];
             let arch = X64::new();
             // An unwind table that names a handler states the function's end too, and the
             // handler lies past the last instruction any branch reaches.

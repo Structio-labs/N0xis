@@ -1613,7 +1613,7 @@ mod tests {
         bytes[..f.len()].copy_from_slice(f);
         let source = Convention(Snapshot::builder().region(Va(F), bytes).build(), "sysv");
         let arch = X64::new();
-        let eh = [crate::EhRegion { try_start: Va(F + tried.start), try_end: Va(F + tried.end), landing_pad: Va(F + pad), pushed_arguments: false }];
+        let eh = [crate::EhRegion { try_start: Va(F + tried.start), try_end: Va(F + tried.end), landing_pad: Va(F + pad), pushed_arguments: false, entered: crate::PadEntry::WithTheException }];
         let ctx = Ctx::new(&source, &arch).with_eh(&eh);
         let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(F), 0x100)).unwrap();
         let input = crate::DecompInput { cfg, style: crate::DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };

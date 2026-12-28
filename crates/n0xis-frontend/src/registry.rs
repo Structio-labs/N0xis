@@ -3594,7 +3594,7 @@ mod tests {
             start: Va(start),
             end: Va(end),
             detached: Vec::new(),
-            regions: vec![n0xis_core::EhRegion { try_start: Va(start), try_end: Va(start), landing_pad: Va(tag), pushed_arguments: false }],
+            regions: vec![n0xis_core::EhRegion { try_start: Va(start), try_end: Va(start), landing_pad: Va(tag), pushed_arguments: false, entered: n0xis_core::PadEntry::WithTheException }],
         }
     }
 

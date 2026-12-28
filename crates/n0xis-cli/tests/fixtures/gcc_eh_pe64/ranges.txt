@@ -1,0 +1,7 @@
+# function, first address, end, landing pad (- where the table says there is none)
+catches 0x180001024 0x180001029 0x18000102f
+catches.cold 0x180001151 0x180001157 -
+cleans_up 0x180001048 0x18000104d 0x180001060
+cleans_up.cold 0x180001161 0x180001167 -
+catches_two_kinds_in_a_loop 0x180001092 0x1800010a0 0x1800010cc
+catches_two_kinds_in_a_loop.cold 0x180001184 0x180001189 -
