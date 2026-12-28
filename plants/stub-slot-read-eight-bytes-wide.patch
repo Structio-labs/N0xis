@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/profile.rs
++++ b/crates/n0xis-core/src/profile.rs
+@@ -447,7 +447,7 @@
+     let slot = crate::ir::memory_slot(arch, &insn)?;
+     // As wide as the target's pointers: eight bytes of a 32-bit slot are its pointer and
+     // the next one's.
+-    let width = usize::from(arch.pointer_size()?);
++    let width = usize::from(arch.pointer_size()?).max(8);
+     let raw = source.read(slot, width).ok()?;
+     let ptr = raw.get(..width)?.iter().rev().fold(0u64, |ptr, byte| ptr << 8 | u64::from(*byte));
+     if ptr == 0 {

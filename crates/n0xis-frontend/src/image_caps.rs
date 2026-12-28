@@ -100,6 +100,7 @@ pub fn wasm_profile(img: &n0xis_sources::ImageSource, with_exports: bool) -> Opt
         .filter_map(|e| match (&e.name, &e.target) {
             (Some(name), n0xis_sources::ExportTo::Function { index, body: Some(va) }) => Some(n0xis_core::ExportInfo {
                 name: name.clone(),
+                ordinal: None,
                 va: *va,
                 index: Some(*index),
                 forwarder: None,

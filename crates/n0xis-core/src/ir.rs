@@ -610,7 +610,7 @@ fn thunk_import_slot(ctx: &Ctx, target: Va) -> Option<(Va, n0xis_contracts::Symb
     if ins.kind != InsnKind::Jump || ins.target.is_some() {
         return None;
     }
-    let slot = memory_slot(ctx, &ins)?;
+    let slot = memory_slot(ctx.arch, &ins)?;
     ctx.symbols.and_then(|s| s.iat_slot(slot)).map(|sym| (slot, sym))
 }
 
@@ -638,7 +638,7 @@ pub(crate) fn entry_symbol(ctx: &Ctx, va: Va) -> Option<(n0xis_contracts::Symbol
 fn resolved_target_name(ctx: &Ctx, ins: &DecodedInsn) -> Option<String> {
     ins.target
         .and_then(|t| ctx.symbols.and_then(|s| s.symbol_at(t)))
-        .or_else(|| memory_slot(ctx, ins).and_then(|t| ctx.symbols.and_then(|s| s.iat_slot(t))))
+        .or_else(|| memory_slot(ctx.arch, ins).and_then(|t| ctx.symbols.and_then(|s| s.iat_slot(t))))
         .or_else(|| ins.target.and_then(|t| thunk_import(ctx, t)))
         // A PLT stub of a function this image defines: `.rela.plt` binds its slot to that
         // function, so it is called by that name. One C image calls its own exports this
@@ -670,7 +670,7 @@ fn resolved_target_name(ctx: &Ctx, ins: &DecodedInsn) -> Option<String> {
 /// fixed image are that form, so every call to `exit` or `abort` there went
 /// through a stub with no name, and `returns: true` was said of functions that
 /// end in one (audit 2026-11-06, row 7).
-fn memory_slot(ctx: &Ctx, ins: &DecodedInsn) -> Option<Va> {
+pub(crate) fn memory_slot(arch: &dyn n0xis_arch::Arch, ins: &DecodedInsn) -> Option<Va> {
     if ins.target.is_some() {
         return None;
     }
@@ -680,7 +680,7 @@ fn memory_slot(ctx: &Ctx, ins: &DecodedInsn) -> Option<Va> {
     if !matches!(ins.kind, InsnKind::Call | InsnKind::Jump) {
         return None;
     }
-    match ctx.arch.stated_addresses(&ins.bare()).as_slice() {
+    match arch.stated_addresses(&ins.bare()).as_slice() {
         [slot] => Some(*slot),
         _ => None,
     }
@@ -691,7 +691,7 @@ fn memory_slot(ctx: &Ctx, ins: &DecodedInsn) -> Option<Va> {
 /// everything through one, panics included, and a call nothing resolves has no
 /// name and is invisible to the whole-program fixpoint.
 fn slot_callee(ctx: &Ctx, ins: &DecodedInsn) -> Option<Va> {
-    ctx.symbols?.slot_target(memory_slot(ctx, ins)?)
+    ctx.symbols?.slot_target(memory_slot(ctx.arch, ins)?)
 }
 
 /// Why a call does not come back. A rule that needs no name is what a stripped
@@ -1398,7 +1398,7 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
                             kind: "tail".into(),
                             target: ins.target,
                             target_name,
-                            via_slot: memory_slot(ctx, ins),
+                            via_slot: memory_slot(ctx.arch, ins),
                         });
                     } else if let Some(t) = ins.target {
                         terminator = "jmp".into();
@@ -1468,7 +1468,7 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
                                 kind: "tail".into(),
                                 target: Some(t),
                                 target_name: target_name.clone(),
-                                via_slot: memory_slot(ctx, ins),
+                                via_slot: memory_slot(ctx.arch, ins),
                             });
                         }
                     }
@@ -1512,7 +1512,7 @@ fn build(ctx: &Ctx, instrs: &[DecodedInsn], start: Va, end_by: GraphEnd) -> Resu
                         kind: if target_name.is_some() { "named" } else { "direct" }.into(),
                         target: ins.target.or_else(|| slot_callee(ctx, ins)),
                         target_name,
-                        via_slot: memory_slot(ctx, ins),
+                        via_slot: memory_slot(ctx.arch, ins),
                     });
                     if is_noreturn {
                         stats.noreturn_calls += 1;

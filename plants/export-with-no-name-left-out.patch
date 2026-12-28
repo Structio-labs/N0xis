@@ -1,0 +1,10 @@
+--- a/crates/n0xis-core/src/profile.rs
++++ b/crates/n0xis-core/src/profile.rs
+@@ -405,6 +405,7 @@
+ fn read_exports(source: &dyn MemorySource, arch: &dyn Arch, base: Va, dir: ExportDirectory) -> Vec<ExportInfo> {
+     read_export_table(source, base, dir)
+         .into_iter()
++        .filter(|e| e.name.is_some())
+         .map(|e| {
+             let ordinal = e.name.is_none().then_some(e.ordinal);
+             let name = e.name.unwrap_or_else(|| format!("Ordinal{}", e.ordinal));

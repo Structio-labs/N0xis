@@ -60,7 +60,12 @@ pub struct SectionInfo {
 /// An exported symbol and where it really lands.
 #[derive(Clone, Debug, Serialize)]
 pub struct ExportInfo {
+    /// The name the table gives, or `Ordinal<n>` for an export it gives a number only, the
+    /// name every other answer has for that address ([`Self::ordinal`] says which it is).
     pub name: String,
+    /// The export's number, where the table gives it no name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<u32>,
     /// The address the export table points at. For a [forwarder](Self::forwarder)
     /// that is the address of the forwarder *string*, not of code: it is kept as
     /// the table states it, and the `forwarder` field is what says so.
@@ -145,9 +150,12 @@ pub struct ImageProfile {
     /// hex when unrecognized (never guessed into a wrong name).
     pub machine: String,
     pub sections: Vec<SectionInfo>,
-    /// Every named export the table lists:
+    /// Every export the table lists, by name or by number:
     /// `export_count = forwarded_count + (exports at their own code addresses)`.
     pub export_count: usize,
+    /// How many of them have a number and no name.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unnamed_export_count: usize,
     /// Exports that are [forwarders](ExportInfo::forwarder) — resolved by the
     /// loader in another module, with no code in this image. Excluded from
     /// every figure below, because their table address is a string's.
@@ -371,6 +379,7 @@ pub fn assemble_profile(
         machine,
         sections,
         export_count: exports.len(),
+        unnamed_export_count: exports.iter().filter(|e| e.ordinal.is_some()).count(),
         forwarded_count,
         export_distinct_addresses,
         thunk_count,
@@ -384,7 +393,7 @@ pub fn assemble_profile(
     }
 }
 
-/// Every *named* export, resolved to its address and, when that address holds
+/// Every export, resolved to its address and, when that address holds
 /// a lone unconditional branch, to the branch target — the address the
 /// generated code actually calls.
 ///
@@ -392,24 +401,25 @@ pub fn assemble_profile(
 /// too, so `profile` and the symbol map cannot disagree about which exports
 /// are forwarders. A forwarder is listed at its string's address with the
 /// string beside it, and no thunk decode is attempted on it: a string is not
-/// code. Exports by ordinal only are not listed — this is the *named* table.
+/// code.
 fn read_exports(source: &dyn MemorySource, arch: &dyn Arch, base: Va, dir: ExportDirectory) -> Vec<ExportInfo> {
     read_export_table(source, base, dir)
         .into_iter()
-        .filter_map(|e| {
-            let name = e.name?;
-            Some(match e.target {
+        .map(|e| {
+            let ordinal = e.name.is_none().then_some(e.ordinal);
+            let name = e.name.unwrap_or_else(|| format!("Ordinal{}", e.ordinal));
+            match e.target {
                 ExportTarget::Forwarded { string, to } => {
-                    ExportInfo { name, va: string, index: None, forwarder: Some(to), thunk_target: None, thunk_kind: None }
+                    ExportInfo { name, ordinal, va: string, index: None, forwarder: Some(to), thunk_target: None, thunk_kind: None }
                 }
                 ExportTarget::Local(va) => {
                     let (thunk_target, thunk_kind) = match thunk_target_at(source, arch, va) {
                         Some((t, k)) => (Some(t), Some(k)),
                         None => (None, None),
                     };
-                    ExportInfo { name, va, index: None, forwarder: None, thunk_target, thunk_kind }
+                    ExportInfo { name, ordinal, va, index: None, forwarder: None, thunk_target, thunk_kind }
                 }
-            })
+            }
         })
         .collect()
 }
@@ -434,15 +444,22 @@ fn thunk_target_at(source: &dyn MemorySource, arch: &dyn Arch, va: Va) -> Option
     if let Some(t) = insn.target {
         return Some((t, "direct"));
     }
-    let slot = insn.rip_target?;
-    let raw = source.read(slot, 8).ok()?;
-    let ptr = u64::from_le_bytes(raw.get(0..8)?.try_into().ok()?);
+    let slot = crate::ir::memory_slot(arch, &insn)?;
+    // As wide as the target's pointers: eight bytes of a 32-bit slot are its pointer and
+    // the next one's.
+    let width = usize::from(arch.pointer_size()?);
+    let raw = source.read(slot, width).ok()?;
+    let ptr = raw.get(..width)?.iter().rev().fold(0u64, |ptr, byte| ptr << 8 | u64::from(*byte));
     if ptr == 0 {
         return None;
     }
     // Only claim the target if it is actually addressable in this same source.
     source.read(Va(ptr), 1).ok()?;
     Some((Va(ptr), "indirect"))
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn detect_engines(exports: &[&ExportInfo]) -> Vec<EngineHint> {
@@ -785,6 +802,40 @@ mod tests {
         assert_eq!(p.sections[1].name, ".rdata");
         assert_eq!(p.sections[1].va, Va(0x10002000));
         assert!(!p.sections[1].executable);
+    }
+
+    /// A fourth address in the table, 0x220, that no name leads to: the loader finds it by
+    /// its number, base 1 and index 3. It was no export at all to `profile`.
+    #[test]
+    fn an_export_with_a_number_and_no_name_is_an_export() {
+        let (snap, base) = tiny_pe();
+        let mut img = snap.read(base, 0x2000).unwrap();
+        img[0x400 + 16..0x400 + 20].copy_from_slice(&1u32.to_le_bytes()); // Base
+        img[0x400 + 20..0x400 + 24].copy_from_slice(&4u32.to_le_bytes()); // NumberOfFunctions
+        img[0x4a0 + 12..0x4a0 + 16].copy_from_slice(&0x220u32.to_le_bytes());
+        img[0x220] = 0xC3;
+        // The names' indexes lie past the addresses they had room beside.
+        let (ords, moved) = (0x4b0usize, 0x4c0usize);
+        img.copy_within(ords..ords + 6, moved);
+        img[0x400 + 36..0x400 + 40].copy_from_slice(&(moved as u32).to_le_bytes());
+        let snap = Snapshot::builder().region(base, img).build();
+        let p = profile_image(&snap, &X64::new(), base, true).unwrap();
+        assert_eq!((p.export_count, p.unnamed_export_count), (4, 1), "{:?}", p.exports);
+        let by_number = p.exports.iter().find(|e| e.ordinal.is_some()).expect("just counted");
+        assert_eq!((by_number.name.as_str(), by_number.ordinal, by_number.va), ("Ordinal4", Some(4), base.offset(0x220)));
+        assert!(p.exports.iter().filter(|e| e.ordinal.is_none()).all(|e| e.name.starts_with("il2cpp_")));
+    }
+
+    /// `jmp dword ptr [0x...]` in a 32-bit image goes through a slot of four bytes. Eight
+    /// were read, which with a neighbour in place are no address, and the export was no stub.
+    #[test]
+    fn a_32_bit_stub_goes_through_a_32_bit_slot() {
+        let mut code = vec![0xff, 0x25, 0x00, 0x20, 0x40, 0x00]; // jmp dword ptr [0x402000]
+        code.resize(0x10, 0x90);
+        code.push(0xc3);
+        let slots = [0x40_1010u32.to_le_bytes(), 0x40_1000u32.to_le_bytes()].concat();
+        let snap = Snapshot::builder().region(Va(0x40_1000), code).region(Va(0x40_2000), slots).build();
+        assert_eq!(thunk_target_at(&snap, &X64::x86(), Va(0x40_1000)), Some((Va(0x40_1010), "indirect")));
     }
 
     #[test]

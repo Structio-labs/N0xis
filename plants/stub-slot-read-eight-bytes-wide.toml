@@ -1,0 +1,6 @@
+why = "Eight bytes of a 32-bit pointer are the pointer and the next one's, no address of the image, and the export is no stub."
+package = "n0xis-core"
+target = "lib"
+test = "profile::tests::a_32_bit_stub_goes_through_a_32_bit_slot"
+message = "left: None"
+breaks = ["crates/n0xis-core/src/profile.rs: thunk_target_at"]

@@ -4281,7 +4281,7 @@ fn cmd_profile(a: ProfileArgs, pretty: bool) -> bool {
         let exports: Vec<n0xis_core::ExportInfo> = elf
             .named_functions()
             .into_iter()
-            .map(|(va, name)| n0xis_core::ExportInfo { name, va, index: None, forwarder: None, thunk_target: None, thunk_kind: None })
+            .map(|(va, name)| n0xis_core::ExportInfo { name, ordinal: None, va, index: None, forwarder: None, thunk_target: None, thunk_kind: None })
             .collect();
         let profile = n0xis_core::assemble_profile(elf.image_base(), elf.machine(), sections, exports, None, a.exports);
         let mut advisories = n0xis_core::advisories(&profile, metadata.as_deref(), a.pid.is_some());

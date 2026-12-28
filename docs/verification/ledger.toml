@@ -163,10 +163,11 @@ measured = "2026-12-23, against e9a4656, all the code of seven PE an MSVC build 
 [[claim]]
 id = "audit.profile-export-count"
 layer = "image inventory"
-says = "profile's export_count omits an export that has an ordinal and no name."
-oracle = "objdump -p: the export address table's live slots"
-status = "false"
-measured = "2026-11-14, 0891678, claims audit re-run (rerun.py, calibrated): planted.dll: 1 counted, 2 live slots (ordinals 1 and 7)."
+says = "profile counts every export, one the table gives a number and no name among them: `export_count`, and `unnamed_export_count` of them; the list gives such a one as `Ordinal<n>` with its `ordinal`, at its address."
+oracle = "objdump -p: the export address table and the name table"
+status = "verified"
+test = "an_export_with_a_number_and_no_name_is_an_export"
+measured = "2026-12-28, 22 system libraries of a compatibility layer, 11 of x86-64 and 11 of i386: 15 157 exports, 1 846 of them without a name; counts and each nameless one's address as objdump has them in all 22. Before, 11 of the 22 were short, one by 488 of 850."
 
 [[claim]]
 id = "audit.why-start-inside"

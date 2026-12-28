@@ -1,0 +1,6 @@
+why = "A library that gives some of its functions a number only is said to export the named ones alone."
+package = "n0xis-core"
+target = "lib"
+test = "profile::tests::an_export_with_a_number_and_no_name_is_an_export"
+message = "left: (3, 0)"
+breaks = ["crates/n0xis-core/src/profile.rs: read_exports"]

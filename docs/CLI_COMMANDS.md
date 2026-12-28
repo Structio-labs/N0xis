@@ -202,7 +202,9 @@ N0xis itself. The program carries their full texts, as those licenses ask of eve
 **Run this first on an unfamiliar target.** Reports what the image *is* and which commands
 will not work on it — the answer that is otherwise assembled from a sequence of empty
 results.
-- `data.image` — machine, sections, `export_count`, `forwarded_count` (exports that are
+- `data.image` — machine, sections, `export_count`, `unnamed_export_count` (of them, those the
+  table gives a number and no name, listed as `Ordinal<n>` with `ordinal`; absent when there are
+  none), `forwarded_count` (exports that are
   forwarders: the table points at a string such as `OTHERDLL.Function`, not at code — with
   `--exports` each carries it as `forwarder`), `export_distinct_addresses` (over the
   non-forwarded exports only; lower than `export_count - forwarded_count` when the linker
