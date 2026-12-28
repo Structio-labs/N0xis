@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use n0xis_arch::{BinOp, Bits, CallTarget, JUMP_TARGET_VAR, MicroExpr, MicroStmt, UnOp, lane_merge, low_half, scalar_result, vector_reads};
+use n0xis_arch::{BinOp, Bits, CallTarget, JUMP_TARGET_VAR, MicroExpr, MicroStmt, UnOp, joins_two, lane_merge, low_half, scalar_result, vector_reads};
 
 use crate::ssa::SsaBlock;
 
@@ -212,10 +212,30 @@ fn without_unseen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
 }
 
 /// A write of one lane ([`lane_merge`]) as what it writes, where the bits `d` of it are
-/// all in that lane; a value cut to its lower half ([`low_half`]) as the value.
+/// all in that lane; a value cut to its lower half ([`low_half`]) as the value; lanes of
+/// two registers, where `d` is of one of them alone, as that one's.
 fn lane_seen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
+    if let Some(of_one) = from_one_register(e, d) {
+        return Some(of_one);
+    }
     let (kept, written, bits) = lane_merge(e).map(|(k, v, bits)| (Some(k), v, bits)).or_else(|| Some((None, low_half(e)?, 64)))?;
     (d & !low(bits) == 0 && !kept.is_some_and(runs_code)).then(|| without_unseen(written, d).unwrap_or_else(|| written.clone()))
+}
+
+/// `movhlps xmm1, xmm0; movq rax, xmm1` is how gcc takes the upper half of `xmm0`: through
+/// a register it does not care about, whose own upper half stays. Read for that, `xmm1`
+/// was a parameter nobody passes. It is `__movhlps(xmm0, xmm0)`, the same in the bits `d`.
+fn from_one_register(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
+    let MicroExpr::Call { target: target @ CallTarget::Intrinsic(name), args } = e else { return None };
+    let [first, second, ..] = args.as_slice() else { return None };
+    if d == 0 || !joins_two(name) || first == second {
+        return None;
+    }
+    let unread = |at: usize| vector_reads(name, args, at, d) == 0;
+    let (at, read) = if unread(0) { (0, second) } else { unread(1).then_some((1, first))? };
+    let mut args = args.clone();
+    args[at] = read.clone();
+    (!runs_code(e)).then(|| MicroExpr::Call { target: target.clone(), args })
 }
 
 /// Whether evaluating `e` runs a function of the program.
@@ -411,7 +431,8 @@ fn returned_lanes(e: &MicroExpr, defs: &HashMap<&str, Def>) -> Bitset {
 /// cvtsi2sd xmm0,esi` is the number in every bit. Done on the blocks as they are built, so
 /// a merge past here is one the function's answer depends on.
 pub(crate) fn settle_lanes(blocks: &mut [SsaBlock], sp: Option<&str>, returned: Returned) {
-    let narrows = |s: &crate::ssa::SsaStmt| matches!(&s.stmt, MicroStmt::Assign { value, .. } if lane_merge(value).is_some() || low_half(value).is_some());
+    let joins = |e: &MicroExpr| matches!(e, MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } if joins_two(name));
+    let narrows = |s: &crate::ssa::SsaStmt| matches!(&s.stmt, MicroStmt::Assign { value, .. } if lane_merge(value).is_some() || low_half(value).is_some() || joins(value));
     if !blocks.iter().any(|b| b.stmts.iter().any(narrows)) {
         return;
     }
@@ -818,11 +839,12 @@ mod tests {
     /// of their own holds to the processor.
     #[test]
     fn a_lane_said_to_be_unread_can_hold_anything() {
-        let readers: [(&str, &[i128]); 30] = [
+        let readers: [(&str, &[i128]); 34] = [
             ("addsd", &[]), ("mulss", &[]), ("sqrtsd", &[]), ("sqrtss", &[]), ("cvtss2sd", &[]), ("cvtsd2ss", &[]), ("cvttsd2si", &[]), ("cvtss2si32", &[]),
             ("roundsd", &[1]), ("movsd", &[]), ("movss", &[]), ("movq", &[]), ("cvtps2pd", &[]), ("cvtdq2pd", &[]), ("unpcklps", &[]), ("unpckhpd", &[]),
             ("punpcklbw", &[]), ("punpckhwd", &[]), ("shufps", &[0x1b]), ("pshufd", &[0x72]), ("fcmp_olt_sd", &[]), ("fcmpmask_ult_ss", &[]), ("movddup", &[]),
             ("addps", &[]), ("mulpd", &[]), ("maxps", &[]), ("sqrtpd", &[]), ("paddb", &[]), ("psubd", &[]), ("paddq", &[]),
+            ("movhlps", &[]), ("movlhps", &[]), ("movhps", &[]), ("movlpd", &[]),
         ];
         let one = |name: &str| scalar_result(name, true).is_some() || ["cvt", "movq", "pshufd", "movddup", "sqrt"].iter().any(|p| name[2..].starts_with(p));
         let answer = |name: &str, args: &[MicroExpr], [a, b]: [u128; 2]| {

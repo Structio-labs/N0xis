@@ -2159,6 +2159,13 @@ mod tests {
         // unpckhpd xmm0,xmm0; movsd [rdi],xmm0; ret: the half the conversion left alone.
         let body = text(&[&load, convert, &[0x66, 0x0f, 0x15, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3]].concat());
         assert!(body.contains("__movsd("), "{body}");
+        // movdqu xmm0,[rdi]; movhlps xmm1,xmm0; movq rax,xmm1; ret: the upper half of xmm0
+        // by way of xmm1, whose own nobody looks at. Stored whole, it is looked at.
+        let upper = [0xf3, 0x0f, 0x6f, 0x07, 0x0f, 0x12, 0xc8];
+        let body = text(&[&upper[..], &[0x66, 0x48, 0x0f, 0x7e, 0xc8, 0xc3]].concat());
+        assert!(body.contains("__movhlps(") && !body.contains("xmm1"), "{body}");
+        let body = text(&[&upper[..], &[0x0f, 0x11, 0x0f, 0xc3]].concat());
+        assert!(body.contains("__movhlps(xmm1,"), "{body}");
     }
 
     /// `quality` was the share of instructions lifted, and said 1.0 of a body with a

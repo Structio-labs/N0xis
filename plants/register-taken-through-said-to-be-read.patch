@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/demand.rs
++++ b/crates/n0xis-core/src/demand.rs
+@@ -215,9 +215,6 @@
+ /// all in that lane; a value cut to its lower half ([`low_half`]) as the value; lanes of
+ /// two registers, where `d` is of one of them alone, as that one's.
+ fn lane_seen(e: &MicroExpr, d: Bitset) -> Option<MicroExpr> {
+-    if let Some(of_one) = from_one_register(e, d) {
+-        return Some(of_one);
+-    }
+     let (kept, written, bits) = lane_merge(e).map(|(k, v, bits)| (Some(k), v, bits)).or_else(|| Some((None, low_half(e)?, 64)))?;
+     (d & !low(bits) == 0 && !kept.is_some_and(runs_code)).then(|| without_unseen(written, d).unwrap_or_else(|| written.clone()))
+ }

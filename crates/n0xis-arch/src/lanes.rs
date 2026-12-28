@@ -104,6 +104,11 @@ pub fn vector_reads(name: &str, args: &[MicroExpr], at: usize, demanded: u128) -
             if at == 0 { demanded & !written } else { demanded & written }
         }
         "movq" => demanded & low(64),
+        // A half of each register, or of one and what is in memory.
+        "movlps" | "movlpd" if args.len() == 2 => demanded & if at == 0 { !low(64) } else { low(64) },
+        "movhps" | "movhpd" | "movlhps" if args.len() == 2 => if at == 0 { demanded & low(64) | above } else { demanded >> 64 & low(64) },
+        "movhlps" if at == 0 => demanded & !low(64),
+        "movhlps" => (demanded & low(64)) << 64,
         "ucomisd" | "comisd" | "cvtsd2si" | "cvttsd2si" | "cvtsd2si32" | "cvttsd2si32" => low(64),
         "ucomiss" | "comiss" | "cvtss2si" | "cvttss2si" | "cvtss2si32" | "cvttss2si32" => low(32),
         // Each half as wide as what it becomes.
@@ -146,6 +151,13 @@ fn lane_by_lane(name: &str) -> Option<Bits> {
     }
     let (op, bits) = name.strip_suffix("ps").map(|op| (op, 32)).or_else(|| Some((name.strip_suffix("pd")?, 64)))?;
     ["add", "sub", "mul", "div", "min", "max", "sqrt"].contains(&op).then_some(bits)
+}
+
+/// Whether the intrinsic `name` only puts lanes of two registers together, its first two
+/// operands: what one of them holds where no lane of it is looked at is of no matter.
+pub fn joins_two(name: &str) -> bool {
+    let (m, _) = bare(name);
+    matches!(m, "movhlps" | "movlhps" | "shufps") || interleaved(m).is_some()
 }
 
 /// `punpckldq`, `unpckhps`: the width of a lane, and whether the upper halves are read.
