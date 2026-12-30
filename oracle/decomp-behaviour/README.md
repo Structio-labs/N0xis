@@ -18,9 +18,14 @@ files and clang of three make 242. Every library is linked at a fixed base, so a
 
 **"Same" is an upper bound.** A body as printed rarely compiles, so it goes through a mechanical layer
 (`behave.py` lists every rule): it declares names no line declares, gives a dotted name a C spelling, reads an
-untyped `*x` as 64 bits, binds callees by address, spells signed relationals. That layer is a generous reader:
+untyped `*x` as 64 bits, binds callees by address. That layer is a generous reader:
 it decides things a person reading the body would have to guess, and it was grown by reading failures. A body
 that is "same" behaves like the source *under that reading*. `compiles-as-printed` is the prelude alone.
+
+Two of its rules decided too much, and went in December 2026. One read `-0x80000000` as the negative number it was
+meant for, where C has 2147483648. The other compared two integers at the width of the first one's cast, signed
+unless the body said otherwise, and so passed `(uint16_t)x == -0x1`, which is true of nothing. Both hid faults of
+the engine from every number published before. Integers are compared as C compares them now.
 
 A comparison with a floating side compares numbers, not the bits that hold them, and a floating argument or result goes in
 the register the convention gives it.

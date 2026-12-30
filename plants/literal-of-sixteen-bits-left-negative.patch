@@ -1,0 +1,10 @@
+--- a/crates/n0xis-arch/src/flags.rs
++++ b/crates/n0xis-arch/src/flags.rs
+@@ -91,7 +91,6 @@
+ /// 0xffff, and a `uint16_t` equal to -1 is nothing C knows. In 32 bits C reads both alike.
+ fn unsigned_view(e: MicroExpr) -> MicroExpr {
+     match e {
+-        MicroExpr::Const { value, bits } if value < 0 && (1..32).contains(&bits) => MicroExpr::constant(value & ((1 << bits) - 1), bits),
+         other => other,
+     }
+ }

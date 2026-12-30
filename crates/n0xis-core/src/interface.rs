@@ -2002,6 +2002,32 @@ mod tests {
         assert!(zero.signature.contains("double xmm1)"), "{}", zero.signature);
     }
 
+    /// `if (c == 0) return x; if (c < 9) return y; return z;` of three `double`s, which come in
+    /// the first three registers: two moves, and nothing says of what kind.
+    #[test]
+    fn one_of_the_numbers_given_is_the_result() {
+        // test rdi,rdi; je 1f; movapd xmm0,xmm1; cmp rdi,8; jbe 1f; movapd xmm0,xmm2; 1: ret
+        let f = [0x48, 0x85, 0xff, 0x74, 0x0e, 0x66, 0x0f, 0x28, 0xc1, 0x48, 0x83, 0xff, 0x08, 0x76, 0x04, 0x66, 0x0f, 0x28, 0xc2, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("double ") && said.contains("double xmm0, double xmm1, double xmm2"), "{said}");
+    }
+
+    /// `div` leaves the quotient in the result's register where the remainder is asked for, and
+    /// `mul` the low half of a product whose high half is: neither is made to be returned.
+    #[test]
+    fn half_of_a_division_nobody_asked_for_is_no_result() {
+        // *p = a % b;
+        let said = printed("sysv", &[0x48, 0x89, 0xd1, 0x48, 0x89, 0xf8, 0x31, 0xd2, 0x48, 0xf7, 0xf6, 0x48, 0x89, 0x11, 0xc3], &[0xc3], F).signature;
+        assert!(said.starts_with("/*unknown*/ "), "{said}");
+        // return a / b;
+        let said = printed("sysv", &[0x48, 0x89, 0xf8, 0x31, 0xd2, 0x48, 0xf7, 0xf6, 0xc3], &[0xc3], F).signature;
+        assert!(said.starts_with("uint64_t "), "{said}");
+        // `if (a / 10 != b) return y - y; return *p = x + x;`: the number on both ways.
+        let two = printed("sysv", &[0x48, 0xb8, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48, 0xf7, 0xe7, 0x48, 0xc1, 0xea, 0x03, 0x48, 0x39, 0xd6, 0x74, 0x09, 0xf2, 0x0f, 0x5c, 0xc9, 0x66, 0x0f, 0x28, 0xc1, 0xc3, 0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x0f, 0x11, 0x01, 0xc3], &[0xc3], F);
+        let text = two.pseudo.join("\n");
+        assert!(two.signature.starts_with("double ") && !text.contains("return rax"), "{text}");
+    }
+
     /// What a name gives: the integer registers read for certain, the ones that may be,
     /// the floating ones, by position.
     fn said(abi: &'static str, name: &str) -> Option<(u64, u64, u64, u64)> {

@@ -385,7 +385,7 @@ pub(crate) fn is_comparison(op: BinOp) -> bool {
     )
 }
 
-/// `e` worked out, where it is one operation on constants.
+/// `e` worked out, where it is one operation on constants or one that leaves a value as it was.
 pub(crate) fn fold_once(e: &MicroExpr) -> Option<MicroExpr> {
     match e {
         MicroExpr::Unary(op, v) => {
@@ -396,6 +396,9 @@ pub(crate) fn fold_once(e: &MicroExpr) -> Option<MicroExpr> {
             };
             Some(MicroExpr::Const { value: mask_to_bits(folded, *bits), bits: *bits })
         }
+        // `xor eax,eax; setb al` leaves `0 | (a < b)`.
+        MicroExpr::Binary(BinOp::Or | BinOp::Xor | BinOp::Add, l, r) if is_zero(l) => Some(r.as_ref().clone()),
+        MicroExpr::Binary(BinOp::Or | BinOp::Xor | BinOp::Add | BinOp::Sub | BinOp::Shl | BinOp::Shr | BinOp::Sar, l, r) if is_zero(r) => Some(l.as_ref().clone()),
         MicroExpr::Binary(op, l, r) => {
             let (MicroExpr::Const { value: lv, bits: lb }, MicroExpr::Const { value: rv, .. }) =
                 (l.as_ref(), r.as_ref())
@@ -416,6 +419,10 @@ pub(crate) fn fold_once(e: &MicroExpr) -> Option<MicroExpr> {
         }
         _ => None,
     }
+}
+
+fn is_zero(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Const { value: 0, .. })
 }
 
 fn const_fold_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> bool {

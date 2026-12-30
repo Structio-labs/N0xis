@@ -1,0 +1,6 @@
+why = "A signed order kept in a byte lost its sign: its answer is narrow, what it compares is not."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_is_compared_says_its_width_where_c_would_take_another"
+message = "(uint8_t)((int64_t)rdx <= 0x0)"
+breaks = ["crates/n0xis-core/src/render.rs: render_computed"]

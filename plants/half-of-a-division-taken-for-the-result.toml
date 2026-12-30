@@ -1,0 +1,6 @@
+why = "The quotient a `div` leaves where only the remainder is asked for made a function return it."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::half_of_a_division_nobody_asked_for_is_no_result"
+message = "uint64_t "
+breaks = ["crates/n0xis-core/src/ssa.rs: return_evidence"]

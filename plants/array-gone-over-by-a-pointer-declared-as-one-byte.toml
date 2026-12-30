@@ -1,0 +1,6 @@
+why = "An array a loop goes over by a pointer was declared as one byte: the loop wrote past it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_array_a_pointer_goes_over_has_its_room"
+message = "uint8_t local_0[0x20];"
+breaks = ["crates/n0xis-core/src/parts.rs: Seen::of"]

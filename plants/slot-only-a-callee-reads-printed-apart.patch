@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/parts.rs
 +++ b/crates/n0xis-core/src/parts.rs
-@@ -130,7 +130,7 @@
+@@ -132,7 +132,7 @@
          // they can read.
          let elements = seen.stepped.iter().filter(|s| !s.stores).map(|s| (s.element, false));
          let one_way = seen.accesses.iter().map(|a| (a.bytes, a.stores)).chain(elements);
 -        for slot in one_way.filter(|(slot, stores)| !if *stores { &read } else { &stored }.iter().any(|o| meet(*o, *slot))).map(|(slot, _)| slot).collect::<BTreeSet<Span>>() {
 +        for slot in one_way.filter(|(slot, stores)| !*stores && !if *stores { &read } else { &stored }.iter().any(|o| meet(*o, *slot))).map(|(slot, _)| slot).collect::<BTreeSet<Span>>() {
-             let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max();
-             if let Some(from) = below.filter(|_| !seen.handed_out.contains(&slot.0))
-                 && own((*from, slot.1))
+             let stores = !read.iter().any(|o| meet(*o, slot));
+             let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max().copied();
+             // Or that an index nothing bounds steps over: a loop fills an array, and one element

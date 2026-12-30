@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1022,7 +1022,7 @@
+ fn render_const(value: i128, bits: n0xis_arch::Bits) -> String {
+     if value < 0 {
+         let unsigned_to_c = bits > 32 && (0x8000_0000..=0xffff_ffff).contains(&value.unsigned_abs());
+-        format!("-0x{:x}{}", value.unsigned_abs(), if unsigned_to_c { "LL" } else { "" })
++        format!("-0x{:x}{}", value.unsigned_abs(), if unsigned_to_c { "" } else { "" })
+     } else {
+         let mask = if bits == 0 || bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+         format!("0x{:x}", (value as u128) & mask)

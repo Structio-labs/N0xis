@@ -1239,6 +1239,7 @@ fn retarget_float_returns(
         by.iter().for_each(|to| needs.entry(to).or_default().push(v));
     }
     let compared: BTreeSet<String> = blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| compared_with_memory(&s.stmt)).map(str::to_string).collect();
+    let beside = made_beside_what_is_read(blocks, |v| uses.contains(v));
     // Which register the result is in is asked of all ways back at once: a function gives it
     // in one. Asked of each alone, `if (c) { x = p[0]; *q = x; return x; } return p[1];` gave
     // the number on one way and what `rax` was last used for on the other.
@@ -1272,7 +1273,7 @@ fn retarget_float_returns(
             // Read for something that is no part of what is returned: read.
             let part = made_of(&site.float, defs, &phi_inputs);
             let elsewhere = readers.iter().filter(|(_, by)| by.iter().any(|to| !part.contains(to))).map(|(v, _)| v.clone());
-            with_what_they_need(uses.iter().cloned().chain(elsewhere).collect(), &needs, &phi_inputs)
+            with_what_they_need(uses.iter().cloned().chain(elsewhere).chain(beside.iter().cloned()).collect(), &needs, &phi_inputs)
         };
         let made = |name: &str| unread(name, &uses, &phi_inputs, &mut BTreeSet::new()) && computed_here(name, defs, &phi_inputs, &mut BTreeSet::new());
         // The integer return register keeps the return whenever it *also* holds
@@ -1423,6 +1424,8 @@ fn leaves_a_number(name: &str, defs: &HashMap<String, MicroExpr>, phi_inputs: &H
             (None, Some(MicroExpr::Load { bits, .. } | MicroExpr::Cast { bits, .. })) if *bits <= 64 => return true,
             (None, Some(e @ MicroExpr::Call { target: CallTarget::Intrinsic(f), .. })) if n0xis_arch::lane_merge(e).is_some() || n0xis_arch::scalar_result(f, false).is_some() => return true,
             // Moved from another register: of its kind, or the bits of a number made whole.
+            // What the function was given in one register and leaves in another, nobody has said the kind of.
+            (None, Some(MicroExpr::Var(from))) if in_a_vector(from) && is_entry_version(from) && ssa_root(from) != ssa_root(v) => return true,
             (None, Some(MicroExpr::Var(from))) if in_a_vector(from) => work.push(from),
             (None, Some(MicroExpr::Var(_))) => return true,
             // The sign taken off or turned: bits of the whole register.
@@ -1692,6 +1695,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
             }
         }
     }
+    let beside = made_beside_what_is_read(blocks, |v| read.contains(v));
     while let Some(v) = work.pop() {
         if !seen.insert(v) {
             continue;
@@ -1709,7 +1713,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
             Some(Def::Other(e)) if stack.is_some_and(|(sp, bytes)| put_back(v, e, blocks, sp, bytes)) => none_there |= entry.is_some(),
             Some(Def::Other(e)) => {
                 out.value = true;
-                out.only_returned |= !read.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
+                out.only_returned |= !read.contains(v) && !beside.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
                 if !states_zero(e, word) {
                     out.defines = Some(written(e, Some(v), &defs, word, 0).join_onto(out.defines));
                 }
@@ -1738,7 +1742,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
             }
             Some(Def::Copy(from)) => {
                 out.value = true;
-                out.only_returned |= !read.contains(v);
+                out.only_returned |= !read.contains(v) && !beside.contains(v);
                 // A zero kept in another register and moved here is the same zero.
                 if !matches!(defs.get(from), Some(Def::Other(e)) if states_zero(e, word)) {
                     out.defines = Some(moved(from, &defs, word, 0).join_onto(out.defines));
@@ -1757,6 +1761,37 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
     // for nothing else, the two speak against each other, and it is left open.
     if as_entered {
         return ReturnEvidence { only_returned: false, calls: Vec::new(), alone: Vec::new(), ..out };
+    }
+    out
+}
+
+/// The half of what one multiplication or division gives of which something reads the other half.
+/// `mul` leaves the low half of the product in `rax` where a division by ten needs the high one,
+/// `div` the quotient where the remainder is asked for: made, unread, and wanted by nobody.
+fn made_beside_what_is_read(blocks: &[SsaBlock], read: impl Fn(&str) -> bool) -> BTreeSet<String> {
+    fn gives_two(e: &MicroExpr) -> bool {
+        match e {
+            MicroExpr::Cast { expr, .. } => gives_two(expr),
+            // Where the quotient waits for the remainder to be written.
+            MicroExpr::Var(v) => ssa_root(v) == n0xis_arch::DIV_TEMP,
+            MicroExpr::Binary(op, ..) => matches!(op, BinOp::Mul | BinOp::UDiv | BinOp::SDiv | BinOp::UMod | BinOp::SMod),
+            MicroExpr::Call { target: CallTarget::Intrinsic(f), .. } => matches!(f.as_str(), "__udiv" | "__idiv" | "__urem" | "__irem" | "__umulh" | "__mulh"),
+            _ => false,
+        }
+    }
+    let mut out = BTreeSet::new();
+    for b in blocks {
+        for one in b.stmts.chunk_by(|a, b| a.va == b.va) {
+            let given = || one.iter().filter_map(|s| match &s.stmt {
+                MicroStmt::Assign { dst, value } if ssa_root(dst) != FLAGS_VAR => Some((dst, value)),
+                _ => None,
+            });
+            for (dst, _) in given().filter(|(_, e)| gives_two(e)) {
+                if given().any(|(other, _)| ![ssa_root(dst), n0xis_arch::DIV_TEMP].contains(&ssa_root(other)) && read(other)) {
+                    out.insert(dst.clone());
+                }
+            }
+        }
     }
     out
 }

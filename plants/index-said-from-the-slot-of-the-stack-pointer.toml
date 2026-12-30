@@ -1,0 +1,6 @@
+why = "An index into a variable of the frame was said from whatever variable the stack pointer is at, past the end of that one."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_index_into_one_slot_is_said_from_that_slot"
+message = "*(uint8_t*)((uint8_t*)&local_8 + "
+breaks = ["crates/n0xis-core/src/render.rs: stepped_into"]

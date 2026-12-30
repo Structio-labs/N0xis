@@ -112,6 +112,11 @@ impl RenderNames {
         }
     }
 
+    /// Does the address of this slot step by bytes in C?
+    pub(super) fn steps_by_bytes(&self, slot: i64) -> bool {
+        matches!(self.address_of_slot(slot), InC::ToBytes)
+    }
+
     /// `&local_0`. The address of a whole part prints as its first byte's in a sum
     /// ([`super::stepping`]); that of a slot no declaration is printed of steps by what
     /// nobody says.

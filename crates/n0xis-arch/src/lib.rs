@@ -40,6 +40,7 @@ pub use microir::{
 };
 pub use switch::{IndexBound, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
 pub use x64::{X64, x64reg};
+pub use x64_lift::DIV_TEMP;
 
 use std::num::NonZeroUsize;
 

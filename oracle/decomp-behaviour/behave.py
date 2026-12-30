@@ -10,15 +10,12 @@ results.json, functions.tsv (one line per function per build, what `report.py` r
 Level 0: the body exactly as printed, prelude only (does it compile).
 Level 1: the same text through one mechanical layer, each rule counted per body:
   ssa      x.N -> x_N (no C identifier holds a dot)
-  undecl   an identifier used and never declared gets a declaration: 128-bit for xmmN and a name the body loads sixteen bytes into, the entry value for rdi..r9
+  undecl   an identifier used and never declared gets a declaration: 128-bit for xmmN and a name the body gives sixteen bytes, the entry value for rdi..r9
            and their .0, a scratch frame for rsp/rbp, else uint64_t = 0
   star     unary * on an integer: reads as *(uint64_t*)
   bits     double/float in a signature mean the register bits the intrinsics return
            and /*unknown*/ in one is a word
   float    a floating literal (1024.0, 0.5f) is its bits, which the registers hold and the intrinsics take
-  neg_hex  -0xN is a negative number (in C a hex literal may be unsigned first)
-  rel      a relational is signed unless marked /*u*/: spelled in C at the first operand's width, however deep it is
-           nested; == and != against an operand cast narrow compare at that width too
   number_rel a relational with a floating number on a side compares numbers: a floating literal, a `double` parameter, what an
            operation on numbers gives, a name of a floating register
   callee   a callee is bound by address in the image; imports by name
@@ -349,14 +346,18 @@ def closing(text, at, pair="()"):
     return None
 
 
+# The operations on a whole vector register: `__paddd`, `__punpcklbw`, `__shufps`. `__pmovmskb` gives an integer.
+WHOLE = r"__(?!pmovmskb|popcnt|prefetch|pause)(?:p[a-z]+\w*|unpck[lh]p[sd]|shufp[sd]|mov[hl]+ps|(?:add|sub|mul|div|sqrt|min|max)p[sd])"
+
+
 def declare(name, body=""):
     if name in SLOTS:
         return f"uint64_t {name} = G_{name.upper()};"
     # What a register held on arrival is that, parameter or not: read as 0 it hid every forwarded argument.
     if name.endswith("_0") and name[:-2] in SLOTS:
         return f"uint64_t {name} = G_{name[:-2].upper()};"
-    # A name the body gives sixteen loaded bytes, or a lane put into them, is as wide as they are.
-    if re.match(r"xmm\d+", name) or re.search(rf"\b{name} = (\*\(__m128\*\)|__movs[sd]\()", body):
+    # A name the body gives sixteen loaded bytes, a lane put into them or what an operation on all of them leaves is as wide as they are.
+    if re.match(r"xmm\d+", name) or re.search(rf"\b{name} = (\*\(__m128\*\)|__movs[sd]\(|{WHOLE}\()", body):
         return f"bh_u128 {name} = 0;"
     if re.match(r"(rsp|rbp|esp)\b|(rsp|rbp)_\d+", name):
         return f"uint64_t {name} = (uint64_t)bh_stack + 32768;"
@@ -365,7 +366,6 @@ def declare(name, body=""):
 
 REL = re.compile(r"(<=|>=|(?<![<\-])<(?!<)|(?<![>\-])>(?!>))")
 EQ = re.compile(r"(==|!=)")
-NARROW = re.compile(r"\(\s*u?int(8|16|32)_t\s*\)")
 
 
 def depth0(pattern, text):
@@ -418,38 +418,19 @@ def float_relation(a, op, b, numbers, rules):
 
 
 def spell_group(inner, rules, numbers={}):
-    """One parenthesised group whose own groups are done: a relational at its top spelled in C."""
+    """One parenthesised group whose own groups are done: a relational of numbers at its top spelled in C."""
     m = depth0(REL, inner) or depth0(EQ, inner)
     if m and "/*u*/" not in inner[m.end():]:
         told = float_relation(inner[:m.start()].strip(), m[1], inner[m.end():].strip(), numbers, rules)
         if told:
             return told
-    m = depth0(REL, inner)
-    if m:
-        a, b = inner[:m.start()].strip(), inner[m.end():].strip()
-        unsigned = "/*u*/" in b
-        b = b.replace("/*u*/", "").strip()
-        n = NARROW.match(a)
-        bits = n[1] if n else "64"
-        ty = f"{'u' if unsigned else ''}int{bits}_t"
-        rules.add("rel")
-        return f"({ty})({a}) {m[1]} ({ty})({b})"
-    m = depth0(EQ, inner)
-    if m:
-        a, b = inner[:m.start()].strip(), inner[m.end():].strip()
-        n = NARROW.match(a)
-        if n and not NARROW.match(b):
-            # `(uint32_t)x != -0x1`: the machine compared 32 bits, and C would widen the literal and never find them equal.
-            ty = f"uint{n[1]}_t"
-            rules.add("rel")
-            return f"({ty})({a}) {m[1]} ({ty})({b})"
     return inner
 
 
-def signed_rel(text, rules, numbers={}):
-    """The engine marks an unsigned relational with /*u*/ and leaves a signed one unmarked (its binary expressions are always parenthesised).
-    Spell that in C, at the width of the first operand's cast, else 64; a literal takes the same cast. Innermost first, so that a
-    relational inside another's operand is reached too."""
+def number_rels(text, rules, numbers={}):
+    """A relational between numbers held in registers as bits, spelled as the comparison of numbers it is. Innermost first, so that one
+    inside another's operand is reached too. One between integers stays as C has it: until December 2026 this spelled them signed at the
+    first operand's width, and so passed `(uint16_t)x == -0x1`, which nothing is."""
     out = []
     for line in text.split("\n"):
         # A string's text is not an expression.
@@ -501,16 +482,6 @@ def words_on_the_stack(head):
 
 def layer(text, sig, rules):
     t = text
-    # -0x80000001 means a negative number; in C the hex literal is unsigned first.
-    def neg(m):
-        before = t[:m.start()].rstrip()
-        if before and (before[-1].isalnum() or before[-1] in "_)]"):
-            return m[0]
-        return f"(-(long long)0x{m[1]})"
-    new = re.sub(r"-\s*0x([0-9a-fA-F]+)\b", neg, t)
-    if new != t:
-        rules.add("neg_hex")
-    t = new
     new = re.sub(r"(?<![\w.])([A-Za-z_]\w*)\.(\d+)\b", r"\1_\2", t)
     if new != t:
         rules.add("ssa")
@@ -521,7 +492,7 @@ def layer(text, sig, rules):
     h2 = re.sub(r"^\s*/\*unknown\*/\s*", "uint64_t ", h2)
     if h2 != head:
         rules.add("bits")
-    rest = signed_rel(rest, rules, numbers_named(head, rest))
+    rest = number_rels(rest, rules, numbers_named(head, rest))
     # A floating parameter is its register, which every operation in the body takes as bits.
     h2 = re.sub(r"\b(?:double|float)\s+(xmm\d+)\b", r"bh_u128 \1", h2)
     h2 = words_on_the_stack(h2)
@@ -546,7 +517,7 @@ def spell_calls(t, rules):
     return head + sep + new
 
 
-def gcc(args, timeout=60):
+def gcc(args, timeout=300):
     return subprocess.run(["nice", "-n", "19", "gcc", *args], capture_output=True, text=True, env=ENV, timeout=timeout, errors="replace")
 
 

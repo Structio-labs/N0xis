@@ -1,0 +1,11 @@
+--- a/crates/n0xis-arch/src/flags.rs
++++ b/crates/n0xis-arch/src/flags.rs
+@@ -68,7 +68,7 @@
+             MicroExpr::Load { addr, bits, signed: true }
+         }
+         // `cmp edi, -5` holds the literal in 32 bits, and in 64 those bits are no negative number.
+-        MicroExpr::Const { value, bits } if (1..64).contains(&bits) && value >> (bits - 1) & 1 == 1 => {
++        MicroExpr::Const { value, bits } if (1..64).contains(&bits) && value >> (bits - 1) & 1 == 2 => {
+             let above = 128 - bits;
+             MicroExpr::constant((value << above) >> above, 64)
+         }

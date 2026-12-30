@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -946,7 +946,7 @@
+ /// `[rsp+rax*4+0x20]` is `(rsp + rax*4) + 0x20` to the IR, and printed so it steps from the
+ /// slot the stack pointer is at, which is another variable than the one it reads.
+ fn stepped_into(addr: &MicroExpr, access: Access, names: &RenderNames) -> Option<String> {
+-    let (slot, by) = crate::parts::stepped_from(addr, names)?;
++    let (slot, by) = crate::parts::stepped_from(addr, names).filter(|(slot, _)| names.part_with(*slot).is_some())?;
+     let ty = access.c_type();
+     if let [one] = by.as_slice()
+         && let (index, stride) = crate::parts::scaled(one)

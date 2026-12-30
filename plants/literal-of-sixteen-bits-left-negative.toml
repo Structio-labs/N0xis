@@ -1,0 +1,6 @@
+why = "`cmp di, -1; je` printed `(uint16_t)rdi == -0x1`, which is true of nothing in C."
+package = "n0xis-arch"
+target = "lib"
+test = "x64_lift::tests::a_literal_is_compared_at_the_width_of_the_compare"
+message = "65535"
+breaks = ["crates/n0xis-arch/src/flags.rs: unsigned_view"]

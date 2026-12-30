@@ -1,0 +1,6 @@
+why = "`mov edi,edi; cmp rdi,rsi; jl` printed as `movsxd` in its place does: 0xffffffff was -1 in the text."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_is_compared_says_its_width_where_c_would_take_another"
+message = "((int64_t)(uint32_t)rdi < (int64_t)rdx)"
+breaks = ["crates/n0xis-core/src/render.rs: signed_side"]

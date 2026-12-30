@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1272,7 +1272,7 @@
+ /// loses its high half there, and two that are both signed to it are ordered by their signs.
+ fn compared_at_word(op: BinOp, l: &MicroExpr, r: &MicroExpr, word: n0xis_arch::Bits) -> (bool, bool) {
+     let (of_l, of_r) = (type_in_c(l, word), type_in_c(r, word));
+-    if of_two_kinds(l, r, word) {
++    if of_two_kinds(l, r, word) && word < 64 {
+         // `cmp edi, -1` holds the literal in 32 bits, and C makes it an `uint32_t` too.
+         let in_32_bits = |e: &MicroExpr| matches!(e, MicroExpr::Const { bits: 32, .. });
+         return (of_l.signed && !in_32_bits(l), of_r.signed && !in_32_bits(r));

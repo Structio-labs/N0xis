@@ -67,6 +67,11 @@ pub(crate) fn signed_view(e: MicroExpr) -> MicroExpr {
         MicroExpr::Load { addr, bits, signed: false } if bits < 64 => {
             MicroExpr::Load { addr, bits, signed: true }
         }
+        // `cmp edi, -5` holds the literal in 32 bits, and in 64 those bits are no negative number.
+        MicroExpr::Const { value, bits } if (1..64).contains(&bits) && value >> (bits - 1) & 1 == 1 => {
+            let above = 128 - bits;
+            MicroExpr::constant((value << above) >> above, 64)
+        }
         // A **computed** narrow value. `test edi, esi` records the flags as
         // `edi & esi`, whose sign is bit 31 — but the expression's root is the
         // `and`, not a cast, so the two arms above never saw it and the whole
@@ -79,6 +84,15 @@ pub(crate) fn signed_view(e: MicroExpr) -> MicroExpr {
             Some(bits) => MicroExpr::Cast { signed: true, bits, expr: Box::new(other) },
             None => other,
         },
+    }
+}
+
+/// A literal of fewer bits than an `int` as those bits read unsigned: `cmp di, -1` holds
+/// 0xffff, and a `uint16_t` equal to -1 is nothing C knows. In 32 bits C reads both alike.
+fn unsigned_view(e: MicroExpr) -> MicroExpr {
+    match e {
+        MicroExpr::Const { value, bits } if value < 0 && (1..32).contains(&bits) => MicroExpr::constant(value & ((1 << bits) - 1), bits),
+        other => other,
     }
 }
 
@@ -509,12 +523,12 @@ pub(crate) fn branch_condition(mnemonic: &str, flags_value: &MicroExpr) -> Micro
     }
 
     match mnemonic {
-        "je" => MicroExpr::binary(BinOp::Eq, lhs, rhs),
-        "jne" => MicroExpr::binary(BinOp::Ne, lhs, rhs),
-        "ja" => MicroExpr::binary(BinOp::Ugt, lhs, rhs),
-        "jae" => MicroExpr::binary(BinOp::Uge, lhs, rhs),
-        "jb" => MicroExpr::binary(BinOp::Ult, lhs, rhs),
-        "jbe" => MicroExpr::binary(BinOp::Ule, lhs, rhs),
+        "je" => MicroExpr::binary(BinOp::Eq, unsigned_view(lhs), unsigned_view(rhs)),
+        "jne" => MicroExpr::binary(BinOp::Ne, unsigned_view(lhs), unsigned_view(rhs)),
+        "ja" => MicroExpr::binary(BinOp::Ugt, unsigned_view(lhs), unsigned_view(rhs)),
+        "jae" => MicroExpr::binary(BinOp::Uge, unsigned_view(lhs), unsigned_view(rhs)),
+        "jb" => MicroExpr::binary(BinOp::Ult, unsigned_view(lhs), unsigned_view(rhs)),
+        "jbe" => MicroExpr::binary(BinOp::Ule, unsigned_view(lhs), unsigned_view(rhs)),
         "jg" => MicroExpr::binary(BinOp::Sgt, signed_view(lhs), signed_view(rhs)),
         "jge" => MicroExpr::binary(BinOp::Sge, signed_view(lhs), signed_view(rhs)),
         "jl" => MicroExpr::binary(BinOp::Slt, signed_view(lhs), signed_view(rhs)),

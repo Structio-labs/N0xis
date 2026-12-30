@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1443,7 +1443,7 @@
+         // reads as `rsi == 0`. At the word, each side that is not already signed says so.
+         // C divides in the type of its operands as well: a `uint64_t` divided signed printed
+         // `rdi / 0xa`. The high bits count in both, under a narrow cast too.
+-        MicroExpr::Binary(op @ (BinOp::Slt | BinOp::Sle | BinOp::Sgt | BinOp::Sge | BinOp::SDiv | BinOp::SMod), l, r) if names.word_bits.is_some() => {
++        MicroExpr::Binary(op @ (BinOp::Slt | BinOp::Sle | BinOp::Sgt | BinOp::Sge | BinOp::SDiv | BinOp::SMod), l, r) if word.is_some() => {
+             let w = names.word_bits.expect("just checked");
+             format!("({} {} {})", signed_side(l, w, names), bin_op_text(*op), signed_side(r, w, names))
+         }

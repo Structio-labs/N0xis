@@ -10,14 +10,17 @@ written: a shift is by less than the width, a division by a constant, a conversi
 inside its buffer; signed sums wrap by -fwrapv. A number is only added, or multiplied by a constant, so none is a NaN, of which
 two operations in another order give another.
 
-Everything else is `behave.py`'s: the layer, the inputs, the outcomes, the files under OUTDIR. OUTDIR/gen.c is the source."""
-import os, random, sys
+Everything else is `behave.py`'s: the layer, the inputs, the outcomes, the files under OUTDIR. OUTDIR/gen.c is the source.
+`shrink.py` makes the smallest function out of one that fails."""
+import json, os, random, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import behave
 
 INT = {"W": 64, "I": 64, "uint32_t": 32, "int32_t": 32, "uint16_t": 16, "uint8_t": 8}
 BUFFERS = {"W": "b", "uint32_t": "b", "int32_t": "b", "uint8_t": "b", "double": "G", "float": "H"}
+# Where a width or a sign changes.
+EDGES = ["-1", "0x7fffffff", "0x80000000u", "0xffffffffu", "-0x7fffffff", "(-0x7fffffff - 1)", "-0x80000000ll", "0x100000000ll", "-0x80000001ll", "0x7fffffffffffffffll", "0x8000000000000000ull", "0x123456789abcdefll"]
 HEAD = """#include <stdint.h>
 #define E __attribute__((visibility("default")))
 #define S static __attribute__((noinline))
@@ -62,16 +65,22 @@ class Function:
         r, held = self.r, self.of(INT)
         pick = r.random()
         if depth <= 0 or pick < 0.25:
-            return r.choice(held) if held and r.random() < 0.8 else str(r.choice([0, 1, 2, 3, 5, 7, 8, 16, 31, 100, 255, 1000, 65535, 0x12345678]))
+            if held and r.random() < 0.8:
+                return r.choice(held)
+            return str(r.choice([0, 1, 2, 3, 5, 7, 8, 16, 31, 100, 255, 1000, 65535, 0x12345678] if r.random() < 0.8 else EDGES))
         if pick < 0.62:
             return f"({self.whole(depth - 1)} {r.choice(['+', '+', '-', '*', '&', '|', '^'])} {self.whole(depth - 1)})"
         if pick < 0.70:
-            return f"({r.choice(['(W)', '(uint32_t)', '(int32_t)', '(I)'])}{self.whole(depth - 1)} {r.choice(['<<', '>>'])} {r.randrange(1, 31)})"
+            t = r.choice(["W", "I", "uint32_t", "int32_t"])
+            by = r.randrange(1, INT[t]) if r.random() < 0.6 else f"({self.whole(depth - 1)} & {INT[t] - 1})"
+            return f"(({t}){self.whole(depth - 1)} {r.choice(['<<', '>>'])} {by})"
         if pick < 0.75:
             return f"({self.whole(depth - 1)} {r.choice(['/', '%'])} {r.choice([3, 7, 8, 10, 100])})"
         if pick < 0.80:
-            return f"({r.choice(['uint8_t', 'int8_t', 'uint16_t', 'int16_t', 'uint32_t', 'int32_t'])}){self.whole(depth - 1)}"
-        if pick < 0.86:
+            return f"({r.choice(['uint8_t', 'int8_t', 'uint16_t', 'int16_t', 'uint32_t', 'int32_t', 'W', 'I'])}){self.whole(depth - 1)}"
+        if pick < 0.82:
+            return f"({r.choice(['~', '- ', '!'])}{self.whole(depth - 1)})"
+        if pick < 0.87:
             return f"({self.test(depth - 1)} ? {self.whole(depth - 1)} : {self.whole(depth - 1)})"
         buffers = [(t, n) for t, n in self.buffers if t in INT]
         if pick < 0.95 and buffers:
@@ -114,7 +123,7 @@ class Function:
 
     def block(self, pad, depth, loop):
         """A few statements; what they declare is forgotten after them."""
-        r, mark = self.r, len(self.scope)
+        r, mark, given = self.r, len(self.scope), len(self.buffers)
         for _ in range(r.choice([1, 2, 2, 3])):
             if self.budget <= 0:
                 break
@@ -126,6 +135,12 @@ class Function:
                 self.scope.append((t, f"v{self.made}"))
                 self.made += 1
                 self.lines.append(pad + line)
+            elif pick < 0.26:
+                # An array of its own, each element set before one is read by an index.
+                t, n, i = r.choice(list(BUFFERS)), f"o{self.made}", f"i{self.made}"
+                self.made += 1
+                self.lines.append(pad + f"{t} {n}[8]; for (W {i} = 0; {i} < 8; {i}++) {n}[{i}] = {self.value(t, 1)}{f' + {i}' if r.random() < 0.6 else ''};")
+                self.buffers.append((t, n))
             elif pick < 0.45:
                 t, n = r.choice(own)
                 self.lines.append(pad + f"{n} {r.choice(['=', '+=', '-='])} {self.value(t)};")
@@ -161,7 +176,7 @@ class Function:
                         self.give(pad + "    ")
                     self.lines.append(pad + "}" + ("" if r.random() < 0.2 else " break;"))
                 self.lines.append(pad + "}")
-        del self.scope[mark:]
+        del self.scope[mark:], self.buffers[given:]
 
     def call(self, pad, other):
         given = [n if "*" in t else self.value(t, 1) for t, n in [(t, next((b for bt, b in self.buffers if bt + " *" == t), None)) for t, _ in other.params]]
@@ -172,8 +187,11 @@ class Function:
         self.lines.append(pad + (f"{self.r.choice(into)} {self.r.choice(['=', '+='])} {made}" if other.result != "void" and into else made))
 
     def text(self, linkage):
-        self.block("    ", 3, False)
-        self.give("    ")
+        # One that gives back a parameter and does nothing else is a lone `ret`, as one that gives nothing is.
+        while not self.lines or len(self.lines) == 1 and self.lines[0].strip()[7:-1] in [n for _, n in self.params]:
+            self.lines.clear()
+            self.block("    ", 3, False)
+            self.give("    ")
         # On one line, as the reader of the source's prototypes has it.
         return f"{linkage} {self.result} {self.name}({', '.join(t + ('' if t.endswith('*') else ' ') + n for t, n in self.params)}) {{\n" + "\n".join(self.lines) + "\n}\n"
 
@@ -201,6 +219,7 @@ def main():
     behave.SRC["gen"] = source
     behave.HELD.update({f.name: (f.kinds, f.bits) for f in made})
     behave.ONLY["gen"] = [("gen", c, f"-{o} -fwrapv") for c, o in builds]
+    json.dump({"source": source, "held": {f.name: (f.kinds, f.bits) for f in made}}, open(outdir + "/set.json", "w"))
     sys.argv = [sys.argv[0], engine, outdir, "--only", "gen"]
     behave.main()
 

@@ -1,0 +1,6 @@
+why = "A function that gives back one of the numbers it was given was `void`, for nobody has said what a register given whole holds."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::one_of_the_numbers_given_is_the_result"
+message = "void "
+breaks = ["crates/n0xis-core/src/ssa.rs: leaves_a_number"]

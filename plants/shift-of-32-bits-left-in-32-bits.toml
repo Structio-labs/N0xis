@@ -1,0 +1,6 @@
+why = "The machine shifts and adds in 64 bits, and C in the type of the operands: the text lost the bits above 32."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_c_would_compute_in_fewer_bits_says_its_width"
+message = "(uint64_t)(rdi < /*u*/ rsi) << 0x28"
+breaks = ["crates/n0xis-core/src/render.rs: c_loses_bits"]

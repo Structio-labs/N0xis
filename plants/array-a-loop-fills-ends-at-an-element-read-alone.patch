@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -138,7 +138,7 @@
+             // Or that an index nothing bounds steps over: a loop fills an array, and one element
+             // of it is read by itself.
+             let stepped = seen.stepped.iter().filter(|s| s.last.is_none() && s.stores != stores && s.element.0 < slot.0).map(|s| s.element.0).max();
+-            if let Some(from) = below.max(stepped).filter(|_| !seen.handed_out.contains(&slot.0))
++            if let Some(from) = below.max(stepped.filter(|_| false)).filter(|_| !seen.handed_out.contains(&slot.0))
+                 && own((from, slot.1))
+             {
+                 spans.push((from, slot.1));

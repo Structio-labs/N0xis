@@ -1,0 +1,6 @@
+why = "An unsigned order of a value extended by its sign printed as C's order of two signed numbers."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_is_compared_says_its_width_where_c_would_take_another"
+message = "((uint64_t)(int32_t)rsi > /*u*/ 0x5)"
+breaks = ["crates/n0xis-core/src/render.rs: compared_at_word"]

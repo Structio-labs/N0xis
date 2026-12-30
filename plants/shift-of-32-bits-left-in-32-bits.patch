@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1256,7 +1256,8 @@
+         (BinOp::Sub, Some(a), Some(b)) if of_l.signed && of_r.signed => Some(a.max(b)),
+         _ => None,
+     };
+-    width < word && !result.is_some_and(|most| most <= 0x7fff_ffff)
++    let _ = (width, result);
++    false
+ }
+ 
+ /// A value the machine extended by its sign and one it extended by zeros, both in fewer bits to

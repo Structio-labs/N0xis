@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -274,8 +274,7 @@
+             // another name of the stack pointer until the loop merges it with what it steps to.
+             for p in b.phis.iter().filter(|p| !names.is_frame_register(&p.dst)) {
+                 for slot in p.inputs.iter().filter_map(|i| names.slot_at(&MicroExpr::Var(i.value.clone()))) {
+-                    reader.seen.addresses.insert(slot);
+-                    reader.seen.handed_out.insert(slot);
++                    let _ = slot;
+                 }
+             }
+             for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {

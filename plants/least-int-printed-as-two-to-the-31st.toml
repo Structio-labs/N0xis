@@ -1,0 +1,6 @@
+why = "0x80000000 is an unsigned int to C, and minus it is the same number: a constant printed as its opposite."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_c_would_compute_in_fewer_bits_says_its_width"
+message = "-0x80000000LL"
+breaks = ["crates/n0xis-core/src/render.rs: render_const"]

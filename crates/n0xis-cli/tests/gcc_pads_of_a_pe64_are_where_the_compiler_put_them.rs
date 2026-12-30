@@ -59,5 +59,7 @@ fn a_catch_of_gccs_on_windows_is_given_the_exception() {
     let data = run(&["decomp", "pseudo", "--addr", address]);
     let text = data["pseudo"].as_array().expect("lines").iter().map(|l| l.as_str().expect("a line")).collect::<Vec<_>>().join("\n");
     let (_, pad) = text.split_once("exception landing pad").unwrap_or_else(|| panic!("no pad in\n{text}"));
-    assert!(pad.contains("(__exception_object()"), "{text}");
+    // Read in two places, it has a name, and each is given that.
+    let object = pad.lines().find_map(|l| l.trim().strip_suffix(" = __exception_object();")).unwrap_or("__exception_object()");
+    assert!(pad.contains(&format!("({object}")), "{text}");
 }

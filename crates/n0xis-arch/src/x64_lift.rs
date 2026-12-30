@@ -722,7 +722,7 @@ fn write_operand(instr: &Instruction, idx: u32, value: MicroExpr, out: &mut Vec<
 /// The one synthetic name this lifter introduces: a divide's quotient, parked
 /// while the remainder still needs the pre-division `rdx:rax`. Not a register,
 /// so it can never collide with one; SSA versions it like anything else.
-const DIV_TEMP: &str = "divt";
+pub const DIV_TEMP: &str = "divt";
 
 /// The same, for the one-operand multiply: both halves read `rax` and the
 /// source, and the source is often `rdx`.
@@ -3383,6 +3383,24 @@ mod tests {
         // does not carry, so it must stay a placeholder, never a wrong guess.
         let flags = MicroExpr::compare(CmpKind::Result, MicroExpr::var("rax"), MicroExpr::constant(0, 64));
         assert_eq!(branch_condition("jg", &flags), MicroExpr::Unknown("cond(jg) after result".into()));
+    }
+
+    /// The literal of a `cmp` is as wide as what it is compared with: `cmp di, -1` holds 0xffff,
+    /// and 0xfffffffb of `cmp edi, -5` is a negative number to `jl` and none to `jb`.
+    #[test]
+    fn a_literal_is_compared_at_the_width_of_the_compare() {
+        // cmp di, -1
+        let word = last_flags(&lift_one(&[0x66, 0x83, 0xFF, 0xFF]));
+        assert_eq!(branch_condition("je", &word), MicroExpr::binary(BinOp::Eq, low(16, "rdi"), MicroExpr::constant(0xffff, 16)));
+        assert_eq!(branch_condition("jb", &word), MicroExpr::binary(BinOp::Ult, low(16, "rdi"), MicroExpr::constant(0xffff, 16)));
+        assert_eq!(branch_condition("jl", &word), MicroExpr::binary(BinOp::Slt, low_signed(16, "rdi"), MicroExpr::constant(-1, 64)));
+        // cmp dil, 0xfb
+        let byte = last_flags(&lift_one(&[0x40, 0x80, 0xFF, 0xFB]));
+        assert_eq!(branch_condition("jg", &byte), MicroExpr::binary(BinOp::Sgt, low_signed(8, "rdi"), MicroExpr::constant(-5, 64)));
+        assert_eq!(branch_condition("je", &byte), MicroExpr::binary(BinOp::Eq, low(8, "rdi"), MicroExpr::constant(0xfb, 8)));
+        // cmp edi, -5
+        let half = last_flags(&lift_one(&[0x83, 0xFF, 0xFB]));
+        assert_eq!(branch_condition("jge", &half), MicroExpr::binary(BinOp::Sge, low_signed(32, "rdi"), MicroExpr::constant(-5, 64)));
     }
 
     #[test]

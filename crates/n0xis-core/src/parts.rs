@@ -133,11 +133,15 @@ impl Parts {
         let elements = seen.stepped.iter().filter(|s| !s.stores).map(|s| (s.element, false));
         let one_way = seen.accesses.iter().map(|a| (a.bytes, a.stores)).chain(elements);
         for slot in one_way.filter(|(slot, stores)| !if *stores { &read } else { &stored }.iter().any(|o| meet(*o, *slot))).map(|(slot, _)| slot).collect::<BTreeSet<Span>>() {
-            let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max();
-            if let Some(from) = below.filter(|_| !seen.handed_out.contains(&slot.0))
-                && own((*from, slot.1))
+            let stores = !read.iter().any(|o| meet(*o, slot));
+            let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max().copied();
+            // Or that an index nothing bounds steps over: a loop fills an array, and one element
+            // of it is read by itself.
+            let stepped = seen.stepped.iter().filter(|s| s.last.is_none() && s.stores != stores && s.element.0 < slot.0).map(|s| s.element.0).max();
+            if let Some(from) = below.max(stepped).filter(|_| !seen.handed_out.contains(&slot.0))
+                && own((from, slot.1))
             {
-                spans.push((*from, slot.1));
+                spans.push((from, slot.1));
             }
         }
         for &from in &seen.indexed {
@@ -266,6 +270,14 @@ impl Seen {
         // The addresses kept in slots, and where.
         let mut kept: Vec<(i64, i64)> = Vec::new();
         for b in blocks {
+            // `mov rax,rsp` before a loop that goes over an array with `rax`: the register is
+            // another name of the stack pointer until the loop merges it with what it steps to.
+            for p in b.phis.iter().filter(|p| !names.is_frame_register(&p.dst)) {
+                for slot in p.inputs.iter().filter_map(|i| names.slot_at(&MicroExpr::Var(i.value.clone()))) {
+                    reader.seen.addresses.insert(slot);
+                    reader.seen.handed_out.insert(slot);
+                }
+            }
             for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
                 match &s.stmt {
                     // Where the frame pointer is set, it is no address of an object.
@@ -712,6 +724,38 @@ mod tests {
         let text = printed("55488d6c24e04883ec4048895518488d4c2410e8fb000000488b45184883c4405dc3");
         says(&text, &["uint8_t local_neg_10[0x28];", "local_18 = ", "(&local_neg_10"]);
         assert!(!text.contains("rbp"), "the frame pointer is in\n{text}");
+    }
+
+    /// `mov [rsp+8],rcx; and edx,7; movzx eax,[rsp+rdx+8]`: a byte of the eight at 8. It was
+    /// said from the slot the stack pointer is at, `(&local_0 + rdx) + 0x8`: past the end of
+    /// a variable of one byte, and with no word of the one it reads.
+    #[test]
+    fn an_index_into_one_slot_is_said_from_that_slot() {
+        let text = printed("4883ec1848894c240883e2070fb64414084883c418c3");
+        says(&text, &["uint64_t local_8;", "*(uint8_t*)((uint8_t*)&local_8 + "]);
+        assert!(!text.contains("local_0"), "{text}");
+        // `mov [rsp+8],rcx; and edx,3; mov ax,[rsp+rdx*2+8]`, and an address made of it.
+        let text = printed("4883ec1848894c240883e203668b4454084883c418c3");
+        says(&text, &["((uint16_t*)&local_8)["]);
+        assert!(!text.contains("local_0"), "{text}");
+    }
+
+    /// `for (i = 0; i < 16; i++) a[i] = 1; … (uint8_t)a[13]`: nothing bounds the index in the
+    /// text and nothing else stores to the element read, so it is one of those the loop stores.
+    /// It was a variable nobody gives a value, and the array ended where it stood.
+    #[test]
+    fn an_element_read_by_itself_is_of_the_array_a_loop_fills() {
+        let text = printed("4881ec9800000031c048c744c4080100000048ffc04883f81075ee0fb64424704881c498000000c3");
+        says(&text, &["uint8_t local_8[0x90];", "((uint64_t*)&local_8)[", "*(uint8_t*)&local_8[0x68]"]);
+        assert!(!text.contains("local_70"), "{text}");
+    }
+
+    /// `mov rax,rsp; lea rcx,[rsp+0x20]; 1: mov [rax],rdi; add rax,8; cmp rax,rcx; jne 1b`: an
+    /// array gone over by a pointer. The declarations gave it one byte.
+    #[test]
+    fn an_array_a_pointer_goes_over_has_its_room() {
+        let text = printed("4883ec384889e0488d4c24204889384883c0084839c875f4488b4424084883c438c3");
+        says(&text, &["uint8_t local_0[0x20];", "&local_0;", "*(uint64_t*)&local_0[0x8]"]);
     }
 
     /// `lea rcx,[rsp+rdx*4+0x10]`, and `mov [rsp+rcx*4],edx; mov eax,[rsp+r8*4]`: an index

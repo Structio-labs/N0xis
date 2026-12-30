@@ -10,19 +10,15 @@ import behave
 
 rules = set()
 for raw, want in [
-    # Nested in another's left operand, and in its right one.
-    ("if ((((a > b) ? c : d) > e)) {", "if (((int64_t)((((int64_t)(a) > (int64_t)(b)) ? c : d)) > (int64_t)(e))) {"),
-    ("x = (a > ((b < c) + 1));", "x = ((int64_t)(a) > (int64_t)((((int64_t)(b) < (int64_t)(c)) + 1)));"),
-    ("x = ((uint8_t)a < /*u*/ b);", "x = ((uint8_t)((uint8_t)a) < (uint8_t)(b));"),
-    ("x = ((int32_t)a >= 0);", "x = ((int32_t)((int32_t)a) >= (int32_t)(0));"),
-    # 32 bits compared at 32 bits: the literal does not widen past them.
-    ("if (((uint32_t)x != (-(long long)0x1))) {", "if (((uint32_t)((uint32_t)x) != (uint32_t)((-(long long)0x1)))) {"),
-    ("if ((y == 0x1)) {", "if ((y == 0x1)) {"),
+    # Integers are compared as C compares them, and a body that needs more has to say it.
+    ("if ((((a > b) ? c : d) > e)) {", "if ((((a > b) ? c : d) > e)) {"),
+    ("x = ((uint8_t)a < /*u*/ b);", "x = ((uint8_t)a < /*u*/ b);"),
+    ("if (((uint16_t)x == -0x1)) {", "if (((uint16_t)x == -0x1)) {"),
     # A string's text is not an expression.
     ('p = "a > (b";', 'p = "a > (b";'),
     ("x = (a->b >> 3);", "x = (a->b >> 3);"),
 ]:
-    got = behave.signed_rel(raw, rules)
+    got = behave.number_rels(raw, rules)
     assert got == want, (raw, got, want)
 
 # A relational between floating numbers compares them, not the bits they are held in; between two that nothing says are, the integers.
@@ -34,10 +30,10 @@ for raw, want in [
     ("if (!(v1 <= rdi)) {", "if (!(__fcmp_ole_sd(v1, rdi))) {"),
     ("x = ((*(uint64_t*)rdi != xmm1) ? a : b);", "x = ((__fcmp_une_ss(*(uint64_t*)rdi, xmm1)) ? a : b);"),
     ("if ((xmm0_1 == *(uint32_t*)rdi)) {", "if ((__fcmp_oeq_ss(xmm0_1, *(uint32_t*)rdi))) {"),
-    ("if ((v2 > rdi)) {", "if (((int64_t)(v2) > (int64_t)(rdi))) {"),
-    ("if ((__cvttsd2si(v1) > rdi)) {", "if (((int64_t)(__cvttsd2si(v1)) > (int64_t)(rdi))) {"),
+    ("if ((v2 > rdi)) {", "if ((v2 > rdi)) {"),
+    ("if ((__cvttsd2si(v1) > rdi)) {", "if ((__cvttsd2si(v1) > rdi)) {"),
 ]:
-    got = behave.signed_rel(raw, rules, named)
+    got = behave.number_rels(raw, rules, named)
     assert got == want, (raw, got, want)
 
 for raw, want in [
@@ -62,6 +58,8 @@ assert behave.declare("rdi_0") == "uint64_t rdi_0 = G_RDI;"
 assert behave.declare("r9_0") == "uint64_t r9_0 = G_R9;"
 assert "BH_UNDEF" in behave.declare("rax_0")
 assert "BH_UNDEF" in behave.declare("rdi_2")
+for body, wide in [("v1 = __paddq(v1, v2);", True), ("v1 = __pshufd(a, 0x0);", True), ("v1 = *(__m128*)rdi;", True), ("v1 = __pmovmskb(a);", False), ("v1 = __popcnt(a);", False), ("v11 = __paddq(a, b); v1 = 0x0;", False)]:
+    assert behave.declare("v1", body).startswith("bh_u128" if wide else "uint64_t"), body
 
 with tempfile.TemporaryDirectory() as d:
     subprocess.run([sys.executable, str(behave.HERE) + "/gen_prelude.py", d + "/prelude.h"], check=True)

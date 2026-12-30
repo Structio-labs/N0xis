@@ -121,6 +121,22 @@ And with a mark, so you see that something is missing:
 
 Each is an entry marked `false` in `docs/verification/ledger.toml`.
 
+**Found after this release was built** (written here since; its files are as they were, and 0.3.9 does the same). Without a
+mark in the text:
+- **A condition on memory that is written between the compare and the branch reads the new value.** `cmp dword [rdi], 5;
+  mov dword [rdi], 7; je` prints the store and then `if (*(uint32_t*)rdi == 0x5)`, which is never true.
+- **A choice between two parameters made by a branch loses its condition.** `return c ? x : y;` compiled to a branch and a
+  move prints as `return y;`. Where the compiler uses a conditional move, as it mostly does, the text is right.
+- **A function that returns a `float` or a `double` and has several `ret`s can give an integer on one of them**,
+  `return rax.1;` where the number stands in `xmm0`: where the number is also stored, converted or handed back as it came.
+- **A floating number read from memory prints as an integer of its width**, `return *(uint64_t*)rdi;` in a function that
+  returns a `double`. The place and the width are right, the type is not: compiled as C it converts.
+- "`function eh` finds no handler in a 64-bit PE", above, says too much: it is so for programs GCC built and for the
+  compressed tables newer MSVC writes (`__CxxFrameHandler4`). Others are found.
+
+And with a mark: in a program without names, the rare branches GCC places apart from their function (`.text.unlikely`) are
+missing from its text.
+
 **Slower than 0.3.9.** What a call passes and what it leaves is now read off the called function's own body, and that is
 more work. Counted in instructions of the processor, 400 functions decompiled one after another in one `serve` take 1.1
 times as many on a Linux program of 245 MB (132 to 151 billion), 1.7 times on a Windows one of 86 MB (76 to 126) and 2.5

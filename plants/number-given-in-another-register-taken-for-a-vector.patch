@@ -1,0 +1,10 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1425,7 +1425,6 @@
+             (None, Some(e @ MicroExpr::Call { target: CallTarget::Intrinsic(f), .. })) if n0xis_arch::lane_merge(e).is_some() || n0xis_arch::scalar_result(f, false).is_some() => return true,
+             // Moved from another register: of its kind, or the bits of a number made whole.
+             // What the function was given in one register and leaves in another, nobody has said the kind of.
+-            (None, Some(MicroExpr::Var(from))) if in_a_vector(from) && is_entry_version(from) && ssa_root(from) != ssa_root(v) => return true,
+             (None, Some(MicroExpr::Var(from))) if in_a_vector(from) => work.push(from),
+             (None, Some(MicroExpr::Var(_))) => return true,
+             // The sign taken off or turned: bits of the whole register.
