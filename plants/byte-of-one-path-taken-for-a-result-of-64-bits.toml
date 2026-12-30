@@ -1,0 +1,6 @@
+why = "`mov rax,rsi; ret` on one path and `setl al; ret` on another: the join kept the byte, and the function was declared to return `uint8_t` where it returns 64 bits."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_byte_on_one_path_and_the_whole_register_on_another_is_not_said_to_be_a_byte"
+message = "uint8_t"
+breaks = ["crates/n0xis-core/src/ssa.rs: Defines::join"]

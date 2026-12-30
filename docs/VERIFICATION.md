@@ -43,8 +43,8 @@ input; the other 1 781 are scored.
 
 | Builds | Behave like the original | In 0.3.10 | On `cf1372c` | Taken to the letter | To the letter in 0.3.10 |
 | --- | --- | --- | --- | --- | --- |
-| `-O0`, `-O2`, `-O3` (read while defects were being fixed) | 1 762 of 1 781 (98.9 %) | 1 758 | 1 680 | 1 753 | @@L1@@ |
-| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 172 of 1 190 (98.5 %) | 1 159 | 1 113 | 1 165 | @@L2@@ |
+| `-O0`, `-O2`, `-O3` (read while defects were being fixed) | 1 762 of 1 781 (98.9 %) | 1 749 | 1 680 | 1 753 | 1 644 |
+| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 172 of 1 190 (98.5 %) | 1 153 | 1 113 | 1 165 | 1 085 |
 
 By the size of the function, which the totals hide: three in four have at most 20 instructions.
 
@@ -59,8 +59,11 @@ The 1 781 are 309 functions of the source, each counted once per build.
 
 - The first column is an upper bound. Where the text leaves the width of a value unsaid, a fixed list of alternatives is
   tried and the best counts; the second column tries none.
+- The program that runs the printed text reads it more strictly than it did (a comparison of whole numbers and an access to
+  memory are taken for what C says they are): the columns of 0.3.11 and 0.3.10 are by the stricter one. The numbers first
+  published for 0.3.10, 1 758 and 1 159, and those of `cf1372c` are by the earlier one, and too good.
 - Of the 19 that differ or crash, the text marks a gap in 18; one is silent, a structure passed by value on the stack and
-  printed as its words (7 of 23 in 0.3.10, 33 of 101 on `cf1372c`).
+  printed as its words (by the earlier reader 7 of 23 in 0.3.10, 33 of 101 on `cf1372c`).
 - What it does not say: the programs are small, in C, for Linux, by two compilers of 2022. The large functions are few, 83
   and 33. Another set, of programs never used for a fix, is the next measurement.
 - Calibration: the source itself taken the same way is right on 1 678 of the 1 781 (static storage, undefined behaviour

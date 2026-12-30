@@ -1257,14 +1257,6 @@ fn cast_to(to: Option<TypeInC>, e: &MicroExpr, names: &RenderNames) -> String {
     }
 }
 
-/// An operand of an operator the IR computes at register width, cast up if C would
-/// otherwise compute it in fewer bits. `movslq %edi,%rax; imul $0x66666667,%rax,%rax`
-/// printed as `(int32_t)rdi * 0x66666667`, which C multiplies in 32 bits and the
-/// machine in 64. It keeps its extension, since that is what the bytes did to it.
-fn at_word(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
-    cast_to(in_c::narrower_than(e, word).map(|signed| TypeInC { bits: word, signed }), e, names)
-}
-
 /// What to cast each of two values to, where one is extended by its sign and one by zeros, and
 /// C gives both of them one type.
 fn one_kind(l: &MicroExpr, r: &MicroExpr, word: Option<n0xis_arch::Bits>) -> (Option<TypeInC>, Option<TypeInC>) {
@@ -1338,7 +1330,10 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         MicroExpr::Load { addr, bits, signed } => access_text(addr, Access::Read { bits: *bits, signed: *signed }, names),
         MicroExpr::Unary(op, v) => {
             let text = match word {
-                Some(w) => at_word(v, w, names),
+                Some(w) => {
+                    let side = Side::of(v, w);
+                    cast_to(in_c::turned_at_word(&side, w).then(|| side.widened(w)), v, names)
+                }
                 None => render_computed(v, names, under_narrow_cast),
             };
             format!("{}{}", if matches!(op, UnOp::Neg) { "-" } else { "~" }, names.number(v, text))
@@ -1957,6 +1952,32 @@ mod tests {
             (shl(edi(), by(0x3f)), "(uint32_t)((uint64_t)(uint32_t)rdi << (rcx & 0x3f))"),
             (shl(edi(), by(0x1f)), "(uint32_t)((uint32_t)rdi << (rcx & 0x1f))"),
             (shl(edi(), MicroExpr::constant(3, 8)), "(uint32_t)((uint32_t)rdi << 0x3)"),
+        ] {
+            assert_eq!(render_expr(&e, &names), says);
+        }
+    }
+
+    /// `shr rax,33; neg rax` turns 64 bits, and C's `-` of an `uint32_t` gives 32.
+    #[test]
+    fn minus_and_not_turn_the_whole_register() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let bin = |op, l, r| MicroExpr::Binary(op, Box::new(l), Box::new(r));
+        let low = |bits, signed, e| MicroExpr::Cast { signed, bits, expr: Box::new(e) };
+        let esi = |signed| low(32, signed, MicroExpr::var("rsi"));
+        let third = |signed| bin(if signed { BinOp::SDiv } else { BinOp::UDiv }, esi(signed), MicroExpr::constant(3, 64));
+        let turned = |op, e| MicroExpr::Unary(op, Box::new(e));
+        for (e, says) in [
+            (turned(UnOp::Neg, third(false)), "-(uint64_t)((uint32_t)rsi / 0x3)"),
+            (turned(UnOp::Not, third(false)), "~(uint64_t)((uint32_t)rsi / 0x3)"),
+            (turned(UnOp::Neg, third(true)), "-(int64_t)((int32_t)rsi / 0x3)"),
+            (turned(UnOp::Neg, esi(false)), "-(uint64_t)(uint32_t)rsi"),
+            // Wide already, or an `int` that keeps its sign.
+            (turned(UnOp::Neg, MicroExpr::var("rsi")), "-rsi"),
+            (turned(UnOp::Neg, bin(BinOp::Ult, MicroExpr::var("rdi"), MicroExpr::var("rsi"))), "-(rdi < /*u*/ rsi)"),
+            // Only the low half is kept, and 32 bits have it.
+            (low(32, false, turned(UnOp::Neg, third(false))), "(uint32_t)-((uint32_t)rsi / 0x3)"),
+            // What is around it is as wide as it is.
+            (bin(BinOp::Add, turned(UnOp::Neg, third(false)), MicroExpr::constant(1, 64)), "(-(uint64_t)((uint32_t)rsi / 0x3) + 0x1)"),
         ] {
             assert_eq!(render_expr(&e, &names), says);
         }

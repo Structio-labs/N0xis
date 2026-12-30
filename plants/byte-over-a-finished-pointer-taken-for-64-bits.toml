@@ -1,0 +1,6 @@
+why = "`mov rax,[rsi]; cmp rax,rdx; sete al; ret` on one path and `setl al; ret` on another: the pointer under the byte counted as 64 bits returned, and a function of a byte was `/*unknown*/`."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_byte_on_one_path_and_the_whole_register_on_another_is_not_said_to_be_a_byte"
+message = "/*unknown*/"
+breaks = ["crates/n0xis-core/src/ssa.rs: Defines::join"]

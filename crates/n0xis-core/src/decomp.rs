@@ -2033,6 +2033,10 @@ mod tests {
         // cast C may compute it in 32 bits too.
         let mul = ret(vec![0x89, 0xf8, 0x0f, 0xaf, 0xc6, 0xc3]);
         assert!(mul.starts_with("return (uint32_t)(") && !mul.contains("uint64_t"), "{mul}");
+        // mov %esi,%eax; mov $0xaaaaaaab,%ecx; imul %rcx,%rax; shr $0x21,%rax; neg %rax; ret:
+        // `-(esi / 3)`, with all its high ones.
+        let neg = ret(vec![0x89, 0xf0, 0xb9, 0xab, 0xaa, 0xaa, 0xaa, 0x48, 0x0f, 0xaf, 0xc1, 0x48, 0xc1, 0xe8, 0x21, 0x48, 0xf7, 0xd8, 0xc3]);
+        assert_eq!(neg, "return (uint64_t)-(uint64_t)((uint32_t)rsi / 0x3);");
     }
 
     /// `rbp` is a register like any other until the function sets it from `rsp`.

@@ -1917,7 +1917,7 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
     if let Callee::Library(p) = callee {
         // The tables are of a 64-bit system, and `malloc` gives 32 bits on a 32-bit one.
         let word = ctx.arch.pointer_size().map_or(64, |bytes| n0xis_arch::Bits::from(bytes) * 8);
-        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits.min(word), signed: v.signed, extended: false, whole: true });
+        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits.min(word), signed: v.signed, extended: false, whole: true, over: None });
     }
     if let Callee::Named { sig, body } = callee {
         let by_name = said_by_name(ctx, id, sig, body, depth);
@@ -1926,7 +1926,7 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
     if let Callee::Known(sig) = callee {
         let word = ctx.arch.pointer_size().map(|bytes| n0xis_arch::Bits::from(bytes) * 8)?;
         let (bits, signed) = crate::signatures::declared_width(sig.ret?, word)?;
-        return Some(Defines { bits, signed, extended: false, whole: true });
+        return Some(Defines { bits, signed, extended: false, whole: true, over: None });
     }
     if let Callee::Declared { returns, .. } = callee {
         return match returns {
@@ -1970,7 +1970,7 @@ fn join_defines(ctx: &Ctx, id: Option<&str>, own: Option<Defines>, callees: &[Ca
             None => not_known = true,
         }
     }
-    acc.filter(|a| !not_known || (a.bits <= 8 && !a.whole))
+    acc.filter(|a| !a.is_of_no_type(word) && (!not_known || (a.bits <= 8 && !a.whole)))
 }
 
 /// How much of the return register the function in hand defines, the companion of
@@ -3210,6 +3210,26 @@ mod tests {
         f.extend_from_slice(DEFINES_A_BYTE);
         let snap = image(f, &[0x89, 0xf8, 0xc3], RET);
         assert_eq!(return_type(&snap), "uint8_t");
+    }
+
+    /// `cmp rdi,7; jg +4; mov rax,rsi; ret` beside `cmp rsi,rdi; setl al; ret`: a function of
+    /// a byte moves 32 bits, and one of 64 leaves none unstated. One of the two paths returns
+    /// what is no result, as the program never takes it, and which one no path says.
+    #[test]
+    fn a_byte_on_one_path_and_the_whole_register_on_another_is_not_said_to_be_a_byte() {
+        let mut f = vec![0x48, 0x83, 0xff, 0x07, 0x7f, 0x04, 0x48, 0x89, 0xf0, 0xc3];
+        f.extend_from_slice(DEFINES_A_BYTE);
+        let sig = body(&image(f, RET, RET)).signature;
+        assert!(sig.starts_with("/*unknown*/"), "{sig}");
+        // `mov eax,esi` there says nothing against a byte.
+        let mut f = vec![0x48, 0x83, 0xff, 0x07, 0x7f, 0x03, 0x89, 0xf0, 0xc3];
+        f.extend_from_slice(DEFINES_A_BYTE);
+        assert_eq!(return_type(&image(f, RET, RET)), "uint8_t");
+        // Nor does `mov rax,[rsi]; cmp rax,rdx; sete al`: the 64 bits are a pointer the
+        // function was done with, and a byte over it.
+        let mut f = vec![0x48, 0x83, 0xff, 0x07, 0x7f, 0x0a, 0x48, 0x8b, 0x06, 0x48, 0x39, 0xd0, 0x0f, 0x94, 0xc0, 0xc3];
+        f.extend_from_slice(DEFINES_A_BYTE);
+        assert_eq!(return_type(&image(f, RET, RET)), "uint8_t");
     }
 
     /// A byte written over a register the function has just stated is no narrowing:

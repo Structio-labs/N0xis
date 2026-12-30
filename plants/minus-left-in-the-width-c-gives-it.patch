@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/render/in_c.rs b/crates/n0xis-core/src/render/in_c.rs
+--- a/crates/n0xis-core/src/render/in_c.rs
++++ b/crates/n0xis-core/src/render/in_c.rs
+@@ -151,7 +151,7 @@ pub(super) fn summed_at_word(op: BinOp, l: &Side, r: &Side, word: Bits) -> (bool
+ /// C, and has all its high ones to the machine. An `int` keeps its sign when C widens it.
+ pub(super) fn turned_at_word(v: &Side, word: Bits) -> bool {
+     let an_int = v.c.signed && (at_most(v.e).is_some() || matches!(v.e, MicroExpr::Const { .. }));
+-    narrower_than(v.e, word).is_some() || v.c.bits < word && !an_int
++    narrower_than(v.e, word).is_some() || v.c.bits < word && false
+ }
+ 
+ /// Is what `<<` shifts cast to the word? `1 << 40` of a register is 2 to the 40th.

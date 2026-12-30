@@ -35,7 +35,10 @@ impl TypeInC {
             MicroExpr::Const { value, .. } => whole(*value <= i128::from(i64::MAX)),
             MicroExpr::Cast { bits, .. } | MicroExpr::Load { bits, .. } if *bits < 32 => INT,
             MicroExpr::Cast { signed, bits, .. } | MicroExpr::Load { signed, bits, .. } => TypeInC { bits: *bits, signed: *signed },
-            MicroExpr::Unary(_, v) => narrower_than(v, word).map_or_else(|| Self::of(v, word), whole),
+            MicroExpr::Unary(_, v) => {
+                let v = side(v);
+                if turned_at_word(&v, word) { v.widened(word) } else { v.c }
+            }
             MicroExpr::Binary(op @ (BinOp::Shr | BinOp::Sar), l, r) => {
                 let l = side(l);
                 if shift_says_its_type(*op, &l, r, word) { whole(*op == BinOp::Sar) } else { l.c }
@@ -142,6 +145,13 @@ pub(super) fn summed_at_word(op: BinOp, l: &Side, r: &Side, word: Bits) -> (bool
         (false, false) => (false, false),
     };
     if by_a_cast == (false, false) && loses_bits(op, l, r, word) { (!constant(l), constant(l)) } else { by_a_cast }
+}
+
+/// Is what `-` or `~` turns cast to the word? `-(x / 3)` of an `uint32_t` is one of 32 bits to
+/// C, and has all its high ones to the machine. An `int` keeps its sign when C widens it.
+pub(super) fn turned_at_word(v: &Side, word: Bits) -> bool {
+    let an_int = v.c.signed && (at_most(v.e).is_some() || matches!(v.e, MicroExpr::Const { .. }));
+    narrower_than(v.e, word).is_some() || v.c.bits < word && !an_int
 }
 
 /// Is what `<<` shifts cast to the word? `1 << 40` of a register is 2 to the 40th.

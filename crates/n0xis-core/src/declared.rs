@@ -75,7 +75,7 @@ fn pointer_spelling(to: &str) -> String {
 pub(crate) fn defines(ret: &DeclaredType, word: Bits) -> Option<Defines> {
     match ret {
         DeclaredType::Scalar(s) if !s.is_float() => {
-            Some(Defines { bits: Bits::from(s.bits(u16::try_from(word).ok()?)), signed: s.signed(), extended: false, whole: true })
+            Some(Defines { bits: Bits::from(s.bits(u16::try_from(word).ok()?)), signed: s.signed(), extended: false, whole: true, over: None })
         }
         DeclaredType::Pointer(_) => Some(Defines::full(word)),
         _ => None,

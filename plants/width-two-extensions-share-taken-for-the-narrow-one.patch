@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/ssa.rs
 +++ b/crates/n0xis-core/src/ssa.rs
-@@ -285,7 +285,7 @@
+@@ -299,7 +299,7 @@
          match (self.whole, other.whole) {
              (true, true) => match by_sign_and_by_zeros {
                  Some((sign, zeros)) if zeros.bits < sign.bits && sign.bits < word => sign,
--                Some(_) => Defines::full(word),
-+                Some(_) => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true },
-                 None => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true },
+-                Some(_) => Defines { over, ..Defines::full(word) },
++                Some(_) => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true, over },
+                 None => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true, over },
              },
-             (false, false) => Defines { bits: self.bits.min(other.bits), signed, extended, whole: false },
+             (false, false) => Defines { bits: self.bits.min(other.bits), signed, extended, whole: false, over: None },

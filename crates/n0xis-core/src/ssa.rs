@@ -254,17 +254,21 @@ pub struct Defines {
     /// extension fills it. Where this is false the bits above `bits` are what was there
     /// before the write.
     pub whole: bool,
+    /// The bits a narrower write put last over what the function had there itself: `sete al`
+    /// where `rax` held a pointer. All 64 are stated, and a function of a byte ends so too.
+    #[serde(default)]
+    pub over: Option<n0xis_arch::Bits>,
 }
 
 impl Defines {
     /// A full write of a register `word` bits wide.
     pub fn full(word: n0xis_arch::Bits) -> Self {
-        Defines { bits: word, signed: false, extended: false, whole: true }
+        Defines { bits: word, signed: false, extended: false, whole: true, over: None }
     }
 
     /// Of a register that `bits` extended by their sign fill.
     fn by_sign(bits: n0xis_arch::Bits, signed: bool) -> Self {
-        Defines { bits, signed, extended: signed, whole: true }
+        Defines { bits, signed, extended: signed, whole: true, over: None }
     }
 
     /// Two return paths of one function. A path that leaves bits above its width
@@ -274,9 +278,19 @@ impl Defines {
     /// and the narrower answer would say its upper half is never returned. So is
     /// `movsxd rax,edi` on one and `mov eax,esi` on the other, whose upper halves no type of
     /// 32 bits gives both; a byte extended by zeros is a number with a sign as well.
+    ///
+    /// A byte written on one path and all 64 bits on another are of no one type: a function of
+    /// a byte moves 32. One of the two is no result, a `setb al` some condition reads and the
+    /// program never returns with, and nothing says which ([`Defines::is_of_no_type`]). Where
+    /// the 64 are a byte written over a pointer the function had there, both paths are a byte.
     pub fn join(self, other: Defines, word: n0xis_arch::Bits) -> Defines {
+        let all = |d: Defines| d.whole && d.bits == word && word > 32 && d.over.is_none();
+        if self.is_of_no_type(word) || other.is_of_no_type(word) || !self.whole && all(other) || !other.whole && all(self) {
+            return Defines { whole: false, ..Defines::full(word) };
+        }
         let signed = self.signed && other.signed;
         let extended = self.extended && other.extended;
+        let over = if all(self) || all(other) { None } else { self.over.or(other.over) };
         let by_sign_and_by_zeros = match (self.extended, other.extended) {
             (true, false) if !other.signed => Some((self, other)),
             (false, true) if !self.signed => Some((other, self)),
@@ -285,13 +299,18 @@ impl Defines {
         match (self.whole, other.whole) {
             (true, true) => match by_sign_and_by_zeros {
                 Some((sign, zeros)) if zeros.bits < sign.bits && sign.bits < word => sign,
-                Some(_) => Defines::full(word),
-                None => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true },
+                Some(_) => Defines { over, ..Defines::full(word) },
+                None => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true, over },
             },
-            (false, false) => Defines { bits: self.bits.min(other.bits), signed, extended, whole: false },
+            (false, false) => Defines { bits: self.bits.min(other.bits), signed, extended, whole: false, over: None },
             (false, true) => Defines { signed, extended, ..self },
             (true, false) => Defines { signed, extended, ..other },
         }
+    }
+
+    /// Every bit is written on one path and not on another.
+    pub fn is_of_no_type(self, word: n0xis_arch::Bits) -> bool {
+        !self.whole && self.bits >= word
     }
 
     /// See [`Defines::join`], for a path that may have said nothing yet.
@@ -1880,8 +1899,8 @@ fn written(e: &MicroExpr, dst: Option<&str>, defs: &HashMap<&str, Def>, word: n0
             // in, and `xor %eax,%eax; setl %al` 32. Over what came in, or what a call
             // left, the write defines its own bits and the rest is nobody's.
             match own(old, defs, word, depth) {
-                Some(under) => Defines { bits: under.bits.max(n), signed: false, extended: false, whole: under.whole },
-                None => Defines { bits: n, signed: false, extended: false, whole: false },
+                Some(under) => Defines { bits: under.bits.max(n), signed: false, extended: false, whole: under.whole, over: (under.whole && n < under.bits).then_some(n) },
+                None => Defines { bits: n, signed: false, extended: false, whole: false, over: None },
             }
         }
         _ => Defines::full(word),

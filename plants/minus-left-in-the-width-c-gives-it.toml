@@ -1,0 +1,6 @@
+why = "`mov eax,esi; <divide by 3>; neg rax`: the quotient is an `uint32_t` to C and its minus one of 32 bits, `-((uint32_t)rsi / 0x3)`, where the register has all its high ones."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::minus_and_not_turn_the_whole_register"
+message = "-((uint32_t)rsi / 0x3)"
+breaks = ["crates/n0xis-core/src/render/in_c.rs: turned_at_word"]

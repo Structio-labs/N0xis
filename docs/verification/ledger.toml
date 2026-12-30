@@ -486,7 +486,7 @@ layer = "the decompiled body"
 says = "On seven C programs of an open set (x86-64 ELF, gcc and clang), 1 762 of 1 781 printed functions behave like the original machine code at -O0, -O2 and -O3, and 1 172 of 1 190 at -O1 and -Os, which nobody read while fixing defects; 1 753 and 1 165 taken to the letter."
 oracle = "the processor: each printed body compiled alone and run beside the original machine code on the same inputs"
 status = "measured-private"
-measured = "2026-12-30, the code of 0.3.11 (2026-12-26, d96ba8c: 1 758 and 1 159; 2026-12-23, cf1372c: 1 680 and 1 113). CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. By size: up to 20 instructions 1 333 of 1 335 and, at -O1 and -Os, 997 of 999; over 80 instructions 75 of 83 and 21 of 33. Of 19 misses the text marks a gap in 18, one is silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
+measured = "2026-12-30, the code of 0.3.11 (0.3.10 by the same reader: 1 749 and 1 153; by the earlier one, which forgave more, 1 758 and 1 159; 2026-12-23, cf1372c, by the earlier one: 1 680 and 1 113). CodeFuse-DeBench c956988f, images with symbols and without DWARF. Upper bound: widths the text leaves unsaid are tried from a fixed list. By size: up to 20 instructions 1 333 of 1 335 and, at -O1 and -Os, 997 of 999; over 80 instructions 75 of 83 and 21 of 33. Of 19 misses the text marks a gap in 18, one is silent. Calibration: the source itself 1 678 of 1 781; planted mistakes caught 1 600 of 1 677. The scorer is private for now."
 
 [[claim]]
 id = "decomp.large-cxx-sample"

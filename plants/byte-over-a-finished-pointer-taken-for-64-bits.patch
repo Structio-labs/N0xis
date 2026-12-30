@@ -1,0 +1,12 @@
+diff --git a/crates/n0xis-core/src/ssa.rs b/crates/n0xis-core/src/ssa.rs
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -284,7 +284,7 @@ impl Defines {
+     /// program never returns with, and nothing says which ([`Defines::is_of_no_type`]). Where
+     /// the 64 are a byte written over a pointer the function had there, both paths are a byte.
+     pub fn join(self, other: Defines, word: n0xis_arch::Bits) -> Defines {
+-        let all = |d: Defines| d.whole && d.bits == word && word > 32 && d.over.is_none();
++        let all = |d: Defines| d.whole && d.bits == word && word > 32;
+         if self.is_of_no_type(word) || other.is_of_no_type(word) || !self.whole && all(other) || !other.whole && all(self) {
+             return Defines { whole: false, ..Defines::full(word) };
+         }
