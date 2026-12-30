@@ -577,13 +577,14 @@ pub(crate) fn kept_only_for_calls<'b>(blocks: &'b [SsaBlock], sp: Option<&str>, 
     }
     let seen = looked_at(blocks, sp, Arguments::Unasked, Returned::Bits(Bits::MAX));
     let mut without = blocks.to_vec();
+    let mut readers = None;
     for (bi, si, dst, x, bits, written) in writes {
         if seen.get(dst.as_str()).is_some_and(|d| d & bits != 0) {
             continue;
         }
         let entries = entries_behind(&from, x);
         if !entries.is_empty() {
-            for (target, argument, bits) in into_calls(blocks, dst, bits) {
+            for (target, argument, bits) in into_calls(readers.get_or_insert_with(|| Readers::of(blocks)), dst, bits) {
                 goes.extend(entries.iter().map(|entry| KeptForCall { entry, target, argument, bits }));
             }
         }
@@ -647,9 +648,46 @@ fn entries_behind<'b>(from: &HashMap<&'b str, Vec<&'b str>>, v: &'b str) -> Vec<
     seen
 }
 
+/// Where each value of a function is read, in the order of its code. [`into_calls`] is asked of
+/// each write to part of an argument register, and going through all of the code for every
+/// value on the way took 87 G instructions for one function of 62 kB.
+struct Readers<'b> {
+    /// What is made of it: the value made, and by what, or by a merge.
+    made: HashMap<&'b str, Vec<(&'b str, Option<&'b MicroExpr>)>>,
+    /// The arguments it is in.
+    given: HashMap<&'b str, Vec<(&'b CallTarget, usize, &'b MicroExpr)>>,
+}
+
+impl<'b> Readers<'b> {
+    fn of(blocks: &'b [SsaBlock]) -> Readers<'b> {
+        let each = |e: &'b MicroExpr| {
+            let mut names = HashSet::new();
+            crate::optimize::walk_expr_vars(e, &mut |v| names.extend([v]));
+            names
+        };
+        let mut out = Readers { made: HashMap::new(), given: HashMap::new() };
+        for b in blocks {
+            for p in &b.phis {
+                p.inputs.iter().for_each(|i| out.made.entry(&i.value).or_default().push((&p.dst, None)));
+            }
+            for s in &b.stmts {
+                if let MicroStmt::Assign { dst, value } = &s.stmt {
+                    each(value).into_iter().for_each(|v| out.made.entry(v).or_default().push((dst, Some(value))));
+                }
+            }
+        }
+        crate::callee::for_each_call(blocks, &mut |target, args| {
+            for (i, a) in args.iter().enumerate() {
+                each(a).into_iter().for_each(|v| out.given.entry(v).or_default().push((target, i, a)));
+            }
+        });
+        out
+    }
+}
+
 /// The calls the bits `bits` of `from` go into, by copies, merges and what is
 /// computed from them, and where in the argument they are.
-fn into_calls<'b>(blocks: &'b [SsaBlock], from: &'b str, bits: Bitset) -> Vec<(&'b CallTarget, usize, Bitset)> {
+fn into_calls<'b>(readers: &Readers<'b>, from: &'b str, bits: Bitset) -> Vec<(&'b CallTarget, usize, Bitset)> {
     let mut at: HashMap<&str, Bitset> = HashMap::new();
     let mut again = Vec::new();
     note(&mut at, &mut again, from, bits);
@@ -666,21 +704,10 @@ fn into_calls<'b>(blocks: &'b [SsaBlock], from: &'b str, bits: Bitset) -> Vec<(&
     let mut out = Vec::new();
     while let Some(v) = again.pop() {
         let bits = at[v];
-        for b in blocks {
-            for p in &b.phis {
-                if p.inputs.iter().any(|i| i.value == v) {
-                    note(&mut at, &mut again, &p.dst, bits);
-                }
-            }
-            for s in &b.stmts {
-                if let MicroStmt::Assign { dst, value } = &s.stmt {
-                    note(&mut at, &mut again, dst, part(value, v, bits));
-                }
-            }
+        for &(dst, by) in readers.made.get(v).into_iter().flatten() {
+            note(&mut at, &mut again, dst, by.map_or(bits, |e| part(e, v, bits)));
         }
-        crate::callee::for_each_call(blocks, &mut |target, args| {
-            out.extend(args.iter().enumerate().map(|(i, a)| (target, i, part(a, v, bits))).filter(|(.., d)| *d != 0));
-        });
+        out.extend(readers.given.get(v).into_iter().flatten().map(|&(target, i, a)| (target, i, part(a, v, bits))).filter(|(.., d)| *d != 0));
     }
     out
 }

@@ -750,8 +750,9 @@ How a body reads:
   callee nothing can ask, what was set for this call and for nothing else is an argument, and what only may be one
   stands in a comment: `(*rdi)(0x1904 /* maybe also: rdx */)`, `(*rdi)(/* maybe: rdi, rsi */)`, with the register
   where the name does not say it (`v3 in rdx`). `0 /*not read*/` is a place the callee does not read.
-- A signature says `void` where the return register holds nothing the function gave it, and `/*unknown*/` where
-  it holds what a callee nothing can ask left there, or a value something else also reads. `// unreachable: call does not return` follows a call
+- A signature says `void` where the return register holds nothing the function gave it on some way back, and
+  `/*unknown*/` where it holds what a callee nothing can ask left there, or a value something else also reads, and
+  no direct call to the function in the image is followed by a read of that register. `// unreachable: call does not return` follows a call
   whose callee's own graph shows it never comes back. `switch (/*table not read*/)` is a dispatch whose table
   could not be read: its cases have no values.
 - A `local_` is a slot of this function's frame: reached through `rsp`, or through `rbp` where the function

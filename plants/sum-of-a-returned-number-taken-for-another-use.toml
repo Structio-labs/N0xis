@@ -1,0 +1,6 @@
+why = "`double s = g(p); if (n) s += *q; return s;` is printed as `void`: adding to what the call gave is taken for a use of it for something else."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::what_a_call_gave_is_the_result_after_more_is_made_of_it"
+message = "sub_1000("
+breaks = ["crates/n0xis-core/src/ssa.rs: read_for_something_else"]

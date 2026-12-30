@@ -56,6 +56,15 @@ pub struct RegAccess {
     pub writes: Vec<String>,
 }
 
+/// A direct call or jump, as [`Arch::transfers_by_bytes`] gives it: where it is, where it
+/// goes, and which of the two it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub at: Va,
+    pub to: Va,
+    pub call: bool,
+}
+
 /// A function of a code space that identifies functions by index
 /// ([`Arch::indexed_function`]): its index, and where its body starts and
 /// ends.
@@ -421,6 +430,15 @@ pub trait Arch {
                 return;
             }
         }
+    }
+
+    /// Every place in `bytes` where the bytes of a direct call, or of a direct jump as
+    /// long as one, stand, whether or not an instruction begins there. For whoever asks
+    /// which places name an address already known to be a function's: one where no
+    /// instruction begins has to name all of it by chance. Much less than a decode of all
+    /// the code. False, with nothing visited, where the instruction set does not answer.
+    fn transfers_by_bytes(&self, _bytes: &[u8], _va: Va, _visit: &mut dyn FnMut(Transfer)) -> bool {
+        false
     }
 
     /// How many bytes [`decode_range`](Arch::decode_range) steps past an

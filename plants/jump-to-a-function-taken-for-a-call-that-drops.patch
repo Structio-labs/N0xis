@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/callers.rs
++++ b/crates/n0xis-core/src/callers.rs
+@@ -96,7 +96,8 @@
+             match call.then(|| after(ctx, site, reg)) {
+                 Some(Wanted::Read) => return Wanted::Read,
+                 Some(Wanted::Dropped) => dropped = true,
+-                Some(Wanted::NotSaid) | None => other = true,
++                Some(Wanted::NotSaid) => other = true,
++                None => {}
+             }
+         }
+         if dropped && !other { Wanted::Dropped } else { Wanted::NotSaid }

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1516,7 +1516,7 @@
+             continue;
+         }
+         match defs.get(v) {
+-            None if entry.as_deref() == Some(v) => as_entered = true,
++            None if entry.as_deref() == Some(v) => {}
+             None => {
+                 if v.ends_with(".0") && Some(ssa_root(v)) != ret_reg {
+                     out.value = true;

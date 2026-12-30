@@ -1,0 +1,6 @@
+why = "`return a - counter;`, with the counter a variable of the thread, is taken for the check of the stack's guard: the function is printed as `void`."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_variable_of_the_thread_taken_away_is_no_check_of_the_guard"
+message = "void sub_1000"
+breaks = ["crates/n0xis-core/src/ssa.rs: is_the_guard"]

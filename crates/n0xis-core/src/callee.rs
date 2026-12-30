@@ -26,6 +26,7 @@ use n0xis_arch::{CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 use serde::{Deserialize, Serialize};
 
+use crate::callers::{Transfers, Wanted};
 use crate::ir::{CfgArtifact, CfgInput, CfgPass};
 use crate::prototypes::Prototype;
 use crate::signatures::{KnownSignature, known_signature};
@@ -343,6 +344,10 @@ struct Shape {
     only_returned: bool,
     /// Whose result a path returns untouched.
     returns_of: Vec<Callee>,
+    /// Whose floating result it may pass on ([`crate::ssa::ReturnEvidence::floats`]).
+    floats_of: Vec<Callee>,
+    /// Beside a value it makes itself.
+    floats_and_made: bool,
     /// How wide the floating-point number is that it computes and returns, if it does.
     returns_float: Option<n0xis_arch::Bits>,
     /// It has a `ret`.
@@ -381,6 +386,10 @@ struct Memo {
     clobbers: HashMap<u64, Option<Arc<BTreeSet<String>>>>,
     /// Whether each function asked about is a stack probe ([`is_probe`]).
     probes: HashMap<u64, bool>,
+    /// The direct calls and jumps of the image, once somebody asked for them.
+    transfers: Option<Option<Arc<Transfers>>>,
+    /// What the callers of each function do with its result ([`wanted`]).
+    wanted: HashMap<u64, Wanted>,
     /// Whether what an earlier process kept for this image was taken in.
     taken_in: bool,
     /// How many answers the store holds, as far as this process knows: more here
@@ -1193,6 +1202,38 @@ pub(crate) fn is_probe(ctx: &Ctx, va: Va) -> bool {
     answer
 }
 
+/// What the callers of the function at `va` do with its result ([`crate::callers`]).
+fn wanted(ctx: &Ctx, id: Option<&str>, va: Va) -> Wanted {
+    let (Some(id), Some(reg)) = (id, crate::ir::abi_return_register(ctx)) else { return Wanted::NotSaid };
+    if let Some(known) = with_memo(id, |m| m.wanted.get(&va.0).copied()) {
+        return known;
+    }
+    let all = with_memo(id, |m| m.transfers.clone()).unwrap_or_else(|| {
+        let all = Transfers::of(ctx).map(Arc::new);
+        with_memo(id, |m| m.transfers = Some(all.clone()));
+        all
+    });
+    let answer = all.map_or(Wanted::NotSaid, |all| all.wanted(ctx, va, &reg));
+    with_memo(id, |m| {
+        if m.wanted.len() < MEMO_MAX {
+            m.wanted.insert(va.0, answer);
+        }
+    });
+    answer
+}
+
+/// What the function at `va` gives, with what its callers do beside what its body says. One
+/// that reads the result shows that there is one, where the body left it open. Where each
+/// drops it and the body has only the result of a call of its own, which it may be dropping
+/// too, nobody has said that it returns one.
+fn with_its_callers(ctx: &Ctx, id: Option<&str>, va: Va, own_value: bool, by_body: Gives) -> Gives {
+    match by_body {
+        Gives::Unknown if wanted(ctx, id, va) == Wanted::Read => Gives::Value,
+        Gives::Value if !own_value && wanted(ctx, id, va) == Wanted::Dropped => Gives::Unknown,
+        said => said,
+    }
+}
+
 /// The blocks of the function at `va` that lie on a path from its entry which may come
 /// back, as indexes into its graph, where none of them calls anything that comes back and
 /// each path ends in a `ret`: what is written there is all a caller can see changed. A
@@ -1498,7 +1539,9 @@ fn analyse(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Shape> {
     let Body { cfg, opt } = &*body;
     let taken = what_it_takes(ctx, cfg, &opt.blocks, &opt.raw_flow);
     let returns = &opt.raw_flow.returns;
-    let returns_of = returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(va)).collect();
+    let others = |calls: &[CallTarget]| calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(va)).collect();
+    let (returns_of, floats_of) = (others(&returns.calls), others(&returns.floats.calls));
+    let only_returned = made_for_the_caller(ctx, cfg, returns);
     let returns_float = opt.float_return.then(|| crate::typeinfer::float_return_bits(&opt.blocks, &|e| match e {
         MicroExpr::Var(v) => {
             let at = crate::ir::float_arg_registers(ctx).iter().position(|r| v.strip_suffix(".0") == Some(*r))?;
@@ -1506,7 +1549,7 @@ fn analyse(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Shape> {
         }
         _ => None,
     }));
-    Some(Shape { returns_float, returns_value: returns.value, only_returned: returns.only_returned, returns_of, returns_at_all: returns.any, defines: returns.defines, ..taken })
+    Some(Shape { returns_float, returns_value: returns.value, only_returned, returns_of, floats_of, floats_and_made: returns.floats.and_made, returns_at_all: returns.any, defines: returns.defines, ..taken })
 }
 
 /// The half of a [`Shape`] that says what the function is given.
@@ -1742,7 +1785,7 @@ fn gives_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Gives {
                 // It never comes back, so a caller's `return f();` says nothing of a
                 // value: `int g() { return error(); }` has one in its source.
                 Some(s) if !s.returns_at_all => Gives::Unknown,
-                Some(s) => weigh(s.returns_value, s.only_returned, || join_gives(ctx, id, &s.returns_of, depth - 1)),
+                Some(s) => with_its_callers(ctx, id, va, s.only_returned, weigh(s.returns_value, s.only_returned, || join_gives(ctx, id, &s.returns_of, depth - 1))),
             };
             if let Some(id) = id {
                 with_memo(id, |m| {
@@ -1763,10 +1806,37 @@ fn float_given(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option
         Callee::Library(p) => p.returns().filter(|v| v.class == crate::prototypes::Class::Float).map(|v| v.bits),
         Callee::Named { body: va, .. } | Callee::Declared { body: va, .. } | Callee::Body(va) if depth > 0 => {
             let shape = shape_of(ctx, id, va)?;
-            shape.returns_float.or_else(|| if shape.returns_value { None } else { one_float(ctx, id, &shape.returns_of, depth - 1) })
+            shape.returns_float.or_else(|| passed_float(ctx, id, PassedOn { value: shape.returns_value, only_returned: shape.only_returned, ints: &shape.returns_of, floats: &shape.floats_of, and_made: shape.floats_and_made }, depth - 1))
         }
         _ => None,
     }
+}
+
+/// The same of a function that passes such a number on, by the calls that leave their integer
+/// result at its returns and by what each way back leaves in the floating register. A number
+/// made here that nothing else reads was made for the caller, as [`crate::ssa`] has it of a
+/// function that makes one on each way. With none, the integer register says: a path that
+/// returns what a call gave in the floating one has nothing there, so what another path
+/// computed in it is not the result either.
+fn passed_float(ctx: &Ctx, id: Option<&str>, by: PassedOn, depth: u8) -> Option<n0xis_arch::Bits> {
+    let floats = || one_float(ctx, id, by.floats, depth);
+    match (by.ints.is_empty(), by.floats.is_empty()) {
+        _ if by.only_returned => None,
+        (_, false) if by.and_made => floats(),
+        (false, false) => one_float(ctx, id, by.ints, depth).and_then(|_| floats()),
+        _ if by.value => None,
+        (true, _) => floats(),
+        (false, true) => one_float(ctx, id, by.ints, depth),
+    }
+}
+
+/// What [`passed_float`] is asked by: see [`crate::ssa::ReturnEvidence`].
+struct PassedOn<'a> {
+    value: bool,
+    only_returned: bool,
+    ints: &'a [Callee],
+    floats: &'a [Callee],
+    and_made: bool,
 }
 
 /// The same of a result that is one of several callees'.
@@ -1785,12 +1855,10 @@ pub(crate) fn float_result(ctx: &Ctx, cfg: &CfgArtifact, target: &CallTarget) ->
 /// How wide the floating-point number is that the function in hand passes on from the
 /// calls it returns the results of: `return atan(x);` computes nothing itself.
 pub(crate) fn passes_on_a_float(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Option<n0xis_arch::Bits> {
-    if flow.returns.value {
-        return None;
-    }
     let id = ctx_identity(ctx);
-    let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
-    one_float(ctx, id.as_deref(), &callees, depth(&id))
+    let others = |calls: &[CallTarget]| -> Vec<Callee> { calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect() };
+    let returns = &flow.returns;
+    passed_float(ctx, id.as_deref(), PassedOn { value: returns.value, only_returned: made_for_the_caller(ctx, cfg, returns), ints: &others(&returns.calls), floats: &others(&returns.floats.calls), and_made: returns.floats.and_made }, depth(&id))
 }
 
 /// One path that gives a value makes it a function that does; one that nothing can
@@ -1832,7 +1900,9 @@ pub(crate) fn function_gives(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Gi
     let id = ctx_identity(ctx);
     let depth = depth(&id);
     let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
-    weigh(flow.returns.value, flow.returns.only_returned, || join_gives(ctx, id.as_deref(), &callees, depth))
+    let only_returned = made_for_the_caller(ctx, cfg, &flow.returns);
+    let by_body = weigh(flow.returns.value, only_returned, || join_gives(ctx, id.as_deref(), &callees, depth));
+    with_its_callers(ctx, id.as_deref(), cfg.start, only_returned, by_body)
 }
 
 /// How much of the return register a callee defines, or `None` where that is not known:
@@ -1841,7 +1911,9 @@ pub(crate) fn function_gives(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Gi
 /// extension to it: an import's result is the caller's to trust as declared.
 fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<Defines> {
     if let Callee::Library(p) = callee {
-        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits, signed: v.signed, whole: true });
+        // The tables are of a 64-bit system, and `malloc` gives 32 bits on a 32-bit one.
+        let word = ctx.arch.pointer_size().map_or(64, |bytes| n0xis_arch::Bits::from(bytes) * 8);
+        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits.min(word), signed: v.signed, whole: true });
     }
     if let Callee::Named { sig, body } = callee {
         let by_name = said_by_name(ctx, id, sig, body, depth);
@@ -1903,6 +1975,17 @@ pub(crate) fn function_defines(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> 
     let depth = depth(&id);
     let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
     join_defines(ctx, id.as_deref(), flow.returns.defines, &callees, depth)
+}
+
+/// Whether some way back leaves in the register of a result what can only be meant for the
+/// caller: a value made for the `ret` and nothing else, or the result of a library function
+/// that is lost where nobody has it, as this function would have it if it returned nothing.
+fn made_for_the_caller(ctx: &Ctx, cfg: &CfgArtifact, returns: &crate::ssa::ReturnEvidence) -> bool {
+    let lost = |t: &CallTarget, read: bool| match callee_of(ctx, cfg, t) {
+        Callee::Library(p) => p.is_lost_unless_returned(read),
+        _ => false,
+    };
+    returns.only_returned || returns.alone.iter().any(|(t, read)| lost(t, *read))
 }
 
 /// A value computed for the return and nothing else is one. One that something else
@@ -2978,10 +3061,13 @@ mod tests {
         assert!(sig.starts_with("/*unknown*/"), "{sig}");
     }
 
-    /// `test ecx,ecx; je over; mov eax,1; over: ret`: one path is enough.
+    /// `test ecx,ecx; je over; mov eax,1; over: ret`: a number made for nothing but the
+    /// `ret`, and a way back that leaves what the caller had. C allows both of one function
+    /// that returns a value; of one that returns none the number is of no use.
     #[test]
-    fn one_path_with_a_value_makes_a_return() {
-        assert!(!says_void(&image(vec![0x85, 0xc9, 0x74, 0x05, 0xb8, 1, 0, 0, 0, 0xc3], RET, RET)).starts_with("void "));
+    fn a_path_with_a_value_and_one_with_none_leave_it_open() {
+        let said = says_void(&image(vec![0x85, 0xc9, 0x74, 0x05, 0xb8, 1, 0, 0, 0, 0xc3], RET, RET));
+        assert!(said.starts_with("/*unknown*/ "), "{said}");
     }
 
     /// `call g; ret`: what `g` left. Void if `g` gives nothing, and it prints no

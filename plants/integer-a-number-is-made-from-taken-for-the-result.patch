@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1821,7 +1821,8 @@
+     let floats = || one_float(ctx, id, by.floats, depth);
+     match (by.ints.is_empty(), by.floats.is_empty()) {
+         _ if by.only_returned => None,
+-        (_, false) if by.and_made => floats(),
++        (_, false) if by.and_made && !by.value => floats(),
++        _ if by.value => None,
+         (false, false) => one_float(ctx, id, by.ints, depth).and_then(|_| floats()),
+         _ if by.value => None,
+         (true, _) => floats(),

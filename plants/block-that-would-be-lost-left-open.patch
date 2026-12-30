@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1980,7 +1980,7 @@
+ /// that is lost where nobody has it, as this function would have it if it returned nothing.
+ fn made_for_the_caller(ctx: &Ctx, cfg: &CfgArtifact, returns: &crate::ssa::ReturnEvidence) -> bool {
+     let lost = |t: &CallTarget, read: bool| match callee_of(ctx, cfg, t) {
+-        Callee::Library(p) => p.is_lost_unless_returned(read),
++        Callee::Library(p) => p.is_lost_unless_returned(read) && returns.only_returned,
+         _ => false,
+     };
+     returns.only_returned || returns.alone.iter().any(|(t, read)| lost(t, *read))

@@ -1,0 +1,6 @@
+why = "A function whose caller reads what it returns is said to have a result nobody knows of."
+package = "n0xis-core"
+target = "lib"
+test = "callers::tests::a_caller_that_reads_the_result_says_there_is_one"
+message = "/*unknown*/ sub_1000"
+breaks = ["crates/n0xis-core/src/callee.rs: with_its_callers"]

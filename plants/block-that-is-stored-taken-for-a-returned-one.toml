@@ -1,0 +1,6 @@
+why = "A function that stores the block `malloc` gave and returns nothing is said to return it."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::what_would_be_lost_otherwise_is_returned"
+message = "libc.so.6!malloc: "
+breaks = ["crates/n0xis-core/src/ssa.rs: return_evidence"]

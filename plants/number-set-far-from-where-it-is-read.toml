@@ -1,0 +1,6 @@
+why = "A number a compiler put into a register stays a statement of its own, some lines above the call it is an argument of."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_jump_through_a_slot_with_the_frame_given_back_is_a_tail_call"
+message = "is passed"
+breaks = ["crates/n0xis-core/src/optimize.rs: constant_round"]

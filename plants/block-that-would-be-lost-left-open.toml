@@ -1,0 +1,6 @@
+why = "A function that returns a block `malloc` gave is said to have a result nobody knows of, though the block would be lost if it returned nothing."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::what_would_be_lost_otherwise_is_returned"
+message = "libc.so.6!malloc: /*unknown*/"
+breaks = ["crates/n0xis-core/src/callee.rs: made_for_the_caller"]

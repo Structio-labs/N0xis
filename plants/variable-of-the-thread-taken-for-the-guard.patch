@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -900,7 +900,7 @@
+ fn is_the_guard(e: &MicroExpr) -> bool {
+     let MicroExpr::Load { addr, .. } = e else { return false };
+     let MicroExpr::Call { target: CallTarget::Intrinsic(name), args } = addr.as_ref() else { return false };
+-    matches!((name.as_str(), args.as_slice()), ("__seg_fs", [MicroExpr::Const { value: 0x28, .. }]) | ("__seg_gs", [MicroExpr::Const { value: 0x14 | 0x28, .. }]))
++    matches!((name.as_str(), args.as_slice()), ("__seg_fs", [MicroExpr::Const { .. }]) | ("__seg_gs", [MicroExpr::Const { value: 0x14 | 0x28, .. }]))
+ }
+ 
+ /// Whether `e` takes the thread's stack guard away from the copy kept in the frame:

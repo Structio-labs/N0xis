@@ -1,0 +1,6 @@
+why = "A caller that ends in the function passes its result on, and is not counted: the function is said to have a result nobody knows of."
+package = "n0xis-core"
+target = "lib"
+test = "callers::tests::a_value_out_of_a_call_that_every_caller_drops_is_not_said_to_be_returned"
+message = "/*unknown*/ sub_1000"
+breaks = ["crates/n0xis-core/src/callers.rs: Transfers::wanted"]

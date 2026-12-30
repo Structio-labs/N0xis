@@ -143,6 +143,15 @@ pub struct RawFlow {
     /// still lists the convention's registers, which the ones its body is printed from no
     /// longer do.
     pub(crate) own: Option<crate::callee::Uses>,
+    /// What stands in the floating result register at each way back.
+    pub(crate) float_at_ret: Vec<FloatAtRet>,
+}
+
+/// See [`RawFlow::float_at_ret`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FloatAtRet {
+    pub block: usize,
+    pub version: String,
 }
 
 /// See [`RawFlow::floats_passed`].
@@ -180,6 +189,9 @@ pub struct ReturnEvidence {
     pub value: bool,
     /// Calls whose result some path returns untouched: only the callee can say.
     pub calls: Vec<CallTarget>,
+    /// Those of them whose result nothing here stores, hands on or computes with, and whether
+    /// something looks at it: reads through it, or compares it.
+    pub alone: Vec<(CallTarget, bool)>,
     /// Of what is computed for a return, some is computed for nothing else. A value also
     /// read on its way, `mov (%rdi),%rax; add $1,%rax; mov %rax,(%rdi); ret`, may be the
     /// result or only what was left there, and the bytes do not say.
@@ -192,6 +204,18 @@ pub struct ReturnEvidence {
     /// path that returns a call's result untouched is in `calls`, and only the callee
     /// can say how much that is.
     pub defines: Option<Defines>,
+    pub floats: FloatsLeft,
+}
+
+/// The calls whose floating result may be what the function returns: each way back leaves in
+/// the floating register what one of them did, or a value made here, and nothing else reads
+/// it. No calls where one way does not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FloatsLeft {
+    pub calls: Vec<CallTarget>,
+    /// Some way leaves a value made here: a sum that begins with what a call gave, or that
+    /// result loaded back from the stack, where it was kept over another call.
+    pub and_made: bool,
 }
 
 /// How much of the return register a write defines. The lift returns the whole register
@@ -258,9 +282,153 @@ impl Pass for SsaPass {
         crate::alloca::settle(&mut ssa.blocks, ctx.arch, if crate::ir::float_args_share_position(ctx) { 0x20 } else { 0 });
         let word = ctx.arch.pointer_size().map_or(0, |bytes| n0xis_arch::Bits::from(bytes) * 8);
         ssa.raw_flow.floats_passed = floats_passed(&cfg, &ssa.blocks, &crate::typeinfer::abi_arg_regs(ctx), crate::ir::float_arg_registers(ctx));
-        ssa.raw_flow.returns = return_evidence(&ssa.blocks, crate::ir::abi_return_register(ctx).as_deref(), word, ctx.arch.stack_pointer().map(|sp| (sp, ctx.arch.pointer_size())));
+        let result = crate::ir::abi_return_register(ctx);
+        // gcc passes the first argument of an i386 function of its own in the same register,
+        // and so does a convention that is not C's, where the function reads what it holds.
+        let not_given = result.as_deref().is_some_and(|r| word == 64 && !crate::typeinfer::abi_arg_regs(ctx).contains(&r) && !reads_as_entered(&ssa.blocks, r));
+        ssa.raw_flow.returns = return_evidence(&ssa.blocks, result.as_deref(), not_given, word, ctx.arch.stack_pointer().map(|sp| (sp, ctx.arch.pointer_size())));
+        let returns = &mut ssa.raw_flow.returns;
+        if returns.any && !returns.only_returned && !ssa.float_return {
+            let frame = || ctx.arch.stack_pointer().map(|sp| frame_offsets(&ssa.blocks, sp, ctx.arch.pointer_size()));
+            returns.floats = floats_left(&ssa.blocks, &ssa.raw_flow.float_at_ret, frame);
+        }
         Ok(ssa)
     }
+}
+
+/// Whether the function computes with what `reg` held as it was entered. To keep it on the
+/// stack is not to, nor is what a function with unnamed arguments does with `al`, the count
+/// of them in vector registers: it compares it with zero.
+fn reads_as_entered(blocks: &[SsaBlock], reg: &str) -> bool {
+    let entry = format!("{reg}.0");
+    let mut read = BTreeSet::new();
+    for s in blocks.iter().flat_map(|b| &b.stmts) {
+        match &s.stmt {
+            MicroStmt::Return(_) | MicroStmt::Store { value: MicroExpr::Var(_), .. } => {}
+            MicroStmt::Assign { dst, value: MicroExpr::Var(v) } if ssa_root(dst) == ssa_root(v) => {}
+            MicroStmt::Assign { dst, value: MicroExpr::Compare { kind: CmpKind::Test, .. } } if ssa_root(dst) == FLAGS_VAR => {}
+            MicroStmt::Call { args, .. } if args.iter().all(|a| matches!(a, MicroExpr::Var(_))) => {}
+            stmt => stmt_uses(stmt, &mut read),
+        }
+    }
+    read.contains(&entry)
+}
+
+/// See [`ReturnEvidence::floats`]. `at_ret` is what stands in the floating register at each
+/// way back; one that ends in another function leaves what that one does. `frame` places
+/// what the function keeps on its stack.
+fn floats_left(blocks: &[SsaBlock], at_ret: &[FloatAtRet], frame: impl FnOnce() -> Option<Frame>) -> FloatsLeft {
+    let mut left: HashMap<&str, &CallTarget> = HashMap::new();
+    let mut made: HashMap<&str, &MicroExpr> = HashMap::new();
+    let mut from: HashMap<&str, Vec<&str>> = HashMap::new();
+    for b in blocks {
+        from.extend(b.phis.iter().map(|p| (p.dst.as_str(), p.inputs.iter().map(|i| i.value.as_str()).collect())));
+        let mut last = None;
+        for s in &b.stmts {
+            match &s.stmt {
+                MicroStmt::Call { target, ret, .. } => {
+                    last = Some((s.va, target));
+                    left.extend(ret.as_deref().map(|r| (r, target)));
+                }
+                // Kept over a call that leaves it alone.
+                MicroStmt::Assign { dst, value: MicroExpr::Var(v) } if ssa_root(v) == ssa_root(dst) => {
+                    from.insert(dst, vec![v]);
+                }
+                MicroStmt::Assign { dst, value: MicroExpr::Unknown(u) } => {
+                    left.extend(last.filter(|(va, _)| *va == s.va && u == n0xis_arch::CALL_CLOBBER).map(|(_, t)| (dst.as_str(), t)));
+                }
+                MicroStmt::Assign { dst, value } => {
+                    made.insert(dst, value);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = FloatsLeft::default();
+    let mut returned: BTreeSet<&str> = BTreeSet::new();
+    let mut work: Vec<&str> = Vec::new();
+    for at in at_ret {
+        let b = &blocks[at.block];
+        if b.terminator != "tail-call" {
+            work.push(&at.version);
+        } else if let Some(MicroStmt::Call { target, .. }) = b.stmts.iter().rev().map(|s| &s.stmt).find(|s| matches!(s, MicroStmt::Call { .. })) {
+            out.calls.push(target.clone());
+        }
+    }
+    while let Some(v) = work.pop() {
+        if !returned.insert(v) {
+            continue;
+        }
+        match (from.get(v), left.get(v)) {
+            (Some(inputs), _) => work.extend(inputs),
+            (None, Some(target)) => out.calls.push((*target).clone()),
+            (None, None) if made.contains_key(v) => out.and_made = true,
+            (None, None) => return FloatsLeft::default(),
+        }
+    }
+    if out.calls.is_empty() || read_for_something_else(blocks, &returned, &from, &made, frame) { FloatsLeft::default() } else { out }
+}
+
+/// Whether something but the `ret` reads one of the `returned` versions. What only makes
+/// another of them does not: `sum = sum + a[i]`. Nor does keeping one on the stack over a
+/// call, where it is loaded back to be returned.
+fn read_for_something_else(blocks: &[SsaBlock], returned: &BTreeSet<&str>, from: &HashMap<&str, Vec<&str>>, made: &HashMap<&str, &MicroExpr>, frame: impl FnOnce() -> Option<Frame>) -> bool {
+    let mut part = returned.clone();
+    let mut work: Vec<&str> = returned.iter().copied().collect();
+    while let Some(v) = work.pop() {
+        let mut of = from.get(v).cloned().unwrap_or_default();
+        if let Some(e) = made.get(v) {
+            crate::optimize::walk_expr_vars(e, &mut |r| of.extend(in_a_vector(r).then_some(r)));
+        }
+        work.extend(of.into_iter().filter(|r| part.insert(*r)));
+    }
+    // The same values by the names they have further on.
+    let mut watched = returned.clone();
+    loop {
+        let before = watched.len();
+        watched.extend(from.iter().filter(|(_, of)| of.iter().any(|v| watched.contains(v))).map(|(to, _)| *to).collect::<Vec<_>>());
+        if watched.len() == before {
+            break;
+        }
+    }
+    let mut kept: Vec<&MicroExpr> = Vec::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
+    // What another register is made of is read where that one is: the second half of a pair,
+    // made of the first, is left at the `ret` too, and nothing here reads it.
+    let mut makes: HashMap<&str, &MicroExpr> = HashMap::new();
+    for b in blocks {
+        for s in &b.stmts {
+            match &s.stmt {
+                MicroStmt::Return(_) => continue,
+                MicroStmt::Assign { dst, .. } if part.contains(dst.as_str()) || from.contains_key(dst.as_str()) => continue,
+                MicroStmt::Assign { dst, value } => {
+                    makes.insert(dst, value);
+                }
+                MicroStmt::Store { addr, value: MicroExpr::Var(v), .. } if watched.contains(v.as_str()) => {
+                    kept.push(addr);
+                    collect_expr_vars(addr, &mut read);
+                }
+                stmt => stmt_uses(stmt, &mut read),
+            }
+        }
+        b.condition.iter().for_each(|c| collect_expr_vars(c, &mut read));
+    }
+    let mut work: Vec<String> = read.iter().cloned().collect();
+    while let Some(v) = work.pop() {
+        let mut of = BTreeSet::new();
+        makes.get(v.as_str()).iter().for_each(|e| collect_expr_vars(e, &mut of));
+        of.extend(from.get(v.as_str()).into_iter().flatten().map(|v| v.to_string()));
+        work.extend(of.into_iter().filter(|r| read.insert(r.clone())));
+    }
+    if watched.iter().any(|v| read.contains(*v)) {
+        return true;
+    }
+    if kept.is_empty() {
+        return false;
+    }
+    let Some(frame) = frame() else { return true };
+    let back: BTreeSet<i128> = returned.iter().filter_map(|v| made.get(v)).filter_map(|e| if let MicroExpr::Load { addr, .. } = e { frame.offset_of(addr) } else { None }).collect();
+    kept.iter().any(|addr| frame.offset_of(addr).is_none_or(|at| !back.contains(&at)))
 }
 
 /// See [`RawFlow::floats_passed`]: which of `regs` no path to each call has written. A call
@@ -814,12 +982,30 @@ fn put_back(name: &str, value: &MicroExpr, blocks: &[SsaBlock], stack_pointer: &
     blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.stmt, MicroStmt::Store { addr, value: MicroExpr::Var(v), .. } if *v == entry && at.offset_of(addr) == Some(slot)))
 }
 
+/// The guard of the thread's stack: `fs:0x28`, on i386 `gs:0x14`, in a kernel `gs:0x28`.
+/// Another place there is a variable of the thread: `return a - counter;` takes one away as
+/// the check does.
+fn is_the_guard(e: &MicroExpr) -> bool {
+    let MicroExpr::Load { addr, .. } = e else { return false };
+    let MicroExpr::Call { target: CallTarget::Intrinsic(name), args } = addr.as_ref() else { return false };
+    matches!((name.as_str(), args.as_slice()), ("__seg_fs", [MicroExpr::Const { value: 0x28, .. }]) | ("__seg_gs", [MicroExpr::Const { value: 0x14 | 0x28, .. }]))
+}
+
 /// Whether `e` takes the thread's stack guard away from the copy kept in the frame:
 /// `mov rax,[rbp-8]; sub rax,fs:0x28; jne fail`. The difference is made for the branch, and
 /// gcc makes it in `rax` where the function returns nothing there.
 fn checks_the_guard(e: &MicroExpr) -> bool {
-    let of_the_thread = |e: &MicroExpr| matches!(e, MicroExpr::Load { addr, .. } if matches!(addr.as_ref(), MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if name.starts_with("__seg_") && matches!(args.as_slice(), [MicroExpr::Const { .. }])));
-    matches!(e, MicroExpr::Binary(BinOp::Sub | BinOp::Xor, l, r) if of_the_thread(l) || of_the_thread(r))
+    matches!(e, MicroExpr::Binary(BinOp::Sub | BinOp::Xor, l, r) if is_the_guard(l) || is_the_guard(r))
+}
+
+/// The version `stmt` compares with what is in memory: clang's check of the guard,
+/// `mov rax,fs:0x28; cmp rax,[rsp+8]; jne fail`.
+fn compared_with_memory(stmt: &MicroStmt) -> Option<&str> {
+    let MicroStmt::Assign { value: MicroExpr::Compare { kind: CmpKind::Cmp, lhs, rhs }, .. } = stmt else { return None };
+    match (lhs.as_ref(), rhs.as_ref()) {
+        (MicroExpr::Var(v), MicroExpr::Load { .. }) | (MicroExpr::Load { .. }, MicroExpr::Var(v)) => Some(v),
+        _ => None,
+    }
 }
 
 /// Was `name` **computed by this function**, as opposed to arriving in the
@@ -1229,13 +1415,14 @@ pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&'static str>,
         unwinds: stack_pointer.is_some_and(|sp| at.iter().any(|(v, off)| ssa_root(v) == sp && *off > i128::from(word_bytes.unwrap_or(8)))),
         pointed: stack_pointer.map(|sp| pointed_offsets(blocks, &at, sp)).unwrap_or_default(),
     };
-    RawFlow { moved, saved, stored_at, stored_part, returns: ReturnEvidence::default(), frame, slots, floats_passed: Vec::new(), own: None }
+    RawFlow { moved, saved, stored_at, stored_part, returns: ReturnEvidence::default(), frame, slots, floats_passed: Vec::new(), own: None, float_at_ret: Vec::new() }
 }
 
 /// See [`ReturnEvidence`]. `ret_reg` is the convention's integer return register: its
 /// entry value, and a marker of what a call may have changed, are no value. A phi
 /// asks each of the paths into it. `word` is the width of the register.
-fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch::Bits, stack: Option<(&str, Option<u8>)>) -> ReturnEvidence {
+/// `not_given`: the convention passes nothing in `ret_reg`.
+fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, word: n0xis_arch::Bits, stack: Option<(&str, Option<u8>)>) -> ReturnEvidence {
     let mut defs: HashMap<&str, Def> = HashMap::new();
     for b in blocks {
         for p in &b.phis {
@@ -1260,6 +1447,10 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
         }
     }
     let mut out = ReturnEvidence::default();
+    let (mut none_there, mut as_entered) = (false, false);
+    // What a function was entered with in the register of its result, given back as it came.
+    // Where the convention passes nothing in that register it is nobody's.
+    let entry = ret_reg.filter(|_| not_given).map(|r| format!("{r}.0"));
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut work: Vec<&str> = Vec::new();
     // Versions that reach the `ret` over a call that leaves the register alone. A result
@@ -1271,16 +1462,25 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
     // that something reads is read too.
     let mut read: BTreeSet<&str> = BTreeSet::new();
     let mut owned: BTreeSet<String> = BTreeSet::new();
+    // And of these the ones that take the value itself elsewhere.
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    let mut taken_by_others: BTreeSet<String> = BTreeSet::new();
     // A register kept over a call is read by nothing there: read where the version after is.
     let mut kept: Vec<(&str, &str)> = Vec::new();
+    let mut compared: BTreeSet<&str> = BTreeSet::new();
     for b in blocks {
         for s in &b.stmts {
+            compared.extend(compared_with_memory(&s.stmt));
             if let MicroStmt::Assign { dst, value: MicroExpr::Var(from) } = &s.stmt
                 && ssa_root(from) == ssa_root(dst)
             {
                 kept.push((dst, from));
             } else if !matches!(s.stmt, MicroStmt::Return(_)) && !flags_by_product(&s.stmt) {
                 stmt_uses(&s.stmt, &mut owned);
+                match &s.stmt {
+                    MicroStmt::Assign { value, .. } | MicroStmt::Store { value, .. } => takes(value, &mut taken),
+                    stmt => stmt_uses(stmt, &mut taken_by_others),
+                }
             }
         }
         if let Some(c) = &b.condition {
@@ -1288,18 +1488,19 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
         }
     }
     read.extend(owned.iter().map(String::as_str));
-    loop {
-        let before = read.len();
-        for b in blocks {
-            for p in &b.phis {
-                if read.contains(p.dst.as_str()) {
-                    read.extend(p.inputs.iter().map(|i| i.value.as_str()));
+    taken.extend(taken_by_others.iter().map(String::as_str));
+    for set in [&mut read, &mut taken] {
+        loop {
+            let before = set.len();
+            for p in blocks.iter().flat_map(|b| &b.phis) {
+                if set.contains(p.dst.as_str()) {
+                    set.extend(p.inputs.iter().map(|i| i.value.as_str()));
                 }
             }
-        }
-        read.extend(kept.iter().filter(|(dst, _)| read.contains(dst)).map(|(_, from)| *from).collect::<Vec<_>>());
-        if read.len() == before {
-            break;
+            set.extend(kept.iter().filter(|(dst, _)| set.contains(dst)).map(|(_, from)| *from).collect::<Vec<_>>());
+            if set.len() == before {
+                break;
+            }
         }
     }
     for b in blocks {
@@ -1326,6 +1527,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
             continue;
         }
         match defs.get(v) {
+            None if entry.as_deref() == Some(v) => as_entered = true,
             None => {
                 if v.ends_with(".0") && Some(ssa_root(v)) != ret_reg {
                     out.value = true;
@@ -1333,8 +1535,8 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
                 }
             }
             Some(Def::Clobber) => {}
-            // What the caller had there, or the check of the frame's guard: nobody's result.
-            Some(Def::Other(e)) if checks_the_guard(e) || stack.is_some_and(|(sp, bytes)| put_back(v, e, blocks, sp, bytes)) => {}
+            Some(Def::Other(e)) if checks_the_guard(e) || is_the_guard(e) && compared.contains(v) => none_there = true,
+            Some(Def::Other(e)) if stack.is_some_and(|(sp, bytes)| put_back(v, e, blocks, sp, bytes)) => none_there |= entry.is_some(),
             Some(Def::Other(e)) => {
                 out.value = true;
                 out.only_returned |= !read.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
@@ -1346,7 +1548,12 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
                 out.value = true;
                 out.defines = Some(Defines::full(word).join_onto(out.defines));
             }
-            Some(Def::Call(t)) => out.calls.push((*t).clone()),
+            Some(Def::Call(t)) => {
+                out.calls.push((*t).clone());
+                if !taken.contains(v) {
+                    out.alone.push(((*t).clone(), read.contains(v)));
+                }
+            }
             Some(Def::Phi(inputs)) => {
                 if over_a_call.contains(v) {
                     over_a_call.extend(inputs.iter().map(|i| i.value.as_str()));
@@ -1369,7 +1576,33 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, word: n0xis_arch:
             }
         }
     }
+    // The check of the guard is made in a register that holds nothing more, and what the
+    // caller had there is given back where nothing took its place. One way back says it of
+    // all: a function that returns a value does on each. What another way leaves there, a
+    // call in the tail or a number made for a store, is not taken for one.
+    if none_there || as_entered && !out.only_returned {
+        return ReturnEvidence { any: true, ..ReturnEvidence::default() };
+    }
+    // But C lets a function that returns a value end without one. Where another way makes one
+    // for nothing else, the two speak against each other, and it is left open.
+    if as_entered {
+        return ReturnEvidence { only_returned: false, calls: Vec::new(), alone: Vec::new(), ..out };
+    }
     out
+}
+
+/// The variables whose value `e` is made of: not those it only reads through or compares.
+fn takes<'e>(e: &'e MicroExpr, out: &mut BTreeSet<&'e str>) {
+    match e {
+        MicroExpr::Var(v) => drop(out.insert(v)),
+        MicroExpr::Unary(_, e) | MicroExpr::Cast { expr: e, .. } | MicroExpr::AddrOf(e) => takes(e, out),
+        MicroExpr::Binary(_, a, b) | MicroExpr::Select { a, b, .. } => {
+            takes(a, out);
+            takes(b, out);
+        }
+        MicroExpr::Call { args, .. } => args.iter().for_each(|a| takes(a, out)),
+        MicroExpr::Load { .. } | MicroExpr::Compare { .. } | MicroExpr::Const { .. } | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
+    }
 }
 
 /// What defines a version of a register, as [`return_evidence`] reads it.
@@ -2099,7 +2332,8 @@ fn build_ssa(
     crate::merged_flags::settle(&mut blocks, arch, &defs);
     test_what_a_loop_counts_to(&mut blocks);
     crate::demand::settle_lanes(&mut blocks, arch.stack_pointer(), crate::demand::Returned::of(float_return, n0xis_arch::Bits::MAX));
-    let raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
+    let mut raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
+    raw_flow.float_at_ret = ret_sites.into_iter().map(|r| FloatAtRet { block: r.block, version: r.float }).collect();
     SsaArtifact {
         start: cfg.start,
         end: cfg.end,

@@ -1,0 +1,6 @@
+why = "A function that checks the stack's guard in the register of a result has none, and is said to return what a call on another way back gives."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_guard_checked_in_the_result_register_says_there_is_none"
+message = "uint64_t sub_1000"
+breaks = ["crates/n0xis-core/src/ssa.rs: return_evidence"]

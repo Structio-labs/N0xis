@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/optimize.rs
++++ b/crates/n0xis-core/src/optimize.rs
+@@ -526,7 +526,7 @@
+                 let register = dst.split('.').next().unwrap_or(dst);
+                 // A vector register holds more than a number says.
+                 if Some(register) != sp && register != n0xis_arch::FLAGS_VAR && !crate::demand::is_vector(register) {
+-                    constants.insert(dst.clone(), value.clone());
++                    if constants.len() > usize::MAX - 1 { constants.insert(dst.clone(), value.clone()); }
+                 }
+             }
+         }

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1550,7 +1550,7 @@
+             }
+             Some(Def::Call(t)) => {
+                 out.calls.push((*t).clone());
+-                if !taken.contains(v) {
++                if !taken.contains(v) || read.contains(v) {
+                     out.alone.push(((*t).clone(), read.contains(v)));
+                 }
+             }

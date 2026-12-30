@@ -1,9 +1,8 @@
-diff --git a/crates/n0xis-core/src/lift.rs b/crates/n0xis-core/src/lift.rs
 --- a/crates/n0xis-core/src/lift.rs
 +++ b/crates/n0xis-core/src/lift.rs
-@@ -57,7 +57,7 @@
-         let mut blocks = Vec::with_capacity(cfg.blocks.len());
+@@ -58,7 +58,7 @@
          let pads = crate::landing_pad::LandingPads::of(ctx, &cfg);
+         let either_way = cfg.blocks.iter().flat_map(|b| &b.insns).any(|i| ctx.arch.turns_direction(&i.text));
          for block in &cfg.blocks {
 -            let mut stmts = pads.head(block.start);
 +            let mut stmts: Vec<LiftedStmt> = pads.head(Va(block.start.0 + 1));

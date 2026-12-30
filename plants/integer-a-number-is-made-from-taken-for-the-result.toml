@@ -1,0 +1,6 @@
+why = "Of two ways to one `ret`, a call that gives a `double` and a number made from an integer, the integer is printed as the result."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::an_integer_a_number_is_made_from_is_not_the_result_beside_a_call_that_gives_one"
+message = "uint64_t sub_1000"
+breaks = ["crates/n0xis-core/src/callee.rs: passed_float"]

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/callers.rs
++++ b/crates/n0xis-core/src/callers.rs
+@@ -62,7 +62,7 @@
+             let mut done = 0u64;
+             while done < *size {
+                 let from = start.0 + done;
+-                let bytes = ctx.source.read(Va(from), WINDOW + PAST).unwrap_or_default();
++                let bytes = ctx.source.read(Va(from), WINDOW).unwrap_or_default();
+                 let known = ctx.arch.transfers_by_bytes(&bytes, Va(from), &mut |t| {
+                     if t.at.0 - from < WINDOW as u64 && code(t.to.0) {
+                         at.push(((t.to.0 - base) as u32, ((t.at.0 - base) as u32) << 1 | u32::from(t.call)));

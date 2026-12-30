@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/interface.rs
++++ b/crates/n0xis-core/src/interface.rs
+@@ -696,7 +696,7 @@
+         // only where something reads what it makes.
+         let mut merges: Vec<&crate::ssa::Phi> = raw.iter().flat_map(|b| &b.phis).collect();
+         loop {
+-            let (now, later): (Vec<_>, Vec<_>) = merges.into_iter().partition(|p| !passed || read.contains(p.dst.as_str()));
++            let (now, later): (Vec<_>, Vec<_>) = merges.into_iter().partition(|p| !p.dst.is_empty() || passed && read.contains(p.dst.as_str()));
+             merges = later;
+             if now.is_empty() {
+                 break;

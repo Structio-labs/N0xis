@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/callee.rs
++++ b/crates/n0xis-core/src/callee.rs
+@@ -1228,7 +1228,7 @@
+ /// too, nobody has said that it returns one.
+ fn with_its_callers(ctx: &Ctx, id: Option<&str>, va: Va, own_value: bool, by_body: Gives) -> Gives {
+     match by_body {
+-        Gives::Unknown if wanted(ctx, id, va) == Wanted::Read => Gives::Value,
++        Gives::Unknown if wanted(ctx, id, va) == Wanted::Read => Gives::Unknown,
+         Gives::Value if !own_value && wanted(ctx, id, va) == Wanted::Dropped => Gives::Unknown,
+         said => said,
+     }

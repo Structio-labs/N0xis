@@ -682,13 +682,26 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
     // is: the lift has every call and every `ret` name the integer one.
     let mut returned_in: HashMap<&str, &str> = HashMap::new();
     let given = |target: &CallTarget| crate::callee::float_result(ctx, cfg, target).is_some();
+    // Where the integer register holds something else at the `ret`, the check of the stack's
+    // guard or what a number was made from, the result is what stands in the floating one.
+    let passed = !flow.returns.floats.calls.is_empty() && crate::callee::passes_on_a_float(ctx, cfg, flow).is_some();
     let floating: Vec<(usize, usize)> = calls.iter().filter(|(_, _, target, ..)| given(target)).map(|&(bi, si, ..)| (bi, si)).collect();
     if let (false, Some(float)) = (floating.is_empty(), crate::ir::float_return_registers(ctx).0) {
         let returned = |s: &MicroStmt| matches!(s, MicroStmt::Return(Some(MicroExpr::Var(_))));
         let mut read: BTreeSet<&str> = BTreeSet::new();
         for b in &raw {
-            read.extend(b.phis.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
             b.stmts.iter().filter(|s| !returned(&s.stmt) && crate::callee::call_target_of(&s.stmt).is_none()).flat_map(|s| crate::optimize::stmt_read_exprs(&s.stmt)).chain(&b.condition).for_each(|e| vars_of(e, &mut read));
+        }
+        // A merge of the integer one may be what is returned; past a floating result it is read
+        // only where something reads what it makes.
+        let mut merges: Vec<&crate::ssa::Phi> = raw.iter().flat_map(|b| &b.phis).collect();
+        loop {
+            let (now, later): (Vec<_>, Vec<_>) = merges.into_iter().partition(|p| !passed || read.contains(p.dst.as_str()));
+            merges = later;
+            if now.is_empty() {
+                break;
+            }
+            read.extend(now.iter().flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
         }
         for (bi, si) in floating {
             let MicroStmt::Call { ret: Some(whole), .. } = &raw[bi].stmts[si].stmt else { continue };
@@ -717,6 +730,15 @@ pub(crate) fn give_calls_their_arguments(ctx: &Ctx, cfg: &CfgArtifact, blocks: &
             && let Some(float) = returned_in.get(v.as_str())
         {
             *v = float.to_string();
+        }
+    }
+    if passed {
+        for at in &flow.float_at_ret {
+            if let Some(MicroStmt::Return(Some(e @ MicroExpr::Var(_)))) = blocks[at.block].stmts.last_mut().map(|s| &mut s.stmt)
+                && raw[at.block].terminator != "tail-call"
+            {
+                *e = MicroExpr::Var(at.version.clone());
+            }
         }
     }
     let mut outgoing = Outgoing::new(ctx, cfg, &raw, flow, &values);
@@ -1252,13 +1274,16 @@ mod tests {
     }
 
     fn printed_with(abi: &'static str, f: &[u8], g: &[u8], va: u64, name: Option<&'static str>) -> crate::PseudoFunction {
+        printed_by(&X64::new(), abi, f, g, va, name)
+    }
+
+    fn printed_by(arch: &X64, abi: &'static str, f: &[u8], g: &[u8], va: u64, name: Option<&'static str>) -> crate::PseudoFunction {
         let mut bytes = vec![0xcc; 0x200];
         bytes[..f.len()].copy_from_slice(f);
         bytes[0x100..0x100 + g.len()].copy_from_slice(g);
         let source = Convention(Snapshot::builder().region(Va(F), bytes).build(), abi);
-        let arch = X64::new();
         let named = Named(name.unwrap_or_default());
-        let ctx = Ctx::new(&source, &arch);
+        let ctx = Ctx::new(&source, arch);
         let ctx = if name.is_some() { ctx.with_symbols(&named) } else { ctx };
         let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(va), 0x100)).unwrap();
         let input = crate::DecompInput { cfg, style: crate::DecompStyle::Ssa, explain: false, strip_block_labels: true, var_names: Default::default(), var_types: Default::default(), struct_defs: Default::default() };
@@ -1424,6 +1449,172 @@ mod tests {
         f.extend([0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0, 0x75, 0x01, 0xc3, 0x0f, 0x0b]);
         let said = printed("sysv", &f, &[0xc3], F).signature;
         assert!(said.starts_with("void "), "{said}");
+    }
+
+    /// `if (p) return g(p); *q = 1;` with the stack's guard checked in `rax` before both:
+    /// where the check is made the register holds no result, so the function has none, though
+    /// `g` returns one. It was said to return what `g` does.
+    #[test]
+    fn a_guard_checked_in_the_result_register_says_there_is_none() {
+        // sub rsp,0x18; mov rax,fs:0x28; mov [rsp+8],rax; test rdi,rdi; je 1f;
+        // mov rax,[rsp+8]; sub rax,fs:0x28; jne 2f; add rsp,0x18; jmp g;
+        // 1: mov qword [rsi],1; mov rax,[rsp+8]; sub rax,fs:0x28; jne 2f; add rsp,0x18; ret; 2: ud2
+        let check = [0x48, 0x8b, 0x44, 0x24, 0x08, 0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0, 0x75];
+        let mut f = vec![0x48, 0x83, 0xec, 0x18, 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x89, 0x44, 0x24, 0x08, 0x48, 0x85, 0xff, 0x74, 0x19];
+        f.extend(check);
+        f.extend([0x25, 0x48, 0x83, 0xc4, 0x18, 0xe9, 0xd0, 0, 0, 0, 0x48, 0xc7, 0x06, 1, 0, 0, 0]);
+        f.extend(check);
+        f.extend([0x05, 0x48, 0x83, 0xc4, 0x18, 0xc3, 0x0f, 0x0b]);
+        let g = [0x48, 0x8b, 0x07, 0xc3]; // mov rax,[rdi]; ret
+        assert!(printed("sysv", &[0xc3], &g, G).signature.starts_with("uint64_t "));
+        let said = printed("sysv", &f, &g, F);
+        assert!(said.signature.starts_with("void ") && said.pseudo.iter().any(|l| l.trim() == "sub_1100(rdi);"), "{}", said.pseudo.join("\n"));
+    }
+
+    /// `double f(double *p) { ...; return g(p); }` with the guard checked after the call, as gcc
+    /// does and as clang: `rax` holds the check, and the result is what `g` left in `xmm0`.
+    /// It was `void f(..)`, with the result dropped.
+    #[test]
+    fn a_double_a_call_gives_is_returned_past_the_check_of_the_guard() {
+        let g = [0xf2, 0x0f, 0x10, 0x07, 0xc3]; // movsd xmm0,[rdi]; ret
+        let gcc: &[u8] = &[0x48, 0x8b, 0x44, 0x24, 0x08, 0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0]; // mov rax,[rsp+8]; sub rax,fs:0x28
+        let clang: &[u8] = &[0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x3b, 0x44, 0x24, 0x08]; // mov rax,fs:0x28; cmp rax,[rsp+8]
+        for check in [gcc, clang] {
+            // sub rsp,0x18; mov rax,fs:0x28; mov [rsp+8],rax; call g; <check>; jne 1f; add rsp,0x18; ret; 1: ud2
+            let mut f = vec![0x48, 0x83, 0xec, 0x18, 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x89, 0x44, 0x24, 0x08];
+            call_g(&mut f);
+            f.extend(check);
+            f.extend([0x75, 0x05, 0x48, 0x83, 0xc4, 0x18, 0xc3, 0x0f, 0x0b]);
+            let said = printed("sysv", &f, &g, F);
+            let text = said.pseudo.join("\n");
+            assert!(said.signature.starts_with("double ") && text.contains("return xmm0") && text.contains("= sub_1100(rdi)"), "{text}");
+        }
+    }
+
+    /// `return a - counter;` with `counter` a variable of the thread is no check of the guard,
+    /// which is at one place there: it was `void`.
+    #[test]
+    fn a_variable_of_the_thread_taken_away_is_no_check_of_the_guard() {
+        let f = [0x48, 0x89, 0xf8, 0x64, 0x48, 0x2b, 0x04, 0x25, 0xf8, 0xff, 0xff, 0xff, 0xc3]; // mov rax,rdi; sub rax,fs:-8; ret
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("uint64_t "), "{said}");
+    }
+
+    /// `return n ? g(p) : *i;` of a `double`, with one `ret` for both: the integer the number
+    /// is made from stands in `rax` on one way, and on the other nothing does. It was
+    /// `uint64_t`; with the guard checked before the `ret`, `void`.
+    #[test]
+    fn an_integer_a_number_is_made_from_is_not_the_result_beside_a_call_that_gives_one() {
+        let g = [0xf2, 0x0f, 0x10, 0x07, 0xc3]; // movsd xmm0,[rdi]; ret
+        let guard: &[u8] = &[0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x3b, 0x44, 0x24, 0x08, 0x75, 0x01]; // mov rax,fs:0x28; cmp rax,[rsp+8]; jne 3f
+        for check in [&[][..], guard] {
+            let mut f = vec![0x48, 0x85, 0xf6, 0x74, 0x07]; // test rsi,rsi; je 1f
+            call_g(&mut f);
+            f.extend([0xeb, 0x0a, 0x8b, 0x07, 0x66, 0x0f, 0xef, 0xc0, 0xf2, 0x0f, 0x2a, 0xc0]); // jmp 2f; 1: mov eax,[rdi]; pxor xmm0,xmm0; cvtsi2sd xmm0,eax
+            f.extend(check); // 2:
+            f.extend([0xc3, 0x0f, 0x0b]); // ret; 3: ud2
+            let said = printed("sysv", &f, &g, F);
+            let text = said.pseudo.join("\n");
+            assert!(said.signature.starts_with("double ") && text.contains("v1 = sub_1100(rdi)") && text.contains("return v1;"), "{text}");
+        }
+    }
+
+    /// `if (p) return g(p);` of a function whose other way back leaves the register of a
+    /// result as the caller had it: it has none. It was said to return what `g` does, or a
+    /// number made for a store. A way that ends in another function is still one.
+    #[test]
+    fn a_way_back_that_gives_what_the_caller_had_says_there_is_no_result() {
+        let g = [0x48, 0x8b, 0x07, 0xc3]; // mov rax,[rdi]; ret
+        let mut calls = vec![0x48, 0x85, 0xff, 0x75, 0x01, 0xc3, 0xe9]; // test rdi,rdi; jne 1f; ret; 1: jmp g
+        calls.extend((G as i32 - (F as i32 + calls.len() as i32 + 4)).to_le_bytes());
+        // test rdi,rdi; je 1f; lea rax,[rdi+rdi*2]; mov [rdi],rax; nop; 1: ret
+        let stores = [0x48, 0x85, 0xff, 0x74, 0x08, 0x48, 0x8d, 0x04, 0x7f, 0x48, 0x89, 0x07, 0x90, 0xc3];
+        for f in [&calls[..], &stores] {
+            let said = printed("sysv", f, &g, F);
+            assert!(said.signature.starts_with("void ") && !said.pseudo.iter().any(|l| l.contains("rax.0")), "{}", said.pseudo.join("\n"));
+        }
+        // test rdi,rdi; je 1f; add rax,rdi; nop; 1: ret: something is passed in the register.
+        let given = [0x48, 0x85, 0xff, 0x74, 0x04, 0x48, 0x01, 0xf8, 0x90, 0xc3];
+        let said = printed("sysv", &given, &g, F).signature;
+        assert!(!said.starts_with("void "), "{said}");
+    }
+
+    /// A block `malloc` gave, written to and stored nowhere, is returned, or it is lost; and
+    /// so is a length nobody looked at, or `strlen` was called for nothing. Of a block that is
+    /// stored, a length that is compared and what `puts` gives, the code does not say.
+    #[test]
+    fn what_would_be_lost_otherwise_is_returned() {
+        let called = |before: &[u8], after: &[u8]| {
+            let mut f = before.to_vec();
+            call_g(&mut f);
+            f.extend(after);
+            f
+        };
+        // sub rsp,8; mov edi,0x20; call g; test rax,rax; je 1f; mov qword [rax],0; 1: add rsp,8; ret
+        let written = called(&[0x48, 0x83, 0xec, 0x08, 0xbf, 0x20, 0, 0, 0], &[0x48, 0x85, 0xc0, 0x74, 0x07, 0x48, 0xc7, 0x00, 0, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3]);
+        // push rbx; mov rbx,rdi; mov edi,0x20; call g; mov [rbx],rax; pop rbx; ret
+        let stored = called(&[0x53, 0x48, 0x89, 0xfb, 0xbf, 0x20, 0, 0, 0], &[0x48, 0x89, 0x03, 0x5b, 0xc3]);
+        // sub rsp,8; call g; add rsp,8; ret
+        let left = called(&[0x48, 0x83, 0xec, 0x08], &[0x48, 0x83, 0xc4, 0x08, 0xc3]);
+        for (f, name, returned) in [
+            (&written, "libc.so.6!malloc", true),
+            (&stored, "libc.so.6!malloc", false),
+            (&left, "libc.so.6!strlen", true),
+            (&written, "libc.so.6!strlen", false),
+            (&left, "libc.so.6!puts", false),
+        ] {
+            let said = printed_with("sysv", f, &[0xff, 0xe0], F, Some(name)).signature;
+            assert!(!said.starts_with("void "), "{name}: {said}");
+            assert_eq!(!said.starts_with("/*unknown*/ "), returned, "{name}: {said}");
+        }
+        // 32-bit code, sub esp,0xc; call g; test eax,eax; je 1f; mov dword [eax],0; 1: add esp,0xc; ret: a pointer is 32 bits there.
+        let narrow = called(&[0x83, 0xec, 0x0c], &[0x85, 0xc0, 0x74, 0x06, 0xc7, 0x00, 0, 0, 0, 0, 0x83, 0xc4, 0x0c, 0xc3]);
+        let said = printed_by(&X64::x86(), "sysv", &narrow, &[0xff, 0xe0], F, Some("libc.so.6!malloc")).signature;
+        assert!(said.starts_with("uint32_t "), "{said}");
+    }
+
+    /// What a call gave, with something added on one way, `double s = g(p); if (n) s += *q;
+    /// return s;`, is the result: adding to it is no use of it for something else. It was
+    /// `void`. And so is one kept on the stack over another call and loaded back; stored for
+    /// good, it is none.
+    #[test]
+    fn what_a_call_gave_is_the_result_after_more_is_made_of_it() {
+        let g = [0xf2, 0x0f, 0x10, 0x07, 0xc3]; // movsd xmm0,[rdi]; ret
+        let begin = |f: &mut Vec<u8>| {
+            f.extend([0x53, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xf3]); // push rbx; sub rsp,0x10; mov rbx,rsi
+            call_g(f);
+            f.extend([0x48, 0x85, 0xdb]); // test rbx,rbx
+        };
+        let end = [0x48, 0x83, 0xc4, 0x10, 0x5b, 0xc3]; // add rsp,0x10; pop rbx; ret
+        let mut added = Vec::new();
+        begin(&mut added);
+        added.extend([0x74, 0x04, 0xf2, 0x0f, 0x58, 0x03]); // je 1f; addsd xmm0,[rbx]; 1:
+        added.extend(end);
+        let mut kept = Vec::new();
+        begin(&mut kept);
+        kept.extend([0x74, 0x15, 0x48, 0x89, 0xdf, 0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08]); // je 1f; mov rdi,rbx; movsd [rsp+8],xmm0
+        kept.extend([0xe8, 0x50, 0x10, 0x00, 0x00, 0x90]); // call somewhere unknown; nop
+        kept.extend([0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08]); // movsd xmm0,[rsp+8]; 1:
+        kept.extend(end);
+        for f in [&added, &kept] {
+            let said = printed("sysv", f, &g, F);
+            let text = said.pseudo.join("\n");
+            let name = text.lines().find_map(|l| l.trim().strip_suffix(" = sub_1100(rdi);")).unwrap_or("none");
+            assert!(said.signature.starts_with("double ") && text.contains(&format!("return {name};")), "{text}");
+        }
+        // push rax; test rsi,rsi; je 1f; pop rax; jmp g; 1: movsd xmm0,[rdi]; movaps xmm1,xmm0; unpckhpd xmm1,xmm0; pop rax; ret:
+        // a pair, whose second half is made of the first.
+        let mut pair = vec![0x50, 0x48, 0x85, 0xf6, 0x74, 0x06, 0x58, 0xe9];
+        pair.extend((G as i32 - (F as i32 + pair.len() as i32 + 4)).to_le_bytes());
+        pair.extend([0xf2, 0x0f, 0x10, 0x07, 0x0f, 0x28, 0xc8, 0x66, 0x0f, 0x15, 0xc8, 0x58, 0xc3]);
+        let said = printed("sysv", &pair, &g, F).signature;
+        assert!(said.starts_with("double "), "{said}");
+        let mut stored = Vec::new();
+        begin(&mut stored);
+        stored.extend([0x74, 0x04, 0xf2, 0x0f, 0x11, 0x03]); // je 1f; movsd [rbx],xmm0; 1:
+        stored.extend(end);
+        let said = printed("sysv", &stored, &g, F).signature;
+        assert!(!said.starts_with("double "), "{said}");
     }
 
     /// `operator delete(void*, unsigned long)` does not read the size, and every caller

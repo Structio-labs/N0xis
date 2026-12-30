@@ -19,6 +19,7 @@ mod aob;
 mod aot;
 mod aslr;
 mod bindings;
+mod callers;
 mod constident;
 mod decode;
 mod declared;

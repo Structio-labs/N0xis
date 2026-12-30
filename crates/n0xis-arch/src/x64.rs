@@ -1290,6 +1290,25 @@ impl Arch for X64 {
         }
     }
 
+    /// `e8` and `e9` with four bytes of distance.
+    fn transfers_by_bytes(&self, bytes: &[u8], va: Va, visit: &mut dyn FnMut(crate::Transfer)) -> bool {
+        let opcode = |b: u8| b & 0xfe == 0xe8;
+        for (n, run) in bytes.chunks(16).enumerate() {
+            // Most runs have none, and that is seen for all of one at once.
+            if !run.iter().fold(false, |any, b| any | opcode(*b)) {
+                continue;
+            }
+            for i in (n * 16..n * 16 + run.len()).filter(|i| opcode(bytes[*i])) {
+                let Some(&[a, b, c, d]) = bytes.get(i + 1..i + 5) else { continue };
+                let at = va.0.wrapping_add(i as u64);
+                let to = at.wrapping_add(5).wrapping_add_signed(i64::from(i32::from_le_bytes([a, b, c, d])));
+                let to = if self.bitness == 64 { to } else { to & 0xffff_ffff };
+                visit(crate::Transfer { at: Va(at), to: Va(to), call: bytes[i] == 0xe8 });
+            }
+        }
+        true
+    }
+
     fn recognizes_jump_tables(&self) -> bool {
         true
     }

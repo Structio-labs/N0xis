@@ -64,16 +64,46 @@ impl Value {
 
 /// One line of a table, such as `pQQp>Q` for `fwrite`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Prototype(&'static str);
+pub(crate) struct Prototype {
+    line: &'static str,
+    result: Use,
+}
+
+/// What the result of a function is worth to a program that called it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// It may be dropped: `printf`, `close`.
+    Any,
+    /// The call is made for nothing else: `strlen`. A compiler leaves the call out where
+    /// nobody reads it.
+    Read,
+    /// And has to be kept, or what it stands for is lost: `malloc`.
+    Kept,
+}
+
+/// The functions of [`Use::Kept`], by the C standard, POSIX and the Windows API, in order.
+/// Not `realloc`, which frees with a size of zero, and not `dlopen`, called to load alone.
+const KEPT: &[&str] = &[
+    "CoTaskMemAlloc", "GlobalAlloc", "HeapAlloc", "LocalAlloc", "SysAllocString", "SysAllocStringLen", "__strdup", "aligned_alloc", "calloc", "fdopen",
+    "fopen", "fopen64", "malloc", "memalign", "opendir", "popen", "strdup", "strndup", "valloc", "wcsdup",
+];
+
+/// The functions of [`Use::Read`]: they change nothing, and say something.
+const READ: &[&str] = &[
+    "GetCurrentProcess", "GetCurrentProcessId", "GetCurrentThread", "GetCurrentThreadId", "GetLastError", "GetProcessHeap", "__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc",
+    "__errno_location", "abs", "atoi", "atol", "atoll", "getenv", "labs", "llabs", "lstrlenA", "lstrlenW", "memchr", "memcmp", "memrchr",
+    "strcasecmp", "strcasestr", "strchr", "strchrnul", "strcmp", "strcspn", "strlen", "strncasecmp", "strncmp", "strnlen", "strpbrk", "strrchr", "strspn", "strstr", "wcschr", "wcscmp", "wcslen",
+    "wcsncmp", "wcsrchr", "wcsstr",
+];
 
 impl Prototype {
     #[cfg(test)]
     pub(crate) fn of_line(line: &'static str) -> Prototype {
-        Prototype(line)
+        Prototype { line, result: Use::Any }
     }
 
     fn halves(self) -> (&'static str, &'static str) {
-        self.0.split_once('>').unwrap_or((self.0, ""))
+        self.line.split_once('>').unwrap_or((self.line, ""))
     }
 
     pub(crate) fn params(self) -> impl Iterator<Item = Value> {
@@ -82,6 +112,12 @@ impl Prototype {
 
     pub(crate) fn variadic(self) -> bool {
         self.halves().0.ends_with('.')
+    }
+
+    /// Whether what it gives would be lost in a function that calls it, stores the result
+    /// nowhere and does not return it: `read` is whether something looked at it there.
+    pub(crate) fn is_lost_unless_returned(self, read: bool) -> bool {
+        self.result == Use::Kept || self.result == Use::Read && !read
     }
 
     /// `None` for `void`.
@@ -112,7 +148,11 @@ fn find(table: &'static str, name: &str) -> Option<Prototype> {
         let end = table.as_bytes()[start..].iter().position(|&b| b == b'\n').map_or(table.len(), |i| start + i);
         let (have, line) = table[start..end].split_once('\t')?;
         match have.as_bytes().cmp(name.as_bytes()) {
-            std::cmp::Ordering::Equal => return Some(Prototype(line)),
+            std::cmp::Ordering::Equal => {
+                let is_in = |list: &[&str]| list.binary_search(&name).is_ok();
+                let result = if is_in(KEPT) { Use::Kept } else if is_in(READ) { Use::Read } else { Use::Any };
+                return Some(Prototype { line, result });
+            }
             std::cmp::Ordering::Less => from = end + 1,
             std::cmp::Ordering::Greater => to = start,
         }
@@ -178,7 +218,7 @@ mod tests {
             for l in rows(table).lines() {
                 let (name, line) = l.split_once('\t').unwrap();
                 let p = find(table, name).unwrap_or_else(|| panic!("{name} is not found"));
-                assert_eq!(p.0, line, "{name}");
+                assert_eq!(p.line, line, "{name}");
                 assert_eq!(p.params().count() + usize::from(p.variadic()), line.split('>').next().unwrap().len(), "{name}");
                 let ret = line.split('>').nth(1).unwrap().trim_end_matches('!');
                 assert!(ret == "v" && p.returns().is_none() || ret.len() == 1 && p.returns().is_some(), "{name}: {line}");
@@ -187,6 +227,20 @@ mod tests {
             assert!(lines > least, "{lines}");
             assert!(find(table, "").is_none() && find(table, "a function no header has").is_none() && find(table, "\u{10ffff}").is_none());
         }
+    }
+
+    /// Each list is in the order it is searched in, and each name of it is a function some
+    /// table knows and that gives something.
+    #[test]
+    fn a_name_whose_result_counts_is_of_a_table() {
+        for (list, said) in [(KEPT, Use::Kept), (READ, Use::Read)] {
+            assert!(list.is_sorted());
+            for name in list {
+                let known: Vec<Prototype> = [LINUX, WINDOWS].iter().filter_map(|t| find(t, name)).collect();
+                assert!(!known.is_empty() && known.iter().all(|p| p.result == said && p.returns().is_some()), "{name}: {known:?}");
+            }
+        }
+        assert_eq!(find(LINUX, "puts").unwrap().result, Use::Any);
     }
 
     #[test]

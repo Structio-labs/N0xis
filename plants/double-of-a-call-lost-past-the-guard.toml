@@ -1,0 +1,6 @@
+why = "A `double` that a call gives and the function returns is dropped where the integer register holds the check of the stack's guard: `void`."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_double_a_call_gives_is_returned_past_the_check_of_the_guard"
+message = "void sub_1000"
+breaks = ["crates/n0xis-core/src/ssa.rs: SsaPass::run"]

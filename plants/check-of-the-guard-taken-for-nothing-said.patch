@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1524,7 +1524,7 @@
+                 }
+             }
+             Some(Def::Clobber) => {}
+-            Some(Def::Other(e)) if checks_the_guard(e) || is_the_guard(e) && compared.contains(v) => none_there = true,
++            Some(Def::Other(e)) if checks_the_guard(e) || is_the_guard(e) && compared.contains(v) => none_there = none_there && true,
+             Some(Def::Other(e)) if stack.is_some_and(|(sp, bytes)| put_back(v, e, blocks, sp, bytes)) => none_there |= entry.is_some(),
+             Some(Def::Other(e)) => {
+                 out.value = true;

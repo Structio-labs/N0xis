@@ -1,0 +1,6 @@
+why = "A function that on one way back leaves the register of a result as its caller had it is said to return what a call on another way gives."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_way_back_that_gives_what_the_caller_had_says_there_is_no_result"
+message = "uint64_t sub_1000"
+breaks = ["crates/n0xis-core/src/ssa.rs: return_evidence"]
