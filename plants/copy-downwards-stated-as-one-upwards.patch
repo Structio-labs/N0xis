@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/lift.rs
++++ b/crates/n0xis-core/src/lift.rs
+@@ -56,7 +56,7 @@
+     fn run(&self, ctx: &Ctx, cfg: CfgArtifact) -> Result<LiftedFunction, CoreError> {
+         let mut blocks = Vec::with_capacity(cfg.blocks.len());
+         let pads = crate::landing_pad::LandingPads::of(ctx, &cfg);
+-        let either_way = cfg.blocks.iter().flat_map(|b| &b.insns).any(|i| ctx.arch.turns_direction(&i.text));
++        let either_way = cfg.blocks.is_empty();
+         for block in &cfg.blocks {
+             let mut stmts = pads.head(block.start);
+             // A `tail-call` block ends in a branch that leaves the function;

@@ -1,0 +1,6 @@
+why = "The emulator that checks bodies against the processor would copy other elements than the instruction does, and agree with a wrong body."
+package = "n0xis-core"
+target = { test = "vector_and_exchange_forms_agree_with_the_processor" }
+test = "a_string_instruction_moves_what_the_processor_moves"
+message = "the IR"
+breaks = ["crates/n0xis-core/src/emulate.rs: Emulator::call"]

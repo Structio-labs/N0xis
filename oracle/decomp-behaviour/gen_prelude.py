@@ -141,6 +141,16 @@ A('''
 #define __atomic_cmpxchg(o,e,v) ((o)==(e)?(v):(o))
 #define alloca(n) ((uint64_t)__builtin_alloca(n))
 ''')
+# Element after element upwards, as the processor does it: a copy a little above its source repeats what it has just written.
+for letter, bits in ("b", 8), ("w", 16), ("d", 32), ("q", 64):
+    A(f'''
+static inline void bh_rep_movs{letter}(uint64_t to, uint64_t from, uint64_t n){{ for (; n; n--, to += {bits // 8}, from += {bits // 8}) *(volatile uint{bits}_t *)to = *(volatile uint{bits}_t *)from; }}
+static inline void bh_rep_stos{letter}(uint64_t to, uint64_t v, uint64_t n){{ for (; n; n--, to += {bits // 8}) *(volatile uint{bits}_t *)to = (uint{bits}_t)v; }}
+#define __rep_movs{letter}(to,from,n) bh_rep_movs{letter}((uint64_t)(to),(uint64_t)(from),(uint64_t)(n))
+#define __rep_stos{letter}(to,v,n) bh_rep_stos{letter}((uint64_t)(to),(uint64_t)(v),(uint64_t)(n))
+''')
+# Hints. What one is given is worked out and dropped.
+A("".join(f"#define {hint}(p) ((void)(p))\n" for hint in ("__prefetcht0", "__prefetcht1", "__prefetcht2", "__prefetchnta", "__prefetchw")) + "#define __pause() ((void)0)\n")
 # The rest of the packed operations, each by the compiler's own name for the instruction, or lane by lane where that wants a
 # constant selector. SSSE3 to SSE4.2 ones carry their target with them, so a body needs no flag.
 A('''

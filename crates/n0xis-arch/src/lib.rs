@@ -36,7 +36,7 @@ pub use insn::{BareInsn, DecodeError, DecodedInsn, IndexedTarget, InsnKind, ser_
 pub use lanes::{joins_two, lane_merge, low_half, scalar_result, vector_reads};
 pub use microir::{
     BinOp, Bits, CALL_CLOBBER, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MemEffect, OLD_MEMORY_VAR,
-    MicroExpr, MicroStmt, Shift, UnOp, UnliftedReads,
+    MicroExpr, MicroStmt, Repeated, Shift, UnOp, UnliftedReads,
 };
 pub use switch::{IndexBound, IndexTable, Label, Leaves, SwitchDispatch, SwitchKind, Widened};
 pub use x64::{X64, x64reg};
@@ -452,6 +452,18 @@ pub trait Arch {
     fn lift(&self, insn: &DecodedInsn, abi: &str) -> Vec<MicroStmt> {
         let _ = abi;
         vec![MicroStmt::unlifted_unknown(insn.va, &insn.text)]
+    }
+
+    /// Whether an instruction with this text turns the direction string instructions go in.
+    /// [`Arch::lift`] sees one instruction, so a function with one in it is lifted by
+    /// [`Arch::lift_going_either_way`] throughout.
+    fn turns_direction(&self, _text: &str) -> bool {
+        false
+    }
+
+    /// As [`Arch::lift`], where a string instruction may go down as well as up.
+    fn lift_going_either_way(&self, insn: &DecodedInsn, abi: &str) -> Vec<MicroStmt> {
+        self.lift(insn, abi)
     }
 
     /// Lower a **tail call** — a branch the CFG determined leaves the current

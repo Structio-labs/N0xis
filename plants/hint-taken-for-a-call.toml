@@ -1,0 +1,6 @@
+why = "A prefetch or a pause is taken for something that may write memory: a value stored before it is read again after it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_hint_leaves_memory_as_it_was"
+message = "is not in"
+breaks = ["crates/n0xis-arch/src/microir.rs: CallTarget::is_a_hint"]

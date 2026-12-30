@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/emulate.rs
++++ b/crates/n0xis-core/src/emulate.rs
+@@ -854,7 +854,7 @@
+                     return Err(EmuError::StepLimit(self.cfg.max_steps));
+                 }
+                 let past = k.wrapping_mul(u64::from(bits / 8));
+-                let value = if copies { self.mem.read((second as u64).wrapping_add(past), bits)? } else { second };
++                let value = if copies { self.mem.read((second as u64).wrapping_add(past).min(second as u64 + 8), bits)? } else { second };
+                 self.mem.write(to.wrapping_add(past), value, bits);
+             }
+             return Ok(None);

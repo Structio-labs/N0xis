@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -374,7 +374,7 @@
+             self.seen.addresses.insert(slot);
+             let most = match self.constant(count, 0) {
+                 Some(0) => return,
+-                Some(n) => Some(n),
++                Some(_) => Some(1),
+                 None => self.greatest(count, 0).map(|most| most.max(1)),
+             };
+             self.seen.stepped.push(Stepped { element: element(slot), last: most.and_then(last), stores });

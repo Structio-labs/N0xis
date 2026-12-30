@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! Every vector instruction the lift names, and `xadd`, `xchg` and `cmpxchg`, against
-//! the processor running the same bytes.
+//! Every vector instruction the lift names, `xadd`, `xchg` and `cmpxchg`, and the string
+//! instructions, against the processor running the same bytes.
 //!
 //! The vector forms are met by walking the encoding space, so a row added to the lift's
 //! table is run here without being named here: what is lifted and answered by the
@@ -123,7 +123,7 @@ impl Lifted {
         let [ssa, optimized] = self.forms.each_ref().map(|blocks| {
             let mut emu = Emulator::with_config(blocks, None, EmuConfig::default());
             emu.set_var_wide("xmm0", from.xmm0).set_var_wide("xmm1", from.xmm1);
-            emu.set_var("rax", from.rax).set_var("rcx", from.rcx).set_var("rdx", from.rdx).set_var("rsi", MEMORY);
+            emu.set_var("rax", from.rax).set_var("rcx", from.rcx).set_var("rdx", from.rdx).set_var("rsi", MEMORY).set_var("rdi", 0);
             for (i, word) in from.memory.iter().enumerate() {
                 emu.write_mem(MEMORY + 8 * i as u64, *word, 64);
             }
@@ -317,6 +317,59 @@ fn a_vector_instruction_computes_what_the_processor_computes() {
     assert!(wrong.is_empty(), "{} wrong; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(30)]);
     assert_eq!(unanswered.iter().map(String::as_str).collect::<Vec<_>>(), NOT_ANSWERED, "what is lifted and checked by nothing");
     assert!(checked.len() > 250, "compared only {}", checked.len());
+}
+
+/// `movs`, `stos` and `lods` in their four widths, by themselves and `movs` and `stos`
+/// under `rep`: the memory, the count and where the two addresses are left, from an address
+/// a little above the source, where each element copied may be one just written.
+#[test]
+fn a_string_instruction_moves_what_the_processor_moves() {
+    const PLACES: [Place; 7] = [
+        ("rax", &[0xc3], |s| s.rax),
+        ("rcx", &[0x48, 0x89, 0xc8, 0xc3], |s| s.rcx),
+        ("the addresses", &[0x48, 0x89, 0xd0, 0xc3], |s| s.rdx),
+        ("[rsi]", &[0x48, 0x8b, 0x06, 0xc3], |s| s.memory[0]),
+        ("[rsi+8]", &[0x48, 0x8b, 0x46, 0x08, 0xc3], |s| s.memory[1]),
+        ("[rsi+16]", &[0x48, 0x8b, 0x46, 0x10, 0xc3], |s| s.memory[2]),
+        ("[rsi+24]", &[0x48, 0x8b, 0x46, 0x18, 0xc3], |s| s.memory[3]),
+    ];
+    let mut processor = Processor::new();
+    let (mut wrong, mut checked) = (Vec::new(), 0);
+    for (name, opcode, prefixes) in [("movs", 0xa4u8, &[&[][..], &[0xf3]][..]), ("stos", 0xaa, &[&[], &[0xf3]]), ("lods", 0xac, &[&[]])] {
+        for (width, size, wide) in [(&[][..], 1u8, 0u8), (&[0x66], 2, 1), (&[], 4, 1), (&[0x48], 8, 1)] {
+            for prefix in prefixes {
+                let insn = [prefix, width, &[opcode + wide]].concat();
+                for above in [1u8, 2, 8, 16] {
+                    let code = [
+                        // push rdi; push rsi; lea rdi, [rsi+above]
+                        &[0x57, 0x56, 0x48, 0x8d, 0x7e, above][..],
+                        &insn,
+                        // rdx = (rdi - what rsi was) + ((rsi - what it was) << 16)
+                        &[0x48, 0x89, 0xfa, 0x48, 0x2b, 0x14, 0x24, 0x48, 0x2b, 0x34, 0x24, 0x48, 0xc1, 0xe6, 0x10, 0x48, 0x01, 0xf2],
+                        // pop rsi; pop rdi
+                        &[0x5e, 0x5f],
+                    ]
+                    .concat();
+                    let run = processor.load(&code);
+                    let lifted = PLACES.map(|(_, tail, _)| Lifted::new(&code, tail));
+                    for count in (0..=3u8).filter(|n| above + n.max(&1) * size <= 32) {
+                        let memory = [0x1716_1514_1312_1110, 0x2726_2524_2322_2120, 0x3736_3534_3332_3130, 0x4746_4544_4342_4140];
+                        let from = State { xmm0: 0, xmm1: 0, rax: 0x8182_8384_8586_8788, rcx: count.into(), rdx: 5, flags: 0, memory };
+                        let to = run(from);
+                        for ((place, _, of), lifted) in PLACES.iter().zip(&lifted) {
+                            let answer = lifted.run(&from).unwrap_or_else(|e| panic!("{name} {insn:02x?}: {e}"));
+                            checked += 1;
+                            if answer != of(&to) {
+                                wrong.push(format!("{name} {insn:02x?}, {count} times, {above} above, {place}: the processor {:#x}, the IR {answer:#x}", of(&to)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong of {checked}; first: {:#?}", wrong.len(), &wrong[..wrong.len().min(20)]);
+    assert!(checked > 1500, "compared only {checked}");
 }
 
 /// What a scalar fused multiply-add is said to read of its registers, asked of the

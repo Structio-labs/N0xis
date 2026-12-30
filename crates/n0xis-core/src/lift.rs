@@ -56,6 +56,7 @@ impl Pass for LiftPass {
     fn run(&self, ctx: &Ctx, cfg: CfgArtifact) -> Result<LiftedFunction, CoreError> {
         let mut blocks = Vec::with_capacity(cfg.blocks.len());
         let pads = crate::landing_pad::LandingPads::of(ctx, &cfg);
+        let either_way = cfg.blocks.iter().flat_map(|b| &b.insns).any(|i| ctx.arch.turns_direction(&i.text));
         for block in &cfg.blocks {
             let mut stmts = pads.head(block.start);
             // A `tail-call` block ends in a branch that leaves the function;
@@ -104,6 +105,7 @@ impl Pass for LiftPass {
                         let lowered = match named {
                             Some(stmts) => stmts,
                             None if tail_index == Some(idx) => ctx.arch.lift_tail_call(&decoded, abi),
+                            None if either_way => ctx.arch.lift_going_either_way(&decoded, abi),
                             None => ctx.arch.lift(&decoded, abi),
                         };
                         for stmt in lowered {
@@ -155,5 +157,24 @@ mod tests {
         // The ret block returns rax.
         let ret_block = lifted.blocks.last().unwrap();
         assert!(matches!(ret_block.stmts.last().unwrap().stmt, MicroStmt::Return(_)));
+    }
+
+    /// `std; rep movsb; cld; ret` copies downwards, which no statement here says: the
+    /// instruction stays as text. Without the `std` it is stated.
+    #[test]
+    fn a_copy_in_a_function_that_turns_the_direction_stays_as_text() {
+        let copies = |code: &[u8]| {
+            let snap = Snapshot::builder().region(Va(0x1000), code.to_vec()).build();
+            let arch = X64::new();
+            let ctx = Ctx::new(&snap, &arch);
+            let cfg = crate::CfgPass.run(&ctx, crate::CfgInput::new(Va(0x1000), code.len())).unwrap();
+            let lifted = LiftPass.run(&ctx, cfg).unwrap();
+            let stmts: Vec<MicroStmt> = lifted.blocks.into_iter().flat_map(|b| b.stmts).map(|s| s.stmt).collect();
+            let said = stmts.iter().any(|s| matches!(s, MicroStmt::Call { target, .. } if n0xis_arch::Repeated::of(target).is_some()));
+            let text = stmts.iter().any(|s| matches!(s, MicroStmt::Unlifted { text, .. } if text.starts_with("rep movsb")));
+            (said, text)
+        };
+        assert_eq!(copies(&[0xf3, 0xa4, 0xc3]), (true, false));
+        assert_eq!(copies(&[0xfd, 0xf3, 0xa4, 0xfc, 0xc3]), (false, true));
     }
 }

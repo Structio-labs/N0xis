@@ -1,0 +1,6 @@
+why = "A copy onto the frame is said to go over one element of it, so the variable it fills is declared shorter than what is written there."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_repeated_copy_is_of_as_many_bytes_as_it_says"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Reader::repeated"]

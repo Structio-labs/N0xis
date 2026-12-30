@@ -9,7 +9,7 @@ import collections, json, sys
 
 SAME = ("same", "same_ext")
 ORDER = ["same", "same_ext", "narrow", "differ_nan_only", "differ", "crash", "died", "no_link", "no_compile", "no_answer"]
-ALONE = ("muldiv", "callargs", "atomics", "lanes", "shapes", "alloca", "apart")  # each a run of its own
+ALONE = ("muldiv", "callargs", "atomics", "lanes", "shapes", "alloca", "apart", "copies")  # each a run of its own
 SETS = {**{s: lambda l, s=s: l.startswith(s + ".") for s in ALONE},
         "emu gcc": lambda l: l.startswith("emu") and ".gcc" in l, "emu clang": lambda l: l.startswith("emu") and ".clang" in l, "held-out gcc": lambda l: l.startswith("heldout.gcc"), "held-out clang": lambda l: l.startswith("heldout.clang")}
 TOTALS = {"emu": "emu", "held-out": "heldout", **{s: s + "." for s in ALONE}}

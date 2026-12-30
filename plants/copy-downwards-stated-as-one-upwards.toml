@@ -1,0 +1,6 @@
+why = "A copy that goes from its end down, std; rep movsb, is printed as one that goes up: it reads and writes other bytes."
+package = "n0xis-core"
+target = "lib"
+test = "lift::tests::a_copy_in_a_function_that_turns_the_direction_stays_as_text"
+message = "left: (true, false)"
+breaks = ["crates/n0xis-core/src/lift.rs: LiftPass::run"]

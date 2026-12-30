@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use n0xis_arch::{BinOp, CallTarget, CmpKind, MicroExpr, MicroStmt, UnOp};
+use n0xis_arch::{BinOp, CallTarget, CmpKind, MicroExpr, MicroStmt, Repeated, UnOp};
 use n0xis_contracts::Va;
 use n0xis_sources::MemorySource;
 
@@ -841,6 +841,23 @@ impl<'a> Emulator<'a> {
         {
             let size = self.eval(size, va, frame)? as u64;
             return Ok(Some(self.block_of(size)));
+        }
+        if target.is_a_hint() {
+            return Ok(None);
+        }
+        if let (Some(Repeated { copies, bits }), [to, second, count]) = (Repeated::of(target), args) {
+            let (to, second) = (self.eval(to, va, frame)? as u64, self.eval(second, va, frame)?);
+            let count = self.eval(count, va, frame)? as u64;
+            for k in 0..count {
+                self.steps += 1;
+                if self.steps > self.cfg.max_steps {
+                    return Err(EmuError::StepLimit(self.cfg.max_steps));
+                }
+                let past = k.wrapping_mul(u64::from(bits / 8));
+                let value = if copies { self.mem.read((second as u64).wrapping_add(past), bits)? } else { second };
+                self.mem.write(to.wrapping_add(past), value, bits);
+            }
+            return Ok(None);
         }
         let CallPolicy::Execute { max_depth } = self.cfg.calls else {
             return Err(EmuError::CallNotModelled(describe_target(target)));

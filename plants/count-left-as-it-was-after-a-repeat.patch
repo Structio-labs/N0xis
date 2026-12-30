@@ -1,0 +1,10 @@
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -2190,7 +2190,6 @@
+         past(si, step, &mut out);
+     }
+     if instr.has_rep_prefix() {
+-        reg_write(instr, count, MicroExpr::constant(0, 64), &mut out);
+     }
+     Some(out)
+ }

@@ -20,11 +20,11 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use iced_x86::{CodeSize, Decoder, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess, OpKind, Register};
+use iced_x86::{Code, CodeSize, Decoder, DecoderOptions, EncodingKind, Instruction, InstructionInfoFactory, MemorySize, Mnemonic, OpAccess, OpKind, Register};
 
 use crate::insn::DecodedInsn;
 use crate::microir::{
-    BinOp, Bits, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MicroExpr, MicroStmt, OLD_MEMORY_VAR, UnOp,
+    BinOp, Bits, CallTarget, CmpKind, FLAGS_VAR, JUMP_TARGET_VAR, MicroExpr, MicroStmt, OLD_MEMORY_VAR, Repeated, UnOp,
 };
 use crate::x64::ir_reg_name;
 use crate::flags::{self, signed_view};
@@ -1292,6 +1292,9 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
     if lift_vector_form(&instr, &mut out) {
         return out;
     }
+    if let Some(stmts) = lift_string(&instr) {
+        return stmts;
+    }
 
     match mn {
         Mnemonic::Mov => {
@@ -1749,8 +1752,7 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         }
         // Scalar / cross-domain moves (`movss`/`movsd`/`movd`/`movq`). Only lift
         // when a vector register is actually involved — that disambiguates the
-        // SSE scalar `movsd` from the string `movsd`, which has no xmm operand
-        // and must stay opaque.
+        // SSE scalar `movsd` from the string `movsd`, which has no xmm operand.
         Mnemonic::Movss
         | Mnemonic::Movsd
         | Mnemonic::Movd
@@ -1764,8 +1766,8 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
             let vector = (0..instr.op_count())
                 .any(|i| instr.op_kind(i) == OpKind::Register && is_vector_reg(instr.op_register(i)));
             if !vector {
-                // The string `movsd` — no xmm operand, entirely different
-                // instruction — must stay opaque.
+                // The string `movsd` with a prefix or an address size `lift_string` does
+                // not state.
                 lift_opaque(arch, insn, mn, &mut out);
             } else {
                 // Between two registers `movsd xmm0, xmm1` and the VEX `vmovsd xmm0,
@@ -1793,6 +1795,12 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         // over 1 460 Qt methods — pure noise in the output, hiding the rest.
         Mnemonic::Endbr64 | Mnemonic::Endbr32 | Mnemonic::Vzeroupper | Mnemonic::Vzeroall => {
             out.push(MicroStmt::Nop);
+        }
+        // Hints: what they are given is said, and nothing is read, written or changed
+        // ([`CallTarget::is_a_hint`]).
+        Mnemonic::Pause => out.push(MicroStmt::Call { target: CallTarget::Intrinsic(mnemonic_intrinsic(mn)), args: vec![], ret: None }),
+        Mnemonic::Prefetchnta | Mnemonic::Prefetcht0 | Mnemonic::Prefetcht1 | Mnemonic::Prefetcht2 | Mnemonic::Prefetchw if instr.op0_kind() == OpKind::Memory => {
+            out.push(MicroStmt::Call { target: CallTarget::Intrinsic(mnemonic_intrinsic(mn)), args: vec![mem_addr_expr(&instr)], ret: None });
         }
         // A trap: it produces no value and does not return. Emit a no-result
         // intrinsic call so it reads as `__ud2();` instead of a raw `// asm:`.
@@ -2115,6 +2123,84 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         _ => lift_opaque(arch, insn, mn, &mut out),
     }
 
+    out
+}
+
+/// `movs`, `stos` and `lods`, with the direction flag clear, as both conventions have it
+/// where a function begins and where a call returns; a function that sets it itself is
+/// [`crate::Arch::lift_going_either_way`]'s. `None` for any other instruction, and for a form
+/// this does not state: `repne`, a source under `fs:` or `gs:`, an address size that is
+/// not the mode's.
+///
+/// One element is a load and a store. `rep` is a statement of its own over the two
+/// addresses and the count, which moves element after element upwards, so a destination
+/// a little above its source is filled with what was just written there: that is why it is
+/// not `memmove`. The registers then stand past the last element, and the count is zero.
+fn lift_string(instr: &Instruction) -> Option<Vec<MicroStmt>> {
+    let (wide, narrow) = ([OpKind::MemoryESRDI, OpKind::MemorySegRSI], [OpKind::MemoryESEDI, OpKind::MemorySegESI]);
+    let ([to, from], [di, si, count]) = match mode_bits(instr) {
+        64 => (wide, [Register::RDI, Register::RSI, Register::RCX]),
+        32 => (narrow, [Register::EDI, Register::ESI, Register::ECX]),
+        _ => return None,
+    };
+    let bits: Bits = match instr.code() {
+        Code::Movsb_m8_m8 | Code::Stosb_m8_AL | Code::Lodsb_AL_m8 => 8,
+        Code::Movsw_m16_m16 | Code::Stosw_m16_AX | Code::Lodsw_AX_m16 => 16,
+        Code::Movsd_m32_m32 | Code::Stosd_m32_EAX | Code::Lodsd_EAX_m32 => 32,
+        Code::Movsq_m64_m64 | Code::Stosq_m64_RAX | Code::Lodsq_RAX_m64 => 64,
+        _ => return None,
+    };
+    let kinds = [instr.op0_kind(), instr.op1_kind()];
+    let (writes, reads) = (kinds[0] == to, kinds[1] == from);
+    if !(writes || reads) || kinds.iter().any(|k| *k != OpKind::Register && *k != to && *k != from) {
+        return None;
+    }
+    if instr.has_repne_prefix() || matches!(instr.segment_prefix(), Register::FS | Register::GS) {
+        return None;
+    }
+    let size = i128::from(bits / 8);
+    let value = || match kinds[1] {
+        OpKind::Register => reg_read(instr, instr.op1_register()),
+        _ => MicroExpr::Load { addr: Box::new(reg_read(instr, si)), bits, signed: false },
+    };
+    let mut out = Vec::new();
+    let past = |r: Register, by: MicroExpr, out: &mut Vec<MicroStmt>| reg_write(instr, r, MicroExpr::binary(BinOp::Add, reg_read(instr, r), by), out);
+    let step = if instr.has_rep_prefix() {
+        if !writes {
+            return None;
+        }
+        let second = if reads { reg_read(instr, si) } else { value() };
+        let args = vec![reg_read(instr, di), second, reg_read(instr, count)];
+        out.push(MicroStmt::Call { target: CallTarget::Intrinsic(Repeated { copies: reads, bits }.name()), args, ret: None });
+        match size {
+            1 => reg_read(instr, count),
+            _ => MicroExpr::binary(BinOp::Mul, reg_read(instr, count), MicroExpr::constant(size, 64)),
+        }
+    } else {
+        match writes {
+            true => out.push(MicroStmt::Store { addr: reg_read(instr, di), value: value(), bits }),
+            false => reg_write(instr, instr.op0_register(), value(), &mut out),
+        }
+        MicroExpr::constant(size, 64)
+    };
+    if writes {
+        past(di, step.clone(), &mut out);
+    }
+    if reads {
+        past(si, step, &mut out);
+    }
+    if instr.has_rep_prefix() {
+        reg_write(instr, count, MicroExpr::constant(0, 64), &mut out);
+    }
+    Some(out)
+}
+
+/// A string instruction where the direction flag may be set: as text, with what it reads
+/// and writes. Everything else as [`lift`] has it.
+pub(crate) fn lift_going_either_way(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<MicroStmt> {
+    let Some(instr) = decode_raw(insn, arch.bitness()).filter(|i| lift_string(i).is_some()) else { return lift(arch, insn, abi) };
+    let mut out = Vec::new();
+    lift_opaque(arch, insn, instr.mnemonic(), &mut out);
     out
 }
 
@@ -2506,9 +2592,10 @@ mod tests {
         // 44 0f c3 01  movnti dword ptr [rcx], r8d — a store: the address
         // register and the stored one.
         assert_eq!(unlifted_of(&lift_one(&[0x44, 0x0F, 0xC3, 0x01])), (true, s(&["r8", "rcx"]), MemEffect::Write));
-        // f3 aa  rep stosb — every operand implicit: `al` stored at `[rdi]`,
-        // `rcx` times.
-        assert_eq!(unlifted_of(&lift_one(&[0xF3, 0xAA])), (true, s(&["rax", "rcx", "rdi"]), MemEffect::Write));
+        // f3 aa  rep stosb, in a function that turns the direction — every operand
+        // implicit: `al` stored at `[rdi]`, `rcx` times.
+        let turned = |bytes: &[u8]| X64::new().lift_going_either_way(&X64::new().decode(bytes, Va(0x1000)).expect("decodes"), "win64");
+        assert_eq!(unlifted_of(&turned(&[0xF3, 0xAA])), (true, s(&["rax", "rcx", "rdi"]), MemEffect::Write));
         // d9 e5  fxam — reads the x87 stack top, which is a position and not a
         // register: after `fld` it is a different value under the same name,
         // and the IR models neither.
@@ -2520,6 +2607,37 @@ mod tests {
             stmts.iter().any(|s| matches!(s, MicroStmt::Unlifted { reads: UnliftedReads::Unknown, mem: MemEffect::Unknown, .. })),
             "a system call may read any register and touch any memory: {stmts:?}"
         );
+    }
+
+    /// A string instruction is a load, a store and the steps of its registers, and under
+    /// `rep` one statement that says the two addresses and the count. A form whose addresses
+    /// or end this does not state stays as text, and so does each of them in a function that
+    /// turns the direction, where nothing else changes. Encodings are llvm-mc's.
+    #[test]
+    fn a_string_instruction_is_stated_and_what_is_not_is_text() {
+        let arch = X64::new();
+        let insn = |bytes: &[u8]| arch.decode(bytes, Va(0x1000)).expect("decodes");
+        let text = |stmts: &[MicroStmt]| stmts.iter().any(|s| matches!(s, MicroStmt::Unlifted { .. }));
+        // rep movsq, rep stosd
+        for (bytes, to_be) in [(&[0xF3, 0x48, 0xA5][..], Repeated { copies: true, bits: 64 }), (&[0xF3, 0xAB], Repeated { copies: false, bits: 32 })] {
+            let stmts = arch.lift(&insn(bytes), "sysv");
+            let Some(MicroStmt::Call { target, args, ret: None }) = stmts.first() else { panic!("{stmts:?}") };
+            assert_eq!((Repeated::of(target), args.len()), (Some(to_be), 3), "{stmts:?}");
+            assert!(matches!(stmts.last(), Some(MicroStmt::Assign { dst, value: MicroExpr::Const { value: 0, .. } }) if dst == "rcx"), "the count is spent: {stmts:?}");
+        }
+        // repne movsb, movsb from gs:, movsb by 32-bit addresses, rep lodsb
+        for bytes in [&[0xF2, 0xA4][..], &[0x65, 0xA4], &[0x67, 0xA4], &[0xF3, 0xAC]] {
+            assert!(text(&arch.lift(&insn(bytes), "sysv")), "{bytes:02x?}");
+        }
+        // movsb, stosw, lodsq, rep movsb; then a plain load, as it is elsewhere.
+        for bytes in [&[0xA4][..], &[0x66, 0xAB], &[0x48, 0xAD], &[0xF3, 0xA4]] {
+            assert!(!text(&arch.lift(&insn(bytes), "sysv")), "{bytes:02x?}");
+            assert!(text(&arch.lift_going_either_way(&insn(bytes), "sysv")), "{bytes:02x?}");
+        }
+        let load = insn(&[0x48, 0x8B, 0x06]);
+        assert_eq!(arch.lift_going_either_way(&load, "sysv"), arch.lift(&load, "sysv"));
+        // std and cld turn it; only the first one leaves it turned.
+        assert!(arch.turns_direction(&insn(&[0xFD]).text) && !arch.turns_direction(&insn(&[0xFC]).text));
     }
 
     /// `syscall` comes back with the kernel's result in `rax`, the return

@@ -300,6 +300,45 @@ pub enum CallTarget {
     Intrinsic(String),
 }
 
+impl CallTarget {
+    /// An intrinsic that only tells the processor something, `__pause` or a prefetch: it
+    /// reads and writes no memory, and the address it is given goes nowhere.
+    pub fn is_a_hint(&self) -> bool {
+        matches!(self, CallTarget::Intrinsic(name) if name == "__pause" || name.starts_with("__prefetch"))
+    }
+}
+
+/// A string instruction under `rep`: `__rep_movsd(to, from, count)` or
+/// `__rep_stosb(to, value, count)`, one element after another, upwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Repeated {
+    /// Whether it copies; otherwise it fills.
+    pub copies: bool,
+    /// The width of an element.
+    pub bits: Bits,
+}
+
+impl Repeated {
+    const LETTERS: [(char, Bits); 4] = [('b', 8), ('w', 16), ('d', 32), ('q', 64)];
+
+    /// The name of the intrinsic that says so.
+    pub fn name(self) -> String {
+        let letter = Self::LETTERS.iter().find(|(_, bits)| *bits == self.bits).map_or('b', |(letter, _)| *letter);
+        format!("__rep_{}{letter}", if self.copies { "movs" } else { "stos" })
+    }
+
+    /// What `target` is, if it is one of these.
+    pub fn of(target: &CallTarget) -> Option<Repeated> {
+        let CallTarget::Intrinsic(name) = target else { return None };
+        let verb = name.strip_prefix("__rep_")?;
+        let (copies, letter) = match verb.strip_prefix("movs") {
+            Some(letter) => (true, letter),
+            None => (false, verb.strip_prefix("stos")?),
+        };
+        Self::LETTERS.iter().find(|(l, _)| letter.chars().eq([*l])).map(|(_, bits)| Repeated { copies, bits: *bits })
+    }
+}
+
 /// One micro-IR statement — the arch-neutral lowering of one machine
 /// instruction (an instruction may lower to zero, one, or several statements,
 /// e.g. `cmp` lowers to one `"flags"` assign; a plain `jmp` lowers to none —

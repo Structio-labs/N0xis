@@ -19,6 +19,8 @@
 //! * an access or an address is at a computed index: it may be to any of the slots that
 //!   follow the one it starts from without a gap, and into the gap after them; where the
 //!   index has a known greatest value, to exactly the elements up to it;
+//! * a slot is accessed through a variable that holds the address of another one, by a known
+//!   distance: `v = &local_8; v->field_neg_0x8 = 1;`;
 //! * a slot is read that nothing printed stores to, while the address of one below it is
 //!   handed out: what is read can only have come through that address, so the slot is in
 //!   the object the address is of;
@@ -36,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use n0xis_arch::{BinOp, Bits, CallTarget, MicroExpr, MicroStmt};
+use n0xis_arch::{BinOp, Bits, CallTarget, MicroExpr, MicroStmt, Repeated};
 
 use crate::render::RenderNames;
 use crate::ssa::SsaBlock;
@@ -353,7 +355,63 @@ impl<'b> Reader<'b> {
         if let CallTarget::Indirect(t) = target {
             self.expr(t, true);
         }
+        if let (Some(Repeated { copies, bits }), [to, second, count]) = (Repeated::of(target), args) {
+            self.repeated(to, count, bits, true);
+            if copies { self.repeated(second, count, bits, false) } else { self.expr(second, true) }
+            self.expr(count, true);
+            return;
+        }
         args.iter().for_each(|a| self.expr(a, true));
+    }
+
+    /// `count` elements one after another from `addr` up, which is as far as it goes: the
+    /// address is given to nobody.
+    fn repeated(&mut self, addr: &'b MicroExpr, count: &'b MicroExpr, bits: Bits, stores: bool) {
+        let size = i64::from(bits / 8);
+        let element = |slot: i64| (slot, slot.saturating_add(size));
+        let last = |n: i128| i64::try_from(n - 1).ok()?.checked_mul(size);
+        if let Some(slot) = self.slot_behind(addr) {
+            self.seen.addresses.insert(slot);
+            let most = match self.constant(count, 0) {
+                Some(0) => return,
+                Some(n) => Some(n),
+                None => self.greatest(count, 0).map(|most| most.max(1)),
+            };
+            self.seen.stepped.push(Stepped { element: element(slot), last: most.and_then(last), stores });
+        } else if let Some((slot, by)) = stepped_from(addr, self.names) {
+            self.seen.stepped.push(Stepped { element: element(slot), last: None, stores });
+            by.into_iter().for_each(|e| self.expr(e, true));
+        } else {
+            self.expr(addr, true);
+        }
+    }
+
+    /// The slot `addr` is of, also where the text keeps the slot's address in a variable:
+    /// `v = &local_8; … v` and `v + 0x10`.
+    fn slot_behind(&self, addr: &MicroExpr) -> Option<i64> {
+        self.names.slot_at(addr).or_else(|| self.slot_kept(addr).map(|(of, by)| of + by))
+    }
+
+    /// The slot whose address the variable `addr` starts from holds, and what is added to it.
+    fn slot_kept(&self, addr: &MicroExpr) -> Option<(i64, i64)> {
+        let (kept, by) = match addr {
+            MicroExpr::Var(v) => (v, 0),
+            MicroExpr::Binary(BinOp::Add, l, r) => match (l.as_ref(), r.as_ref()) {
+                (MicroExpr::Var(v), MicroExpr::Const { value, .. }) => (v, i64::try_from(*value).ok()?),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let of = self.names.slot_at(self.values.get(kept.as_str())?)?;
+        of.checked_add(by).map(|_| (of, by))
+    }
+
+    fn constant(&self, e: &MicroExpr, depth: usize) -> Option<i128> {
+        match e {
+            MicroExpr::Const { value, .. } => Some(*value),
+            MicroExpr::Var(v) if depth < 8 => self.constant(self.values.get(v.as_str())?, depth + 1),
+            _ => None,
+        }
     }
 
     fn access(&mut self, addr: &'b MicroExpr, bits: Bits, stores: bool) {
@@ -370,6 +428,10 @@ impl<'b> Reader<'b> {
             };
             self.seen.stepped.push(Stepped { element: bytes(slot), last, stores });
             by.into_iter().for_each(|e| self.expr(e, true));
+        } else if let Some((of, by)) = self.slot_kept(addr) {
+            // `v = &local_8; … v->field_neg_0x8`: C reaches it from there only inside one
+            // object, so it goes from the lower of the two to the end of the upper one.
+            self.seen.stepped.push(Stepped { element: bytes(of + by.min(0)), last: Some(by.abs()), stores });
         } else {
             self.expr(addr, true);
         }
@@ -589,6 +651,40 @@ mod tests {
         says(&text, &["uint8_t local_0[0x20];    // only its address is used", "uint64_t local_20;", "(&local_0 "]);
         let text = printed("534883ec204889cb488d4c2408e8fb0000004889d84883c4205bc3");
         says(&text, &["uint8_t local_8[0x18];    // only its address is used", "(&local_8)"]);
+    }
+
+    /// `lea rbx,[rsp+8]; mov [rbx-8],rcx; …; mov rax,[rbx+8]`: a compiler goes both ways
+    /// from an address it keeps, and the text does from the variable that holds it. As
+    /// `&local_8` of a variable that begins there, the step down was out of it.
+    #[test]
+    fn what_is_reached_from_a_kept_address_is_of_its_variable() {
+        // push rbx; sub rsp,0x30; lea rbx,[rsp+8]; mov [rbx-8],rcx; mov [rsp+0x20],r8;
+        // mov rcx,rbx; call f; mov rax,[rbx-8]; add rax,[rbx+8]; add rax,[rsp+0x20]; …
+        let text = printed("534883ec30488d5c240848894bf84c894424204889d9e8fb000000488b43f84803430848034424204883c4305bc3");
+        says(&text, &["uint8_t local_0[0x20];", "uint64_t local_20;", "= &local_0[0x8];", "->field_neg_0x8 = rcx;"]);
+        // The same up, over a slot with a name of its own: lea rbx,[rsp+8]; mov [rsp+0x10],r8; …; mov rax,[rbx+8]; ret
+        let text = printed("534883ec30488d5c24084c894424104889d9e8fb000000488b43084883c4305bc3");
+        assert!(!text.contains("local_10"), "{text}");
+    }
+
+    /// `rep movsq` of two words onto `[rsp]`, where each was stored and is read by itself:
+    /// the two are one variable of sixteen bytes, what is read of it is what was copied, and
+    /// the slot behind them is another. As a variable of eight, the copy ran over its end.
+    #[test]
+    fn a_repeated_copy_is_of_as_many_bytes_as_it_says() {
+        let text = printed("4883ec3848890c2448895424084c894424184889e74c89ceb902000000f348a5488b0424480344240848034424184883c438c3");
+        says(&text, &["uint8_t local_0[0x10];", "__rep_movsq(&local_0, r9, ", "(*(uint64_t*)&local_0 + *(uint64_t*)&local_0[0x8]) + local_18"]);
+        // `rep stosq` of `n & 3` words: at the most three, and `[rsp+0x20]` is none of them.
+        let text = printed("4883ec3848890c2448895424204889e74489c183e10331c0f348ab488b042448034424204883c438c3");
+        says(&text, &["uint8_t local_0[0x18];", "__rep_stosq(&local_0, "]);
+    }
+
+    /// `prefetcht0 [rsp+8]; pause` between a store and the read of it: neither touches
+    /// memory, and the value read is the one stored.
+    #[test]
+    fn a_hint_leaves_memory_as_it_was() {
+        let text = printed("4883ec1848894c24080f184c2408f390488b4424084883c418c3");
+        says(&text, &["__prefetcht0(&local_8);", "__pause();", "return rcx;"]);
     }
 
     /// `s.a = ..; s.b = ..; s.c = ..; f(&s)`: nothing here reads the two behind the first,

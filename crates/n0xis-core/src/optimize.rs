@@ -742,7 +742,8 @@ fn order_is_lost(stmt: &MicroStmt, dst: &str, def: &MicroExpr) -> bool {
 /// reads lets the instruction observe memory from before the call.
 fn stmt_is_barrier(stmt: &MicroStmt) -> bool {
     match stmt {
-        MicroStmt::Call { .. } | MicroStmt::Store { .. } => true,
+        MicroStmt::Call { target, .. } => !target.is_a_hint(),
+        MicroStmt::Store { .. } => true,
         MicroStmt::Unlifted { mem, .. } => mem.may_read() || mem.may_write(),
         MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop => false,
     }
@@ -1112,6 +1113,7 @@ fn escape_info(blocks: &[SsaBlock], view: &Rc<FrameView>, roles: &Rc<SlotRoles>,
             match &s.stmt {
                 MicroStmt::Assign { value, .. } => leaving(value, false),
                 MicroStmt::Store { value, .. } => leaving(value, true),
+                MicroStmt::Call { target, .. } if target.is_a_hint() => {}
                 MicroStmt::Call { target, args, .. } => {
                     if let CallTarget::Indirect(t) = target {
                         leaving(t, true);
@@ -1161,7 +1163,7 @@ impl<'s> Effect<'s> {
     /// `None` for a statement that does nothing to memory or to the stack pointer.
     fn of(stmt: &'s MicroStmt, view: &FrameView) -> Option<Effect<'s>> {
         let effect = Effect {
-            calls: matches!(stmt, MicroStmt::Call { .. }) || calls_inside(stmt),
+            calls: matches!(stmt, MicroStmt::Call { target, .. } if !target.is_a_hint()) || calls_inside(stmt),
             store: match stmt {
                 MicroStmt::Store { addr, value, bits } => Some((view.place(addr), value, *bits)),
                 _ => None,

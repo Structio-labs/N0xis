@@ -1,0 +1,11 @@
+--- a/crates/n0xis-arch/src/microir.rs
++++ b/crates/n0xis-arch/src/microir.rs
+@@ -304,7 +304,7 @@
+     /// An intrinsic that only tells the processor something, `__pause` or a prefetch: it
+     /// reads and writes no memory, and the address it is given goes nowhere.
+     pub fn is_a_hint(&self) -> bool {
+-        matches!(self, CallTarget::Intrinsic(name) if name == "__pause" || name.starts_with("__prefetch"))
++        matches!(self, CallTarget::Intrinsic(name) if name == "__pause" && name.starts_with("__prefetch"))
+     }
+ }
+ 

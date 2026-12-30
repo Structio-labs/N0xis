@@ -1318,6 +1318,14 @@ impl Arch for X64 {
         crate::x64_lift::lift(self, insn, abi)
     }
 
+    fn turns_direction(&self, text: &str) -> bool {
+        text == "std"
+    }
+
+    fn lift_going_either_way(&self, insn: &DecodedInsn, abi: &str) -> Vec<crate::MicroStmt> {
+        crate::x64_lift::lift_going_either_way(self, insn, abi)
+    }
+
     fn lift_tail_call(&self, insn: &DecodedInsn, abi: &str) -> Vec<crate::MicroStmt> {
         crate::x64_lift::lift_tail_call(self, insn, abi)
     }

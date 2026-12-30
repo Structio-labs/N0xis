@@ -1,0 +1,6 @@
+why = "A slot reached from a variable that holds the address of another slot is outside of the variable the address is of: C has no such place."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::what_is_reached_from_a_kept_address_is_of_its_variable"
+message = "is not in"
+breaks = ["crates/n0xis-core/src/parts.rs: Reader::access"]
