@@ -2,5 +2,5 @@ why = "`cmp dil, 0xfb; jg` compared a signed byte with 251, for the literal is -
 package = "n0xis-arch"
 target = "lib"
 test = "x64_lift::tests::a_literal_is_compared_at_the_width_of_the_compare"
-message = "value: -5"
+message = "value: -1, bits: 64 }"
 breaks = ["crates/n0xis-arch/src/flags.rs: signed_view"]

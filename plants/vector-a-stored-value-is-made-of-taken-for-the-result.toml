@@ -1,6 +1,6 @@
-why = "A half of a structure read into a vector register to be added to and stored was a float the function returns."
+why = "A sum its loop stores on each round was a `double` the function returns for certain, returned or not."
 package = "n0xis-core"
 target = "lib"
-test = "interface::tests::a_vector_something_stored_is_made_of_is_no_result"
-message = "float "
+test = "interface::tests::a_sum_its_loop_stores_may_be_the_result"
+message = "double sub_1000"
 breaks = ["crates/n0xis-core/src/ssa.rs: with_what_they_need"]

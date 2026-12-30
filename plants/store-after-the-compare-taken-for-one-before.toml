@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::a_pointer_used_after_its_comparison_has_ended_there"
 message = "uint64_t local_20;"
-breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::stepped"]
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks<'b>::stepped"]

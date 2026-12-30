@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::a_pointer_that_goes_down_to_what_it_is_compared_with_may_stand_there"
 message = "uint8_t local_0[0x48];"
-breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::object"]
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::object"]

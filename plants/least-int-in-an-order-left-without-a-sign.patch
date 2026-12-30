@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1279,7 +1279,7 @@
+ fn signed_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
+     // The least `int` is greater than every other as [`render_const`] writes it in 32 bits.
+     if matches!(e, MicroExpr::Const { value: LEAST_INT, .. }) {
+-        return render_const(LEAST_INT, 64);
++        return render_const(LEAST_INT, 32);
+     }
+     cast_to((!in_c::ordered_as_it_is(e)).then_some(TypeInC { bits: word, signed: true }), e, names)
+ }

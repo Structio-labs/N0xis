@@ -661,11 +661,12 @@ struct Readers<'b> {
 impl<'b> Readers<'b> {
     fn of(blocks: &'b [SsaBlock]) -> Readers<'b> {
         let each = |e: &'b MicroExpr| {
-            let mut names = HashSet::new();
-            crate::optimize::walk_expr_vars(e, &mut |v| names.extend([v]));
+            let mut names: Vec<&'b str> = Vec::new();
+            crate::optimize::walk_expr_vars(e, &mut |v| names.extend((!names.contains(&v)).then_some(v)));
             names
         };
-        let mut out = Readers { made: HashMap::new(), given: HashMap::new() };
+        let lines = blocks.iter().map(|b| b.stmts.len()).sum();
+        let mut out = Readers { made: HashMap::with_capacity(lines), given: HashMap::with_capacity(lines) };
         for b in blocks {
             for p in &b.phis {
                 p.inputs.iter().for_each(|i| out.made.entry(&i.value).or_default().push((&p.dst, None)));

@@ -1826,6 +1826,15 @@ mod tests {
             assert!(body.contains(label), "{label}: {body}");
         }
         assert!(!body.contains("case 0x0:"), "{body}");
+        // lea -0x61(%rdi),%eax; cmp $3,%al; ja default; movzbl %al,%eax; jmp *0x2000(,%rax,8):
+        // a byte is looked at, and what `rdi` holds above it selects nothing.
+        let body = decomp_table_dispatch(&[0x8d, 0x47, 0x9f, 0x3c, 0x03, 0x77, 0x22, 0x0f, 0xb6, 0xc0, 0xff, 0x24, 0xc5, 0x00, 0x20, 0x00, 0x00]).join("\n");
+        assert!(body.contains("switch ((uint8_t)rdi.0) {") && body.contains("case 0x64:"), "{body}");
+        // lea -0xfe(%rdi),%eax: the third value after 0xfe is 0x0.
+        let body = decomp_table_dispatch(&[0x8d, 0x87, 0x02, 0xff, 0xff, 0xff, 0x3c, 0x03, 0x77, 0x22, 0x0f, 0xb6, 0xc0, 0xff, 0x24, 0xc5, 0x00, 0x20, 0x00, 0x00]).join("\n");
+        for label in ["switch ((uint8_t)rdi.0) {", "case 0xfe:", "case 0xff:", "case 0x0:", "case 0x1:"] {
+            assert!(body.contains(label), "{label}: {body}");
+        }
     }
 
     /// The `goto` style printed a switch as `case -> goto block_5;` once per entry,
@@ -2983,6 +2992,19 @@ mod tests {
             for line in says {
                 assert!(text.contains(line), "`{line}` is not in\n{text}");
             }
+        }
+    }
+
+    /// One name for a register that holds an integer and then the bits of a `double` is an
+    /// integer to C, and what is returned of it says that its bits are the number.
+    #[test]
+    fn a_name_that_holds_an_integer_somewhere_is_no_number() {
+        // mov rax,rdi; shr rax,2; test dil,1; jne 1; bts rax,63; jmp 2; 1: mov [rsi],rax; 2: movq xmm0,rax; ret
+        let code = "4889f848c1e80240f6c7017507480fbae83feb0348890666480f6ec0c3";
+        let code: Vec<u8> = (0..code.len()).step_by(2).map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap()).collect();
+        let text = text_beside(&code, 0x2000, &[], &crate::StringEnds::Nul, None);
+        for line in ["double sub_1000(", "v1 = (rdi.0 >> 0x2);", "v1 = (v1 | 0x8000000000000000);", "return __double_bits(v1);"] {
+            assert!(text.contains(line), "`{line}` is not in\n{text}");
         }
     }
 

@@ -637,6 +637,10 @@ mod tests {
         // rax,rax,0x1745d175; shr rax,32`: for 0xfffffffb it gives one more than `/ 11`.
         let text_near = text(&[0x89, 0xf8, 0x48, 0x69, 0xc0, 0x75, 0xd1, 0x45, 0x17, 0x48, 0xc1, 0xe8, 0x20, 0xc3]);
         assert!(!text_near.contains(" / "), "{text_near}");
+        // `mov eax,edi; shr eax,3; imul rax,rax,0x5d1745e; shr rax,30`: the multiplier for 26 bits
+        // of the 29 that are left, and for 0x666666d it gives one more than `/ 11`.
+        let shifted = text(&[0x89, 0xf8, 0xc1, 0xe8, 0x03, 0x48, 0x69, 0xc0, 0x5e, 0x74, 0xd1, 0x05, 0x48, 0xc1, 0xe8, 0x1e, 0xc3]);
+        assert!(!shifted.contains(" / "), "{shifted}");
         // `/ 7` with its multiplier two off.
         let mut near = GCC_U32_7.to_vec();
         near[5] = 0x27;

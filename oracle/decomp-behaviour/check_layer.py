@@ -136,7 +136,10 @@ assert behave.declare("rdi_0") == "uint64_t rdi_0 = G_RDI;"
 assert behave.declare("r9_0") == "uint64_t r9_0 = G_R9;"
 assert "BH_UNDEF" in behave.declare("rax_0")
 assert "BH_UNDEF" in behave.declare("rdi_2")
-for body, wide in [("v1 = __paddq(v1, v2);", True), ("v1 = __pshufd(a, 0x0);", True), ("v1 = *(__m128*)rdi;", True), ("v1 = __pmovmskb(a);", False), ("v1 = __popcnt(a);", False), ("v11 = __paddq(a, b); v1 = 0x0;", False)]:
+for body, wide in [("v1 = __paddq(v1, v2);", True), ("v1 = __pshufd(a, 0x0);", True), ("v1 = *(__m128*)rdi;", True), ("v1 = __pmovmskb(a);", False), ("v1 = __popcnt(a);", False), ("v11 = __paddq(a, b); v1 = 0x0;", False),
+                   # Bits put together of vector registers are as wide, by way of another name too, and a number of one register is not.
+                   ("v1 = (~xmm4_3 & xmm0_2);", True), ("v2 = (xmm0_1 ^ xmm1_1); v1 = (v2 | 0x0);", True), ("v1 = v2; v2 = v1;", False),
+                   ("v1 = (rdi_0 & 0xff);", False), ("v1 = (xmm0_1 > xmm1_1);", False), ("v1 = __double_bits(xmm0_1);", False), ("v1 = (uint64_t)xmm0_1;", False)]:
     assert behave.declare("v1", body).startswith("bh_u128" if wide else "uint64_t"), body
 
 with tempfile.TemporaryDirectory() as d:

@@ -687,6 +687,16 @@ fn try_short_circuit(ctx: &Ctx, n: usize, cond_a: &str, t: usize, f: usize) -> O
 struct SwitchIndex {
     value: MicroExpr,
     subtracted: u128,
+    /// How many bits of the value are looked at, where not all are.
+    bits: Option<Bits>,
+}
+
+impl SwitchIndex {
+    /// The value that comes to the table's entry `at`.
+    fn label(&self, at: usize) -> u128 {
+        let label = self.subtracted + at as u128;
+        self.bits.filter(|bits| *bits < 128).map_or(label, |bits| label & ((1 << bits) - 1))
+    }
 }
 
 /// How far a search through definitions goes. A dispatch computes its target from
@@ -1038,14 +1048,22 @@ fn index_of_address<'e>(addr: &'e MicroExpr, defs: &HashMap<&str, &'e MicroExpr>
 /// own, and `case 0x0:` under a name the reader has to subtract from no longer needs
 /// the subtraction done. Only over a name written once, so that it holds the same
 /// value here as where the subtraction read it; and only a positive amount, because
-/// a label below zero says nothing clearer than the index does.
+/// a label below zero says nothing clearer than the index does. Of the name are read
+/// as many bits as the narrowest step on the way kept: `lea -1(%rbp),%edx; movzbl
+/// %dl,%edx` looks at a byte, whatever stands above it in `rbp`.
 fn rebase(written: &Written, index: MicroExpr) -> SwitchIndex {
     let mut width: Option<(bool, Bits)> = None;
     let mut e = &index;
     for _ in 0..MAX_DISPATCH_DEFS {
         match e {
             MicroExpr::Cast { signed, bits, expr } => {
-                width.get_or_insert((*signed, *bits));
+                match width {
+                    Some((_, kept)) if *bits >= kept => {}
+                    // Below the width C computes in, a sign would make the labels past the
+                    // middle negative.
+                    Some(_) => width = Some((*signed && *bits >= 32, *bits)),
+                    None => width = Some((*signed, *bits)),
+                }
                 e = expr;
             }
             MicroExpr::Var(v) => match written.defs.get(v.as_str()) {
@@ -1065,12 +1083,12 @@ fn rebase(written: &Written, index: MicroExpr) -> SwitchIndex {
                     Some((signed, bits)) => MicroExpr::Cast { signed, bits, expr: l.clone() },
                     None => l.as_ref().clone(),
                 };
-                return SwitchIndex { value, subtracted: k as u128 };
+                return SwitchIndex { value, subtracted: k as u128, bits: width.map(|(_, bits)| bits) };
             }
             _ => break,
         }
     }
-    SwitchIndex { value: index, subtracted: 0 }
+    SwitchIndex { value: index, subtracted: 0, bits: None }
 }
 
 impl Written<'_> {
@@ -1106,16 +1124,16 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
     // placeholders into real `switch (idx)` / `case K:` labels.
     let sw = switch_of(ctx.cfg, n);
     let index = ctx.switch_indexes.get(&n);
-    let (disp, rebased) = match (index, sw.and_then(|s| s.index_reg.as_deref())) {
+    let disp = match (index, sw.and_then(|s| s.index_reg.as_deref())) {
         // A table not read has no values to say: every target here would print as out
         // of range, and it is not that either.
-        _ if sw.is_some_and(|s| !s.resolved || s.cases.is_empty()) => ("/*table not read*/".to_string(), 0),
-        (Some(i), _) => (render_expr(&i.value, ctx.names), i.subtracted),
-        (None, Some(reg)) if sw.is_some_and(|s| !s.read_by_an_index()) => (format!("/*the entry of the table at the byte offset in {reg}*/"), 0),
+        _ if sw.is_some_and(|s| !s.resolved || s.cases.is_empty()) => "/*table not read*/".to_string(),
+        (Some(i), _) => render_expr(&i.value, ctx.names),
+        (None, Some(reg)) if sw.is_some_and(|s| !s.read_by_an_index()) => format!("/*the entry of the table at the byte offset in {reg}*/"),
         // A register's name with no version is its value at no point in particular.
         // Nothing here says which one the table reads, and the text says so.
-        (None, Some(reg)) => (format!("/*index in {reg}*/"), 0),
-        (None, None) => ("/* dispatcher */".to_string(), 0),
+        (None, Some(reg)) => format!("/*index in {reg}*/"),
+        (None, None) => "/* dispatcher */".to_string(),
     };
     // Cases no guard of the index bounds are only as many as the read found; the
     // body says what held it and why it stopped, before the cases it found.
@@ -1149,7 +1167,8 @@ fn emit_switch(ctx: &mut Ctx, n: usize, until: Option<usize>) {
             crate::switch::CaseLabels::Default => ctx.out.push(format!("{}    default:", pad(ctx.indent))),
             crate::switch::CaseLabels::Indexes(cases) => {
                 for i in cases {
-                    ctx.out.push(format!("{}    case 0x{:x}:", pad(ctx.indent), rebased + i as u128));
+                    let label = index.map_or(i as u128, |index| index.label(i));
+                    ctx.out.push(format!("{}    case 0x{label:x}:", pad(ctx.indent)));
                 }
             }
         }

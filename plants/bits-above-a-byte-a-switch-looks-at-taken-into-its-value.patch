@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/structure.rs
++++ b/crates/n0xis-core/src/structure.rs
+@@ -1061,7 +1061,7 @@
+                     Some((_, kept)) if *bits >= kept => {}
+                     // Below the width C computes in, a sign would make the labels past the
+                     // middle negative.
+-                    Some(_) => width = Some((*signed && *bits >= 32, *bits)),
++                    Some(_) => {}
+                     None => width = Some((*signed, *bits)),
+                 }
+                 e = expr;

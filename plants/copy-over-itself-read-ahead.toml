@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = { test = "vector_and_exchange_forms_agree_with_the_processor" }
 test = "a_string_instruction_moves_what_the_processor_moves"
 message = "the IR"
-breaks = ["crates/n0xis-core/src/emulate.rs: Emulator::call"]
+breaks = ["crates/n0xis-core/src/emulate.rs: Emulator<'a>::call"]

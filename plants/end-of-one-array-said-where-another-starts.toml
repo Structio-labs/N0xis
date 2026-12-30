@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::an_end_that_another_loop_starts_from_joins_the_two"
 message = "uint8_t local_0[0x40];"
-breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::objects"]
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::objects"]

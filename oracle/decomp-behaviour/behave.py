@@ -360,14 +360,31 @@ def closing(text, at, pair="()"):
 WHOLE = r"__(?!pmovmskb|popcnt|prefetch|pause)(?:p[a-z]+\w*|unpck[lh]p[sd]|shufp[sd]|mov[hl]+ps|(?:add|sub|mul|div|sqrt|min|max)p[sd])"
 
 
+def holds_a_vector(name, body):
+    """Does the body give `name` sixteen loaded bytes, a lane put into them, what an operation on all of them leaves, or bits
+    put together of registers that hold as much?"""
+    wide, seen = [name], {name}
+    while wide:
+        for given in re.findall(rf"(?<![\w*]){re.escape(wide.pop())} = ([^;\n]*);", body):
+            if re.match(rf"\*\(__m128\*\)|__movs[sd]\(|{WHOLE}\(", given):
+                return True
+            # Nothing but names, literals and the operators that take bits one by one: no cast, call, load, sum or order.
+            if not re.sub(r"/\*[^*]*\*/|[\w()~&|^ ]", "", given) and not re.search(r"\w\s*\(|\)\s*\w", given):
+                if re.search(r"\bxmm\d+", given):
+                    return True
+                more = {n for n in re.findall(r"\bv\d+\b", given)} - seen
+                seen |= more
+                wide += more
+    return False
+
+
 def declare(name, body=""):
     if name in SLOTS:
         return f"uint64_t {name} = G_{name.upper()};"
     # What a register held on arrival is that, parameter or not: read as 0 it hid every forwarded argument.
     if name.endswith("_0") and name[:-2] in SLOTS:
         return f"uint64_t {name} = G_{name[:-2].upper()};"
-    # A name the body gives sixteen loaded bytes, a lane put into them or what an operation on all of them leaves is as wide as they are.
-    if re.match(r"xmm\d+", name) or re.search(rf"\b{name} = (\*\(__m128\*\)|__movs[sd]\(|{WHOLE}\()", body):
+    if re.match(r"xmm\d+", name) or holds_a_vector(name, body):
         return f"bh_u128 {name} = 0;"
     if re.match(r"(rsp|rbp|esp)\b|(rsp|rbp)_\d+", name):
         return f"uint64_t {name} = (uint64_t)bh_stack + 32768;"

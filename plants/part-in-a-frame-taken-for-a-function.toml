@@ -3,4 +3,4 @@ package = "n0xis-cli"
 target = { test = "a_part_placed_apart_is_its_functions" }
 test = "a_body_reads_the_same_without_the_names_of_its_parts"
 message = "the rare branch of once in stripped.so"
-breaks = ["crates/n0xis-core/src/origin.rs: of_unwind"]
+breaks = ["crates/n0xis-core/src/origin.rs: StatedFunction::of_unwind"]

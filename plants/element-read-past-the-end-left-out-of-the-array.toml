@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::an_array_goes_on_to_what_the_last_round_reads"
 message = "uint8_t local_0[0x20];"
-breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::access"]
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::access"]

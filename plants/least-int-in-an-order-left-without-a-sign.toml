@@ -1,0 +1,6 @@
+why = "`-0x80000000 < (int32_t)rdx`: 0x80000000 is an `unsigned int` to C, and so is minus it, so no `int` was greater."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_signed_order_at_the_word_says_it_is_signed"
+message = "-0x80000000LL"
+breaks = ["crates/n0xis-core/src/render.rs: signed_side"]

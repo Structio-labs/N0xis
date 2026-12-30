@@ -414,15 +414,6 @@ fn floats_left(blocks: &[SsaBlock], at_ret: &[FloatAtRet], frame: impl FnOnce() 
 /// another of them does not: `sum = sum + a[i]`. Nor does keeping one on the stack over a
 /// call, where it is loaded back to be returned.
 fn read_for_something_else(blocks: &[SsaBlock], returned: &BTreeSet<&str>, from: &HashMap<&str, Vec<&str>>, made: &HashMap<&str, &MicroExpr>, frame: impl FnOnce() -> Option<Frame>) -> bool {
-    let mut part = returned.clone();
-    let mut work: Vec<&str> = returned.iter().copied().collect();
-    while let Some(v) = work.pop() {
-        let mut of = from.get(v).cloned().unwrap_or_default();
-        if let Some(e) = made.get(v) {
-            crate::optimize::walk_expr_vars(e, &mut |r| of.extend(in_a_vector(r).then_some(r)));
-        }
-        work.extend(of.into_iter().filter(|r| part.insert(*r)));
-    }
     // The same values by the names they have further on.
     let mut watched = returned.clone();
     loop {
@@ -441,7 +432,7 @@ fn read_for_something_else(blocks: &[SsaBlock], returned: &BTreeSet<&str>, from:
         for s in &b.stmts {
             match &s.stmt {
                 MicroStmt::Return(_) => continue,
-                MicroStmt::Assign { dst, .. } if part.contains(dst.as_str()) || from.contains_key(dst.as_str()) => continue,
+                MicroStmt::Assign { dst, .. } if from.contains_key(dst.as_str()) => continue,
                 MicroStmt::Assign { dst, value } => {
                     makes.insert(dst, value);
                 }

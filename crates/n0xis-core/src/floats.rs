@@ -260,6 +260,8 @@ pub struct Numbers {
     slots: HashSet<(i64, Bits)>,
     /// The variables that are one by a guess ([`Reading::said`]): enough to print a constant.
     guessed: HashMap<String, Bits>,
+    /// The variables an operation made, and whether it made an integer.
+    made: HashMap<String, bool>,
     /// The functions called that return one.
     given_by: Vec<(CallTarget, Bits)>,
     /// How wide the number is that the function returns, where its line says it is one.
@@ -289,6 +291,15 @@ impl Numbers {
         let text = walk.constants.iter().filter_map(text).collect();
         let masks = std::mem::take(&mut walk.masks);
         Numbers { text, masks, returned, ..walk.settle() }
+    }
+
+    /// Versions that print as one name are one variable to C. Where an operation made an integer
+    /// of one of them that is what the variable is, unless one made it the number.
+    pub(crate) fn printed_as(&mut self, shown: &HashMap<String, String>) {
+        let integers: HashSet<&String> = self.made.iter().filter(|(_, integer)| **integer).filter_map(|(v, _)| shown.get(v)).collect();
+        let is_a_number = |v: &String| self.made.contains_key(v) || !shown.get(v).is_some_and(|name| integers.contains(name));
+        self.vars.retain(|v, _| is_a_number(v));
+        self.guessed.retain(|v, _| is_a_number(v));
     }
 
     /// Declare each slot that is a number as one.
@@ -706,6 +717,7 @@ impl<'a> Walk<'a> {
             }
         }
         let mut out = Numbers::default();
+        out.made.extend(self.made.iter().filter_map(|(holder, what)| if let Holder::Var(v) = holder { Some((v.to_string(), what.integer)) } else { None }));
         for (holder, bits) in numbers {
             match holder {
                 // `rcx` as it came, which no line declares, is whatever stood in the register.

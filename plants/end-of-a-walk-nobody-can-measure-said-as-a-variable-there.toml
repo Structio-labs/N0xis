@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::a_loop_that_ends_in_two_places_ends_at_one_address"
 message = "nothing here bounds an index into it"
-breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::object"]
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::object"]

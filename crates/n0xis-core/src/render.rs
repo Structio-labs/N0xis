@@ -568,6 +568,7 @@ impl RenderNames {
     /// [`Self::with_types`] set. Applied only for the optimized (`ssa`) style,
     /// which is the one whose IR the coalescing was computed against.
     pub fn with_coalescing(mut self, var_names: HashMap<String, String>) -> Self {
+        self.numbers.printed_as(&var_names);
         self.param_names = var_names;
         self
     }
@@ -1067,6 +1068,8 @@ fn render_address(addr: &MicroExpr, names: &RenderNames) -> String {
     }
 }
 
+const LEAST_INT: i128 = -0x8000_0000;
+
 /// `0x80000000` fits no `int`, and C makes it an `unsigned int`: `-0x80000000` is 2147483648 to
 /// it, not the least `int`. A register that holds the least one holds a negative number.
 fn render_const(value: i128, bits: n0xis_arch::Bits) -> String {
@@ -1274,6 +1277,10 @@ fn one_kind(l: &MicroExpr, r: &MicroExpr, word: Option<n0xis_arch::Bits>) -> (Op
 
 /// One side of a signed comparison at the word, as C must read it to compare signed.
 fn signed_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
+    // The least `int` is greater than every other as [`render_const`] writes it in 32 bits.
+    if matches!(e, MicroExpr::Const { value: LEAST_INT, .. }) {
+        return render_const(LEAST_INT, 64);
+    }
     cast_to((!in_c::ordered_as_it_is(e)).then_some(TypeInC { bits: word, signed: true }), e, names)
 }
 
@@ -1826,6 +1833,9 @@ mod tests {
         let narrow = MicroExpr::Cast { signed: true, bits: 32, expr: Box::new(MicroExpr::var("rdi")) };
         let e = MicroExpr::binary(BinOp::Sgt, narrow, MicroExpr::constant(5, 32));
         assert_eq!(render_expr(&e, &names), "((int32_t)rdi > 0x5)");
+        // `-0x80000000` alone is 2147483648 to C, and no `int` is greater.
+        let least = MicroExpr::binary(BinOp::Slt, MicroExpr::constant(-0x8000_0000, 32), MicroExpr::Cast { signed: true, bits: 32, expr: Box::new(MicroExpr::var("rdx")) });
+        assert_eq!(render_expr(&least, &names), "(-0x80000000LL < (int32_t)rdx)");
         // A constant past `int` is cast too, or C compares it unsigned.
         let e = MicroExpr::binary(BinOp::Slt, MicroExpr::var("rax"), MicroExpr::constant(0xffff_ffff_ffff_ffff, 64));
         assert!(render_expr(&e, &names).ends_with("< (int64_t)0xffffffffffffffff)"), "{}", render_expr(&e, &names));

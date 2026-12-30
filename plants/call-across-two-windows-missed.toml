@@ -2,5 +2,5 @@ why = "A call whose bytes lie in two of the pieces the code is read in is not fo
 package = "n0xis-core"
 target = "lib"
 test = "callers::tests::a_call_across_two_windows_is_found_once"
-message = "left == right"
+message = "left: []"
 breaks = ["crates/n0xis-core/src/callers.rs: Transfers::of"]

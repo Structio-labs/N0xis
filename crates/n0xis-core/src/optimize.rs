@@ -250,28 +250,55 @@ pub(crate) fn map_stmt_exprs(stmt: &MicroStmt, f: &mut impl FnMut(MicroExpr) -> 
     }
 }
 
-/// Every expression of the blocks through `f`, from the inside out.
+/// Every expression of the blocks through `f`, from the inside out. What `f` leaves stays where
+/// it is: a round changes few of them, and a copy of each was a good part of what a round cost.
 pub(crate) fn for_each_block_expr_mut(blocks: &mut [SsaBlock], mut f: impl FnMut(&MicroExpr) -> Option<MicroExpr>) -> bool {
     let mut changed = false;
-    let mut apply = |e: MicroExpr| match f(&e) {
-        Some(new) if new != e => {
-            changed = true;
-            new
-        }
-        _ => e,
-    };
     for b in blocks.iter_mut() {
         for s in b.stmts.iter_mut() {
-            s.stmt = map_stmt_exprs(&s.stmt, &mut apply);
-        }
-        if let Some(cond) = &b.condition {
-            let new = map_expr(cond, &mut apply);
-            if new != *cond {
-                b.condition = Some(new);
+            match &mut s.stmt {
+                MicroStmt::Assign { value, .. } => rewrite(value, &mut f, &mut changed),
+                MicroStmt::Store { addr, value, .. } => {
+                    rewrite(addr, &mut f, &mut changed);
+                    rewrite(value, &mut f, &mut changed);
+                }
+                MicroStmt::Call { target, args, .. } => rewrite_call(target, args, &mut f, &mut changed),
+                MicroStmt::Return(e) => e.iter_mut().for_each(|e| rewrite(e, &mut f, &mut changed)),
+                // The registers its text names are no expressions: see [`map_stmt_exprs`].
+                MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
             }
         }
+        b.condition.iter_mut().for_each(|c| rewrite(c, &mut f, &mut changed));
     }
     changed
+}
+
+fn rewrite(e: &mut MicroExpr, f: &mut impl FnMut(&MicroExpr) -> Option<MicroExpr>, changed: &mut bool) {
+    match e {
+        MicroExpr::Const { .. } | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) | MicroExpr::Var(_) => {}
+        MicroExpr::Load { addr: inner, .. } | MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } | MicroExpr::AddrOf(inner) => rewrite(inner, f, changed),
+        MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => {
+            rewrite(l, f, changed);
+            rewrite(r, f, changed);
+        }
+        MicroExpr::Select { cond, a, b } => {
+            rewrite(cond, f, changed);
+            rewrite(a, f, changed);
+            rewrite(b, f, changed);
+        }
+        MicroExpr::Call { target, args } => rewrite_call(target, args, f, changed),
+    }
+    if let Some(new) = f(e).filter(|new| new != e) {
+        *e = new;
+        *changed = true;
+    }
+}
+
+fn rewrite_call(target: &mut CallTarget, args: &mut [MicroExpr], f: &mut impl FnMut(&MicroExpr) -> Option<MicroExpr>, changed: &mut bool) {
+    if let CallTarget::Indirect(inner) = target {
+        rewrite(inner, f, changed);
+    }
+    args.iter_mut().for_each(|a| rewrite(a, f, changed));
 }
 
 // ---------------------------------------------------------------------
