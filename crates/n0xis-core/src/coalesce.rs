@@ -493,6 +493,41 @@ impl Held {
     }
 }
 
+/// The copies of one edge, one after another. They all happen at once: each gives its phi what a
+/// version held on the way in, and that may be another phi of the same block. `a, b = b, a + b`
+/// round a loop copies `b` to `a` and the sum to `b`, and in the other order `a` gets the sum too.
+/// So a copy waits for those that read what it writes. Where each waits for another, as in
+/// `a, b = b, a`, one value is `kept` under a name of its own first.
+fn one_after_another(mut copies: Vec<(String, Held)>, shown: &impl Fn(&str) -> String, mut kept: impl FnMut(&str) -> String) -> Vec<(String, Held)> {
+    let mut out = Vec::with_capacity(copies.len());
+    while !copies.is_empty() {
+        let is_read = |at: usize| {
+            let written = shown(&copies[at].0);
+            copies.iter().enumerate().any(|(other, (_, held))| other != at && shown(&held.0) == written)
+        };
+        if let Some(at) = (0..copies.len()).find(|&at| !is_read(at)) {
+            out.push(copies.remove(at));
+            continue;
+        }
+        let written = copies[0].0.clone();
+        let name = kept(&written);
+        for (_, held) in copies.iter_mut().filter(|(_, held)| shown(&held.0) == shown(&written)) {
+            held.0.clone_from(&name);
+        }
+        out.push((name, Held(written)));
+    }
+    out
+}
+
+/// A version of `of`'s register that no line of the body has.
+fn unused_version(blocks: &[SsaBlock], of: &str, taken: &[(String, String)]) -> String {
+    let root = crate::ssa::ssa_root(of);
+    let version = |name: &str| (crate::ssa::ssa_root(name) == root).then(|| name.rsplit('.').next()?.parse::<u32>().ok()).flatten();
+    let written = blocks.iter().flat_map(|b| b.phis.iter().map(|p| p.dst.as_str()).chain(b.stmts.iter().filter_map(|s| stmt_def(&s.stmt))));
+    let last = written.chain(taken.iter().map(|(name, _)| name.as_str())).filter_map(version).max();
+    format!("{root}.{}", last.unwrap_or(0) + 1)
+}
+
 /// The versions of one body that hold no value ([`Nothing`]).
 ///
 /// Leaving SSA turns every phi input into a copy along its edge. An input a call
@@ -692,12 +727,15 @@ fn before_the_call(cfg: &CfgArtifact, blocks: &[SsaBlock], live_in: &[HashSet<St
 /// a register the signature does not take, a phi of only those) is copied along
 /// no edge, and a read of a version that holds none says so in its place: no
 /// line the text prints copies or reads a name no line assigns.
+///
+/// Last come the names made here to keep a value over the copies of an edge, each with the
+/// version it is a copy of.
 pub fn destruct_ssa(
     cfg: &CfgArtifact,
     blocks: &[SsaBlock],
     names: &HashMap<String, String>,
     arrivals: &Arrivals,
-) -> (CfgArtifact, Vec<SsaBlock>) {
+) -> (CfgArtifact, Vec<SsaBlock>, Vec<(String, String)>) {
     let unset = Unset::of(blocks, arrivals);
     let mut cfg = cfg.clone();
     let mut blocks = unset.said_at_reads(blocks);
@@ -731,7 +769,15 @@ pub fn destruct_ssa(
         }
     }
     if edge_copies.is_empty() {
-        return (cfg, blocks);
+        return (cfg, blocks, Vec::new());
+    }
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for copies in edge_copies.values_mut() {
+        *copies = one_after_another(std::mem::take(copies), &disp, |of| {
+            let name = unused_version(&blocks, of, &kept);
+            kept.push((name.clone(), of.to_string()));
+            name
+        });
     }
 
     // Settled before an edge is split, on the blocks the liveness is of.
@@ -764,9 +810,7 @@ pub fn destruct_ssa(
             // Non-critical: the copies run exactly when from -> to is taken.
             blocks[from_idx].stmts.extend(copy_stmts);
         } else {
-            // Critical: split the edge with a fresh fall-through block. The
-            // copies (phi dsts) are defined at the merge and their sources
-            // before it, so they never conflict and sequentialize in any order.
+            // Critical: split the edge with a fresh fall-through block.
             let new_start = Va(SYNTHETIC_VA_BASE + synth);
             synth += 1;
             let new_id = next_id;
@@ -782,7 +826,7 @@ pub fn destruct_ssa(
             }
         }
     }
-    (cfg, blocks)
+    (cfg, blocks, kept)
 }
 
 #[cfg(test)]
@@ -881,7 +925,7 @@ mod tests {
         };
         let cfg = mk_cfg(&[b0.clone(), b2.clone(), b3.clone()]);
         let names: HashMap<String, String> = HashMap::new();
-        let (dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b2, b3], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
+        let (dcfg, dblocks, _) = destruct_ssa(&cfg, &[b0, b2, b3], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
 
         // A split block was appended (both views stay index-aligned).
         assert_eq!(dblocks.len(), 4);
@@ -940,7 +984,7 @@ mod tests {
         let cfg = mk_cfg(&[b0.clone(), b1.clone(), b2.clone()]);
         // The loop counter coalesces to one name -> the phi is satisfied.
         let names = coalesce_vars(&[b0.clone(), b1.clone(), b2.clone()], &empty_sig(), &HashSet::new());
-        let (_dcfg, dblocks) = destruct_ssa(&cfg, &[b0, b1, b2], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
+        let (_dcfg, dblocks, _) = destruct_ssa(&cfg, &[b0, b1, b2], &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
         assert_eq!(dblocks.len(), 3, "no split blocks should be added for a coalesced phi");
     }
 
@@ -1020,7 +1064,7 @@ mod tests {
         let names = coalesce_vars(&blocks, &empty_sig(), &HashSet::new());
         assert_eq!(names.get("rcx.0"), None, "an entry value under a variable's name: {names:?}");
         assert!(names.contains_key("rcx.1") && names.get("rcx.1") == names.get("rcx.2"), "{names:?}");
-        let (_, out) = destruct_ssa(&mk_cfg(&blocks), &blocks, &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
+        let (_, out, _) = destruct_ssa(&mk_cfg(&blocks), &blocks, &names, &Arrivals { unlisted_entry: &|_| false, results_in: &[] });
         let copied = |s: &SsaStmt| matches!(&s.stmt, MicroStmt::Assign { dst, value: MicroExpr::Var(v) } if dst == "rcx.2" && v == "rcx.0");
         assert!(out.iter().flat_map(|b| &b.stmts).any(copied), "nothing gives the variable what the register was entered with");
     }
@@ -1236,7 +1280,7 @@ mod tests {
         // rdi is the one parameter; rcx, rdx and xmm0 could be ones and are not.
         let unlisted = |v: &str| ["rcx.0", "rdx.0", "xmm0.0"].contains(&v);
         let arrivals = Arrivals { unlisted_entry: &unlisted, results_in: &["xmm0"] };
-        let (_dcfg, dblocks) = destruct_ssa(&cfg, &blocks, &HashMap::new(), &arrivals);
+        let (_dcfg, dblocks, _) = destruct_ssa(&cfg, &blocks, &HashMap::new(), &arrivals);
 
         let copies: Vec<(String, MicroExpr)> = dblocks
             .iter()

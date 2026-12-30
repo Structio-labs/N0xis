@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -558,7 +558,7 @@
+         let Some(decls) = &self.local_decls else { return };
+         let Some(word) = self.word_bits.filter(|_| decls.values().any(|d| matches!(d, LocalDecl::Inferred { bits: 32.., signed: true }))) else { return };
+         crate::optimize::for_each_block_expr_mut(blocks, |e| {
+-            let MicroExpr::Load { addr, bits, signed: false } = e else { return None };
++            let MicroExpr::Load { addr, bits, signed: true } = e else { return None };
+             let as_wide = matches!(decls.get(&self.slot_at(addr)?)?, LocalDecl::Inferred { bits: declared @ 32.., signed: true } if declared == bits);
+             let read = MicroExpr::Load { addr: addr.clone(), bits: *bits, signed: true };
+             as_wide.then(|| if *bits < word { MicroExpr::Cast { signed: false, bits: *bits, expr: Box::new(read) } } else { read })

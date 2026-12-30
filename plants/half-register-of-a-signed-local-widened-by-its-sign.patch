@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -561,7 +561,7 @@
+             let MicroExpr::Load { addr, bits, signed: false } = e else { return None };
+             let as_wide = matches!(decls.get(&self.slot_at(addr)?)?, LocalDecl::Inferred { bits: declared @ 32.., signed: true } if declared == bits);
+             let read = MicroExpr::Load { addr: addr.clone(), bits: *bits, signed: true };
+-            as_wide.then(|| if *bits < word { MicroExpr::Cast { signed: false, bits: *bits, expr: Box::new(read) } } else { read })
++            as_wide.then(|| if *bits < word && *bits < 32 { MicroExpr::Cast { signed: false, bits: *bits, expr: Box::new(read) } } else { read })
+         });
+     }
+ 

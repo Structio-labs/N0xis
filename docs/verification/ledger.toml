@@ -2,7 +2,8 @@
 #
 # status:
 #   verified          a test in this repository checks it against a source that is not n0xis,
-#                     and the gate fails if that test is removed, renamed, skipped or fails
+#                     and the gate fails if that test is removed, renamed, skipped or fails; it holds
+#                     for the cases tried and is no proof for all others
 #   measured-private  measured against an independent source with an input or instrument that
 #                     cannot be public; the numbers and the date are in `measured`
 #   built             built and tested against itself only: not verified
@@ -584,7 +585,7 @@ says = "On x86-64, a function some way back of which leaves in the integer resul
 oracle = "the debug information of the same programs before it is stripped: the type each function returns"
 status = "verified"
 test = ["a_guard_checked_in_the_result_register_says_there_is_none", "a_double_a_call_gives_is_returned_past_the_check_of_the_guard", "a_variable_of_the_thread_taken_away_is_no_check_of_the_guard", "an_integer_a_number_is_made_from_is_not_the_result_beside_a_call_that_gives_one", "what_a_call_gave_is_the_result_after_more_is_made_of_it", "a_way_back_that_gives_what_the_caller_had_says_there_is_no_result", "a_path_with_a_value_and_one_with_none_leave_it_open", "a_caller_that_reads_the_result_says_there_is_one", "a_value_out_of_a_call_that_every_caller_drops_is_not_said_to_be_returned", "what_would_be_lost_otherwise_is_returned", "a_name_whose_result_counts_is_of_a_table"]
-measured = "2026-12-28."
+measured = "2026-12-28. Against the debug information of 26 open-source projects (gcc -O2 and -O3, clang -Os; 11 444 functions, those with a C++ name not counted here): of 2 837 that return nothing, said so 845 -> 1 522, not known 1 581 -> 1 070, said to return something 411 -> 245; of 5 325 that return an integer or a pointer, said so 4 571 -> 4 623, said to return nothing 7 -> 9 (in three of those looked into the compiler took the result away: no caller reads it); of 62 that return a floating number, said so 54 -> 60."
 
 [[claim]]
 id = "decomp.call-interface"
@@ -679,7 +680,7 @@ says = "`movs`, `stos` and `lods` are the load, the store and the steps of the r
 oracle = "the processor: running each form, and running the source beside the printed bodies"
 status = "verified"
 test = ["a_string_instruction_moves_what_the_processor_moves", "a_string_instruction_is_stated_and_what_is_not_is_text", "a_copy_in_a_function_that_turns_the_direction_stays_as_text", "a_repeated_copy_is_of_as_many_bytes_as_it_says", "a_hint_leaves_memory_as_it_was"]
-measured = "not yet"
+measured = "2026-12-30. Of a set of copies and fills written for this: 16 -> 102 of 104."
 
 [[claim]]
 id = "decomp.computed-as-c-computes"
@@ -688,7 +689,7 @@ says = "Whole numbers in the text are computed, shifted, compared and chosen bet
 oracle = "the processor running the source beside the printed bodies, which a C compiler reads by C's own rules: of whole numbers the measurement has none of its own since December 2026"
 status = "verified"
 test = ["what_c_would_compute_in_fewer_bits_says_its_width", "what_is_compared_says_its_width_where_c_would_take_another", "a_shift_by_32_or_more_is_at_the_word_under_a_narrow_cast_too", "a_literal_is_compared_at_the_width_of_the_compare"]
-measured = "not yet"
+measured = "2026-12-30. Of a set of shifts written for this, printed bodies run beside the source, gcc and clang on x86-64: 29 -> 69 of 69. Of a set of comparisons written for this: 444 -> 492 of 492; of choices between two values: 678 -> 792 of 792."
 
 [[claim]]
 id = "decomp.array-ends"
@@ -697,7 +698,7 @@ says = "What a loop goes over with a pointer in the frame is one variable, from 
 oracle = "the processor running the source beside the printed bodies"
 status = "verified"
 test = ["a_pointer_that_goes_over_an_array_ends_at_the_end_of_it", "an_array_goes_on_to_what_the_last_round_reads", "a_pointer_used_after_its_comparison_has_ended_there", "a_loop_that_counts_says_how_long_the_array_is", "a_pointer_that_goes_down_ends_before_the_first_element", "an_end_chosen_of_two_is_of_the_array_as_well", "a_pointer_that_starts_at_an_index_ends_as_many_steps_on", "two_pointers_that_go_towards_each_other_are_of_one_array", "an_end_that_another_loop_starts_from_joins_the_two", "an_array_that_nothing_bounds_says_so"]
-measured = "not yet"
+measured = "2026-12-30. Of a set of functions written for this, whose loops go over an array of the frame: 6 -> 150 of 150."
 
 [[claim]]
 id = "decomp.divisions"
@@ -706,7 +707,7 @@ says = "A multiply and a shift printed as a division by a constant, and a sum pr
 oracle = "C's own division, asked for operands around every bound, beside the emulator running the bytes gcc and clang make of it"
 status = "verified"
 test = ["a_multiply_and_shift_that_divides_for_every_operand_is_a_division", "a_multiply_and_shift_that_does_not_divide_stays_as_it_is", "what_a_multiple_of_the_quotient_leaves_is_the_remainder", "a_sum_that_is_no_remainder_stays_a_sum"]
-measured = "not yet"
+measured = "2026-12-30. The set of products and divisions of `behave.py --only muldiv`: 100 -> 100 of 100."
 
 [[claim]]
 id = "decomp.address-only-locals"
@@ -740,6 +741,14 @@ says = "A structure passed by value on the stack (System V, over 16 bytes) is pr
 oracle = "the processor: the printed caller beside the original callee"
 status = "false"
 measured = "2026-12-30: the one silent miss of the open set, `call_struct_byval` at gcc -O0."
+
+[[claim]]
+id = "decomp.number-given-back"
+layer = "the decompiled body"
+says = "A function that returns the floating number it was given, with nothing done to it, is said to be `void`: the number stays in the register it came in, and a function that returns nothing is the same bytes. Only a caller could tell the two apart, and its callers are not asked."
+oracle = "the source of functions drawn at random, run beside the printed bodies"
+status = "false"
+measured = "2026-12-30: 14 of 820 bodies (205 functions in four builds by gcc and clang), all that differ there; 2 of the 14 say that the result is not known. 0.3.10 as well."
 
 [[claim]]
 id = "decomp.system-call-parameters"

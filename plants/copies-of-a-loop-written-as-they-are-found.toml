@@ -1,0 +1,6 @@
+why = "`mov r9,r8; inc r8` round a loop: the copy that writes r8 came first, and r9 got the r8 of this round, one too far."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::what_a_loop_hands_on_is_read_before_it_is_written"
+message = "r9.1 = r8.2;"
+breaks = ["crates/n0xis-core/src/coalesce.rs: one_after_another"]

@@ -62,6 +62,10 @@ The second column is the one to go by: the outputs of the first were read while 
 bounds: where the text leaves a width unsaid, the check tries the possible ones. Taken to the letter, 1 753 of the 1 781
 in the first column hold, not 1 762. The set is small C code for Linux; it says nothing of Windows programs or of C++.
 
+These are counts, not proofs, and a count can be wrong too. The one published for 0.3.10 was: the program that checks the
+text forgave some mistakes, and by a stricter one it is 1 749, not 1 758. Before you rely on a function, compare it with
+its instructions (`disasm`).
+
 On one large optimised C++ program, 150 functions kept apart from all fixing (a third of them small, a third medium, a
 third large) were checked for the ten kinds of mistake an earlier sample of it had shown: 11 hold at least one that
 nothing in the text marks. A kind the checker does not know is not counted, so the true number can be higher. That is

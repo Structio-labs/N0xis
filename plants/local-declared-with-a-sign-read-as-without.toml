@@ -1,0 +1,6 @@
+why = "`int64_t local_8;` and an unsigned `local_8 % 0xd`: C divides it signed."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_local_declared_with_a_sign_is_read_with_it"
+message = "return (local_8 % 0xd);"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::read_as_declared"]

@@ -39,7 +39,8 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
   function itself reads or writes several fields, is several variables; a structure passed by value on the stack is
   printed as its words, one argument each; a floating number whose bits are added to or shifted as an integer's prints as
   the number (`xmm0.3 + -0x1`); a parameter only a system call reads is missing; some functions that return nothing are
-  said to return what they last worked out (251 of 2 837 measured).
+  said to return what they last worked out (245 of 2 837 measured); a function that gives back the floating number it was
+  given, and does nothing to it, is `void`, for one that returns nothing is the same bytes.
 - **Missed, answered `ok` with less**: without unwind tables, functions reached only through vtables,
   the MSVC-ABI entry point and most of an ELF shared object; references held in absolute immediates,
   AArch64 `adrp`+`add` or `adr`, or the i386 GOT; Itanium secondary vtables, and every Itanium class

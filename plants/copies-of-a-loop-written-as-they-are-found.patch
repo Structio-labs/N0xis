@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/coalesce.rs
++++ b/crates/n0xis-core/src/coalesce.rs
+@@ -505,7 +505,7 @@
+             let written = shown(&copies[at].0);
+             copies.iter().enumerate().any(|(other, (_, held))| other != at && shown(&held.0) == written)
+         };
+-        if let Some(at) = (0..copies.len()).find(|&at| !is_read(at)) {
++        if let Some(at) = (0..copies.len()).find(|&at| !is_read(at) || at == 0) {
+             out.push(copies.remove(at));
+             continue;
+         }

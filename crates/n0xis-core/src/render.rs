@@ -535,8 +535,8 @@ impl RenderNames {
     /// and calls it signed if any is, so a narrower access differs from it. Below
     /// 32 bits so does one of the other sign, because C extends the declared type
     /// when the value meets a wider one. At 32 and 64 the sign comes from how the
-    /// value is used (a `jl`), the lift casts a 32-bit read where it extends it,
-    /// and spelling the slot out again would say nothing more.
+    /// value is used (a `jl`), and [`Self::read_as_declared`] has made the read the
+    /// declaration's.
     fn declares_access(&self, offset: i128, access: Access) -> bool {
         let Some(decls) = &self.local_decls else { return true };
         match decls.get(&(offset as i64)) {
@@ -549,6 +549,26 @@ impl RenderNames {
             Some(LocalDecl::Number { bits }) => matches!(access, Access::Number { bits: read } if read == *bits),
             None => false,
         }
+    }
+
+    /// Reads of a local declared with a sign, said as C reads it: 64 bits read without a sign are
+    /// the same bits, and what is divided, shifted or compared next is cast by the type it has in
+    /// C. 32 of them widen by the sign there and by zeros in the machine, and are cast at once.
+    pub(crate) fn read_as_declared(&self, blocks: &mut [crate::ssa::SsaBlock]) {
+        let Some(decls) = &self.local_decls else { return };
+        let Some(word) = self.word_bits.filter(|_| decls.values().any(|d| matches!(d, LocalDecl::Inferred { bits: 32.., signed: true }))) else { return };
+        crate::optimize::for_each_block_expr_mut(blocks, |e| {
+            let MicroExpr::Load { addr, bits, signed: false } = e else { return None };
+            let as_wide = matches!(decls.get(&self.slot_at(addr)?)?, LocalDecl::Inferred { bits: declared @ 32.., signed: true } if declared == bits);
+            let read = MicroExpr::Load { addr: addr.clone(), bits: *bits, signed: true };
+            as_wide.then(|| if *bits < word { MicroExpr::Cast { signed: false, bits: *bits, expr: Box::new(read) } } else { read })
+        });
+    }
+
+    /// Names made while leaving SSA, each with the version it holds the value of.
+    pub(crate) fn with_kept(mut self, kept: &[(String, String)]) -> Self {
+        kept.iter().for_each(|(name, of)| self.numbers.kept(name, of));
+        self
     }
 
     /// Bind field-name maps to specific base vars (from a user/RTTI struct
@@ -2167,6 +2187,33 @@ mod tests {
         assert_eq!(render_stmt(&write, &names).as_deref(), Some("local_28 = 0x1;"));
         // At 32 bits the sign came from a use, and the lift casts where it extends.
         assert_eq!(render_expr(&load_of_local(0x30, 32, false), &names), "local_30");
+    }
+
+    /// `x % 13` of a register kept in a slot that a `jl` made an `int64_t` printed `local_8 % 0xd`,
+    /// which C divides signed. The slot is what its declaration says, and an operation without a
+    /// sign casts it.
+    #[test]
+    fn a_local_declared_with_a_sign_is_read_with_it() {
+        let names = with_locals(vec![declared_local(8, 64, true, None), declared_local(0x10, 32, true, None), declared_local(0x18, 64, false, None)]).with_word_bits(Some(64));
+        let bin = |op, l, r| MicroExpr::Binary(op, Box::new(l), Box::new(r));
+        let (wide, half, plain) = (|| load_of_local(8, 64, false), || load_of_local(0x10, 32, false), || load_of_local(0x18, 64, false));
+        let number = |v| MicroExpr::constant(v, 64);
+        for (e, says) in [
+            (bin(BinOp::UMod, wide(), number(0xd)), "((uint64_t)local_8 % 0xd)"),
+            (bin(BinOp::Shr, bin(BinOp::Add, wide(), number(1)), number(3)), "((uint64_t)(local_8 + 0x1) >> 0x3)"),
+            (bin(BinOp::Ult, wide(), number(5)), "((uint64_t)local_8 < /*u*/ 0x5)"),
+            (bin(BinOp::Slt, wide(), number(5)), "(local_8 < 0x5)"),
+            (bin(BinOp::Sar, wide(), number(5)), "(local_8 >> 0x5)"),
+            // The machine widens these 32 bits by zeros, and C an `int32_t` by its sign.
+            (bin(BinOp::Add, MicroExpr::var("rax"), half()), "(rax + (uint32_t)local_10)"),
+            (bin(BinOp::UMod, plain(), number(0xd)), "(local_18 % 0xd)"),
+            (bin(BinOp::Slt, plain(), number(5)), "((int64_t)local_18 < 0x5)"),
+        ] {
+            let stmts = vec![crate::ssa::SsaStmt { va: Va(0), stmt: MicroStmt::Return(Some(e)) }];
+            let mut blocks = [crate::ssa::SsaBlock { id: 0, start: Va(0), end: Va(1), terminator: "ret".into(), successors: vec![], phis: vec![], stmts, condition: None }];
+            names.read_as_declared(&mut blocks);
+            assert_eq!(render_stmt(&blocks[0].stmts[0].stmt, &names).as_deref(), Some(format!("return {says};").as_str()));
+        }
     }
 
     /// `movzbl (%rdi),%edx` printed as `(uint32_t)*rdi`: a recovered base hid the

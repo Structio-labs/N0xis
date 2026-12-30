@@ -503,8 +503,9 @@ impl Pass for DecompPass {
                 // named for, and it is the caller's to pass and not what it left there.
                 let unlisted = |v: &str| !types.signature.variadic && names.is_unnamed_entry(v);
                 let arrivals = crate::coalesce::Arrivals { unlisted_entry: &unlisted, results_in: &results_in };
-                let (cfg, blocks) = crate::coalesce::destruct_ssa(&cfg, &opt.blocks, &var_names, &arrivals);
-                Shown::Left { var_names, cfg: Box::new(cfg), blocks }
+                let (cfg, mut blocks, kept) = crate::coalesce::destruct_ssa(&cfg, &opt.blocks, &var_names, &arrivals);
+                names.read_as_declared(&mut blocks);
+                Shown::Left { var_names, cfg: Box::new(cfg), blocks, kept }
             }
         };
         // What a line gives a value is asked of the blocks that are printed, under the names
@@ -523,13 +524,15 @@ impl Pass for DecompPass {
                 (lines, false, 0, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
             Shown::Structured => {
-                let names = explained(names, &ssa.blocks, PhiGivesValue::Yes);
-                let out = structure(&cfg, &ssa.blocks, &names);
-                let unsaid = unsaid_in_body(&ssa.blocks, &names, PhiGivesValue::Yes);
+                let mut blocks = ssa.blocks.clone();
+                names.read_as_declared(&mut blocks);
+                let names = explained(names, &blocks, PhiGivesValue::Yes);
+                let out = structure(&cfg, &blocks, &names);
+                let unsaid = unsaid_in_body(&blocks, &names, PhiGivesValue::Yes);
                 (out.lines, out.has_loop, out.fallback_count, Vec::new(), (names.printed_vars(), names.named_slots()), unsaid)
             }
-            Shown::Left { var_names, cfg: dcfg, blocks: dblocks } => {
-                let names = explained(names.with_coalescing(var_names), &dblocks, PhiGivesValue::No);
+            Shown::Left { var_names, cfg: dcfg, blocks: dblocks, kept } => {
+                let names = explained(names.with_kept(&kept).with_coalescing(var_names), &dblocks, PhiGivesValue::No);
                 let out = structure(&dcfg, &dblocks, &names);
                 let delta = if input.explain { opt.delta } else { Vec::new() };
                 // A phi the coalescing merged prints as nothing, and of a web whose
@@ -1000,7 +1003,7 @@ fn throwing_calls(cfg: &CfgArtifact) -> HashSet<Va> {
 enum Shown {
     Goto,
     Structured,
-    Left { var_names: HashMap<String, String>, cfg: Box<CfgArtifact>, blocks: Vec<SsaBlock> },
+    Left { var_names: HashMap<String, String>, cfg: Box<CfgArtifact>, blocks: Vec<SsaBlock>, kept: Vec<(String, String)> },
 }
 
 /// How many comments this expression prints for a value.
@@ -2037,6 +2040,19 @@ mod tests {
         // `-(esi / 3)`, with all its high ones.
         let neg = ret(vec![0x89, 0xf0, 0xb9, 0xab, 0xaa, 0xaa, 0xaa, 0x48, 0x0f, 0xaf, 0xc1, 0x48, 0xc1, 0xe8, 0x21, 0x48, 0xf7, 0xd8, 0xc3]);
         assert_eq!(neg, "return (uint64_t)-(uint64_t)((uint32_t)rsi / 0x3);");
+    }
+
+    /// What a loop hands to its next round is handed over at once.
+    #[test]
+    fn what_a_loop_hands_on_is_read_before_it_is_written() {
+        // xor r8d,r8d; L: mov rcx,r9; mov r9,r8; inc r8; cmp rdi,r8; jne L; mov rax,rcx; ret
+        let text = decomp(vec![0x45, 0x31, 0xc0, 0x4c, 0x89, 0xc9, 0x4d, 0x89, 0xc1, 0x49, 0xff, 0xc0, 0x4c, 0x39, 0xc7, 0x75, 0xf2, 0x48, 0x89, 0xc8, 0xc3], DecompStyle::Ssa).pseudo.join("\n");
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        assert!(lines.windows(2).any(|l| l == ["r9.1 = r8.2;", "r8.2 = r8.3;"]), "{text}");
+        // Each of two that change places waits for the other. L: xchg rdx,rsi; dec rdi; jne L; mov rax,rsi; ret
+        let text = decomp(vec![0x48, 0x87, 0xf2, 0x48, 0xff, 0xcf, 0x75, 0xf8, 0x48, 0x89, 0xf0, 0xc3], DecompStyle::Ssa).pseudo.join("\n");
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        assert!(lines.windows(3).any(|l| l == ["rdx.2 = rdx.1;", "rdx.1 = rsi.1;", "rsi.1 = rdx.2;"]), "{text}");
     }
 
     /// `rbp` is a register like any other until the function sets it from `rsp`.

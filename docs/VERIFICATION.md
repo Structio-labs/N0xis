@@ -1,7 +1,7 @@
 # Verification ledger
 
 The one place the numbers live: **what has been checked, against what, on how many
-cases, and what is still open**, so a proven claim, a wrong answer, an open gap and a
+cases, and what is still open**, so a measured claim, a wrong answer, an open gap and a
 thing never claimed are all visible together. [README.md](../README.md) states the
 numbers of the next section and [SUPPORT.md](SUPPORT.md) the support tables; each is here with its method and its
 date. Where one of them and this file disagree, this file is the measurement and the other
@@ -22,8 +22,9 @@ source is ranked:
    never settles;
 5. the thing compared against itself — not evidence.
 
-Status: **PROVEN** (measured against a rung-1..3 source, 0 disagreements or a
-bounded/explained gap) · **OPEN** (a real gap, reproduced or suspected, not yet
+Status: **MEASURED** (against a rung-1..3 source, 0 disagreements or a
+bounded/explained gap; this is no proof: it holds for the cases counted, and says nothing of
+one nobody tried) · **OPEN** (a real gap, reproduced or suspected, not yet
 closed) · **NOT CLAIMED** (needs an input or a platform not available here).
 
 ---
@@ -69,6 +70,14 @@ The 1 781 are 309 functions of the source, each counted once per build.
 - Calibration: the source itself taken the same way is right on 1 678 of the 1 781 (static storage, undefined behaviour
   and the like account for the rest; the printed text names the original's data by address, so it is not held to that), and 1 600 of 1 677 bodies with one planted mistake are caught; 65 of the 77 missed
   sit in code that never runs here, 12 are a gap of the inputs.
+
+**Generated functions.** Two programs write small C functions at random, clang (`-O1`, `-O2`) and gcc (`-O2`, `-Os`) build them, and the printed
+text runs beside the source. Each function counts once per build. Four seeds, 180 functions, were run for the first time on the finished code
+of 0.3.11: 710 of 720 behave the same, 492 in 0.3.10. Eight of the ten are two functions that give back a floating number they were given, untouched, in four builds each: the
+bytes do not say it, and the text says `void`. Two do not compile. With the 21 seeds whose faults were read and fixed, 1 146 functions in all, it is 4 503 of
+4 584 (3 226 in 0.3.10), and 24 are wrong with nothing in the text that says so (1 179 in 0.3.10), all of that one kind. These
+functions are not what people write; the sets say which faults there are and not how often one meets them. One of the generators is
+`oracle/decomp-behaviour/generate.py` (seeds 20 and 21 are the new ones); the other is not in the repository yet.
 
 **One large C++ program.** 150 functions of its own code, 50 small (24 to 255 bytes), 50 medium (to 1 023) and 50
 large (to 6 144), from an optimised build (clang 22, link-time optimisation), judged against its symbols and its code
@@ -2607,7 +2616,7 @@ NEON instruction.
 
 ---
 
-## Proven
+## Measured
 
 | Check | Source | Rung | Cases | Result |
 | --- | --- | --- | --- | --- |

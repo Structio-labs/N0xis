@@ -293,6 +293,18 @@ impl Numbers {
         Numbers { text, masks, returned, ..walk.settle() }
     }
 
+    /// `name` holds what `of` does, and is no version of the body.
+    pub(crate) fn kept(&mut self, name: &str, of: &str) {
+        for map in [&mut self.vars, &mut self.guessed] {
+            if let Some(bits) = map.get(of).copied() {
+                map.insert(name.to_string(), bits);
+            }
+        }
+        if let Some(made) = self.made.get(of).copied() {
+            self.made.insert(name.to_string(), made);
+        }
+    }
+
     /// Versions that print as one name are one variable to C. Where an operation made an integer
     /// of one of them that is what the variable is, unless one made it the number.
     pub(crate) fn printed_as(&mut self, shown: &HashMap<String, String>) {

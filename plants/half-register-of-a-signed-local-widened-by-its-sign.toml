@@ -1,0 +1,6 @@
+why = "`mov eax,[rsp+0x10]` of an `int32_t` fills the upper half with zeros, and C with its sign."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_local_declared_with_a_sign_is_read_with_it"
+message = "return (rax + local_10);"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::read_as_declared"]
