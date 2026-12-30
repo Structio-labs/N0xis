@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/ssa.rs
 +++ b/crates/n0xis-core/src/ssa.rs
-@@ -1713,7 +1713,7 @@
+@@ -1747,7 +1747,7 @@
              Some(Def::Other(e)) if stack.is_some_and(|(sp, bytes)| put_back(v, e, blocks, sp, bytes)) => none_there |= entry.is_some(),
              Some(Def::Other(e)) => {
                  out.value = true;
 -                out.only_returned |= !read.contains(v) && !beside.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
 +                out.only_returned |= !read.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
                  if !states_zero(e, word) {
-                     out.defines = Some(written(e, Some(v), &defs, word, 0).join_onto(out.defines));
+                     out.defines = Some(written(e, Some(v), &defs, word, 0).join_onto(out.defines, word));
                  }

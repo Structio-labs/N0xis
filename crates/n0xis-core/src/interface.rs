@@ -1582,6 +1582,21 @@ pub(crate) mod tests {
         assert!(said.starts_with("/*unknown*/ "), "{said}");
     }
 
+    /// `while (n--) { x += x; if (x == x) *p = a; }` leaves `x` in its register, returned or not,
+    /// and where the loop is not entered it is what the function was given. It was `void`, with
+    /// `x` a `double`: only what the loop merges is added, by `addss`.
+    #[test]
+    fn a_number_a_loop_makes_of_the_one_given_may_be_the_result() {
+        // test edi,edi; je 2f; 1: addss xmm0,xmm0; ucomiss xmm0,xmm1; jp 3f; mov [rsi],edx; 3: sub edi,1; jne 1b; 2: ret
+        let f = [0x85, 0xff, 0x74, 0x10, 0xf3, 0x0f, 0x58, 0xc0, 0x0f, 0x2e, 0xc1, 0x7a, 0x02, 0x89, 0x16, 0x83, 0xef, 0x01, 0x75, 0xf0, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("/*unknown*/ ") && said.contains("float xmm0") && !said.contains("double"), "{said}");
+        // test edi,edi; je 2f; 1: movss [rsi],xmm0; add rsi,4; sub edi,1; jne 1b; 2: ret: nothing is made.
+        let f = [0x85, 0xff, 0x74, 0x0d, 0xf3, 0x0f, 0x11, 0x06, 0x48, 0x83, 0xc6, 0x04, 0x83, 0xef, 0x01, 0x75, 0xf3, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("void ") && said.contains("float xmm0"), "{said}");
+    }
+
     /// `return a - counter;` with `counter` a variable of the thread is no check of the guard,
     /// which is at one place there: it was `void`.
     #[test]

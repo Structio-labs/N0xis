@@ -14,7 +14,7 @@ use n0xis_arch::{BinOp, CallTarget, FloatRelation, MicroExpr, MicroStmt, UnOp, F
 use n0xis_contracts::Va;
 
 use crate::demangle::demangle;
-use crate::floats::{Numbers, Reading};
+use crate::floats::{Numbers, Reading, Sign};
 use crate::ir::Callsite;
 use crate::interface::as_possible;
 use crate::signatures::{known_signature, KnownSignature};
@@ -1460,7 +1460,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 if !names.numbers.shows(l, reading, names) && !names.numbers.shows(r, reading, names) {
                     return None;
                 }
-                render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
+                render_float_relation(relation, &render_number(l, reading, names), &render_number(r, reading, names))
             })
             .unwrap_or_else(|| render_call(target, args, names)),
         MicroExpr::Unknown(s) if s == crate::interface::NOT_READ => format!("0 /*{s}*/"),
@@ -1482,12 +1482,42 @@ fn render_read(e: &MicroExpr, reading: Option<Reading>, names: &RenderNames) -> 
     if let Some(number) = names.numbers.under_a_cast(e, reading, names) {
         return render_read(number, Some(reading), names);
     }
+    if let Some((sign, bits, of)) = names.numbers.signed(e, names).filter(|(_, bits, _)| reading.said && *bits == reading.bits) {
+        let of = render_read(of, Some(reading), names);
+        return match (sign, bits) {
+            (Sign::Cleared, 32) => format!("fabsf({of})"),
+            (Sign::Cleared, _) => format!("fabs({of})"),
+            (Sign::Turned, _) if of.starts_with('-') => format!("-({of})"),
+            (Sign::Turned, _) => format!("-{of}"),
+        };
+    }
     match e {
         MicroExpr::Select { cond, a, b } => {
             format!("({} ? {} : {})", render_expr(cond, names), render_read(a, Some(reading), names), render_read(b, Some(reading), names))
         }
         MicroExpr::Load { addr, bits, .. } if reading.said && *bits == reading.bits => access_text(addr, Access::Number { bits: *bits }, names),
         _ => render_expr(e, names),
+    }
+}
+
+/// `e` beside a number, as one. What C has for an integer there it would convert, `xmm0 > rdi`
+/// with the bits of a `double` in `rdi`, so that says that its bits are the number. A whole
+/// vector, loaded or made by an operation, C converts to nothing, and more than the number is in it.
+fn render_number(e: &MicroExpr, reading: Reading, names: &RenderNames) -> String {
+    let text = render_read(e, Some(reading), names);
+    match reading.bits {
+        _ if matches!(e, MicroExpr::Unknown(_) | MicroExpr::Call { target: CallTarget::Intrinsic(_), .. } | MicroExpr::Load { bits: 128.., .. }) || names.numbers.is_one(e, reading, names) => text,
+        32 => format!("__float_bits({text})"),
+        _ => format!("__double_bits({text})"),
+    }
+}
+
+/// `e` given to what is read so: a variable, a slot, the caller. What nobody says is a number
+/// is as it stands.
+fn render_given(e: &MicroExpr, reading: Option<Reading>, names: &RenderNames) -> String {
+    match reading {
+        Some(reading) if reading.said => render_number(e, reading, names),
+        _ => render_read(e, reading, names),
     }
 }
 
@@ -1647,13 +1677,13 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
     Some(match stmt {
         MicroStmt::Assign { dst, value } => {
             let said = names.ends.said_from(dst).and_then(|inside| names.said_from(inside, value));
-            let value = said.unwrap_or_else(|| render_read(value, names.numbers.given_to(dst), names));
+            let value = said.unwrap_or_else(|| render_given(value, names.numbers.given_to(dst), names));
             format!("{} = {value};", names.display_var(dst))
         }
         MicroStmt::Store { addr, value, bits } => {
             let reading = names.numbers.stored(addr, value, *bits, names);
             let access = if reading.is_some() { Access::Number { bits: *bits } } else { Access::Write { bits: *bits } };
-            format!("{} = {};", access_text(addr, access, names), render_read(value, reading, names))
+            format!("{} = {};", access_text(addr, access, names), render_given(value, reading, names))
         }
         MicroStmt::Call { target, args, ret } => {
             let call = render_call(target, args, names);
@@ -1675,7 +1705,7 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
             if names.returns_nothing(e) {
                 "return;".to_string()
             } else {
-                format!("return {};", render_read(e, names.numbers.returned(), names))
+                format!("return {};", render_given(e, names.numbers.returned(), names))
             }
         }
         MicroStmt::Return(None) => "return;".to_string(),
@@ -1999,13 +2029,18 @@ mod tests {
         assert_eq!(text(&either), "(xmm0 != xmm1)");
         assert_eq!(text(&negate_condition(&either)), "(xmm0 == xmm1)");
         // Between general registers an operator is of integers, and orders two negative
-        // numbers the other way round; one floating side makes it of floats.
+        // numbers the other way round; one floating side makes it of floats, and the other then
+        // says that it is the bits of one, which C would convert.
         let over = |l: MicroExpr| MicroExpr::intrinsic("__fcmp_ult_sd", vec![l, MicroExpr::var("rsi")]);
         assert_eq!(text(&over(MicroExpr::var("rdi"))), "__fcmp_ult_sd(rdi, rsi)", "bits in general registers");
         assert_eq!(text(&negate_condition(&over(MicroExpr::var("rdi")))), "__fcmp_oge_sd(rdi, rsi)", "bits in general registers");
-        assert_eq!(text(&over(MicroExpr::var("xmm3"))), "!(xmm3 >= rsi)");
+        assert_eq!(text(&over(MicroExpr::var("xmm3"))), "!(xmm3 >= __double_bits(rsi))");
         let sum = MicroExpr::intrinsic("__addsd", vec![MicroExpr::var("rdi"), MicroExpr::var("rdx")]);
-        assert_eq!(text(&over(sum)), "!(__addsd(rdi, rdx) >= rsi)");
+        assert_eq!(text(&over(sum)), "!(__addsd(rdi, rdx) >= __double_bits(rsi))");
+        // Sixteen bytes in one register are not the bits of the one number read of them.
+        let load = |bits| MicroExpr::Load { addr: Box::new(MicroExpr::var("rdi")), bits, signed: false };
+        assert_eq!(render_number(&load(128), Reading::said(64), &names), "*(__m128*)(rdi)");
+        assert_eq!(render_number(&load(32), Reading::said(64), &names), "__double_bits(*(uint32_t*)(rdi))");
         // Together they hold for everything, which no relation of the two says.
         assert_eq!(join_float_relations(BinOp::Or, &fcmp("ogt"), &fcmp("ule")), None);
     }

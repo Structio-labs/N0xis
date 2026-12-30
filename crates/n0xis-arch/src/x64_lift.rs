@@ -1319,7 +1319,9 @@ pub(crate) fn lift(arch: &crate::X64, insn: &DecodedInsn, abi: &str) -> Vec<Micr
         }
         Mnemonic::Lea => {
             let addr = mem_addr_expr(&instr);
-            write_operand(&instr, 0, MicroExpr::AddrOf(Box::new(addr)), &mut out);
+            // `lea r11d,[rdi]` adds nothing to the register: a move, and no address of it.
+            let value = if matches!(addr, MicroExpr::Var(_)) { addr } else { MicroExpr::AddrOf(Box::new(addr)) };
+            write_operand(&instr, 0, value, &mut out);
         }
         Mnemonic::Add if instr.op0_kind() != OpKind::Register => memory_arithmetic(&instr, BinOp::Add, MemoryFlags::Add, &mut out),
         Mnemonic::Add => {
@@ -3497,6 +3499,8 @@ mod tests {
                 ))),
             }]
         );
+        // lea rax, [rcx]: a copy of the register, not where it is kept.
+        assert_eq!(lift_one(&[0x48, 0x8D, 0x01]), vec![MicroStmt::Assign { dst: "rax".into(), value: MicroExpr::var("rcx") }]);
     }
 
     #[test]

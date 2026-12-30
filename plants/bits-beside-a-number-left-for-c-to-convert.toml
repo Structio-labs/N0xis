@@ -1,0 +1,6 @@
+why = "`xmm0 > rcx`, with the bits of a `double` in `rcx`, is to C a comparison with the integer they spell."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::the_sign_taken_off_a_number_is_said_as_c_says_it"
+message = "`(xmm0 > __double_bits("
+breaks = ["crates/n0xis-core/src/render.rs: render_number"]

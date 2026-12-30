@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/typeinfer.rs
++++ b/crates/n0xis-core/src/typeinfer.rs
+@@ -913,7 +913,7 @@
+ /// `None` when nothing in the body says so: the argument register names the
+ /// ABI slot, not the width, and the caller falls back rather than inventing.
+ pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<Bits> {
+-    read_as(blocks, &HashSet::from([entry_var])).or_else(|| read_as(blocks, &carried(blocks, entry_var)))
++    read_as(blocks, &HashSet::from([entry_var]))
+ }
+ 
+ /// `name` and all that holds its value on some way: what it is copied to, and the merges it

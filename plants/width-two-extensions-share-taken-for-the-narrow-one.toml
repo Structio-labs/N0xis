@@ -1,0 +1,6 @@
+why = "`movsxd rax,edi` on one way back and `mov eax,esi` on the other fill the upper half of the register each in its way: no type of 32 bits gives a caller both."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_path_that_extends_by_the_sign_and_one_by_zeros_return_the_whole_register"
+message = "uint32_t"
+breaks = ["crates/n0xis-core/src/ssa.rs: Defines::join"]

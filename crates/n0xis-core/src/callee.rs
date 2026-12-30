@@ -1591,7 +1591,8 @@ fn what_it_takes(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFl
     for (i, reg) in float_regs.iter().enumerate().filter(|(i, _)| floats & bit(*i) != 0) {
         let entry = format!("{reg}.0");
         let stored = || flow.stored_part.get(&entry).copied().or_else(|| crate::typeinfer::float_param_stored(blocks, &entry));
-        match crate::typeinfer::float_param_bits(blocks, &entry).or_else(stored) {
+        let signed = || crate::floats::signed_param_bits(blocks, &entry, ctx.image?);
+        match crate::typeinfer::float_param_bits(blocks, &entry).or_else(signed).or_else(stored) {
             Some(32) => single |= bit(i),
             Some(64) => double |= bit(i),
             _ => {}
@@ -1916,7 +1917,7 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
     if let Callee::Library(p) = callee {
         // The tables are of a 64-bit system, and `malloc` gives 32 bits on a 32-bit one.
         let word = ctx.arch.pointer_size().map_or(64, |bytes| n0xis_arch::Bits::from(bytes) * 8);
-        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits.min(word), signed: v.signed, whole: true });
+        return p.returns().filter(|v| v.class == crate::prototypes::Class::Integer).map(|v| Defines { bits: v.bits.min(word), signed: v.signed, extended: false, whole: true });
     }
     if let Callee::Named { sig, body } = callee {
         let by_name = said_by_name(ctx, id, sig, body, depth);
@@ -1925,7 +1926,7 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
     if let Callee::Known(sig) = callee {
         let word = ctx.arch.pointer_size().map(|bytes| n0xis_arch::Bits::from(bytes) * 8)?;
         let (bits, signed) = crate::signatures::declared_width(sig.ret?, word)?;
-        return Some(Defines { bits, signed, whole: true });
+        return Some(Defines { bits, signed, extended: false, whole: true });
     }
     if let Callee::Declared { returns, .. } = callee {
         return match returns {
@@ -1962,9 +1963,10 @@ fn defines_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Option<
 fn join_defines(ctx: &Ctx, id: Option<&str>, own: Option<Defines>, callees: &[Callee], depth: u8) -> Option<Defines> {
     let mut acc = own;
     let mut not_known = false;
+    let word = ctx.arch.pointer_size().map_or(64, |bytes| n0xis_arch::Bits::from(bytes) * 8);
     for &c in callees {
         match defines_of(ctx, id, c, depth) {
-            Some(d) => acc = Some(d.join_onto(acc)),
+            Some(d) => acc = Some(d.join_onto(acc, word)),
             None => not_known = true,
         }
     }
@@ -3334,5 +3336,19 @@ mod tests {
     fn a_zeroed_register_on_one_path_does_not_narrow_a_64_bit_return() {
         let snap = image(vec![0x48, 0x85, 0xff, 0x74, 0x03, 0x31, 0xc0, 0xc3, 0x48, 0x8b, 0x06, 0xc3], RET, RET);
         assert_eq!(return_type(&snap), "uint64_t");
+    }
+
+    /// `test rdi,rdi; je +3; mov eax,esi; ret; movsxd rax,[rdx]; ret`: one path fills the upper
+    /// half with zeros and one with the sign, and as `uint32_t` the second lost it.
+    #[test]
+    fn a_path_that_extends_by_the_sign_and_one_by_zeros_return_the_whole_register() {
+        let of = |f: &[u8]| return_type(&image(f.to_vec(), RET, RET));
+        assert_eq!(of(&[0x48, 0x85, 0xff, 0x74, 0x03, 0x89, 0xf0, 0xc3, 0x48, 0x63, 0x02, 0xc3]), "uint64_t");
+        // `movzx rax,sil` on the first: what is no more than a byte has a sign bit of zero.
+        assert_eq!(of(&[0x48, 0x85, 0xff, 0x74, 0x05, 0x48, 0x0f, 0xb6, 0xc6, 0xc3, 0x48, 0x63, 0x02, 0xc3]), "int32_t");
+        // `xor eax,eax`, which is a zero of any width.
+        assert_eq!(of(&[0x48, 0x85, 0xff, 0x74, 0x03, 0x31, 0xc0, 0xc3, 0x48, 0x63, 0x02, 0xc3]), "int32_t");
+        // `mov eax,esi` and `mov rax,-1`: the whole register has no upper half to fill.
+        assert_eq!(of(&[0x48, 0x85, 0xff, 0x74, 0x03, 0x89, 0xf0, 0xc3, 0x48, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0xc3]), "uint64_t");
     }
 }

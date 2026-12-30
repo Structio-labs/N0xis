@@ -58,6 +58,10 @@ typedef unsigned long long bh_int_t;
 #define BH_PARENS ()
 #define BH_AGAIN() BH_ONE
 /* A number computed of one lane is that number; __movsd and __movss put it under the rest of a register, __movq under nothing. */
+static inline R128 __fabssd(R128 a){return bh_d2b(fabs(bh_b2d((uint64_t)a)));}
+static inline R128 __fabsss(R128 a){return bh_f2b(fabsf(bh_b2f((uint32_t)a)));}
+static inline R128 __negsd(R128 a){return bh_d2b(-bh_b2d((uint64_t)a));}
+static inline R128 __negss(R128 a){return bh_f2b(-bh_b2f((uint32_t)a));}
 static inline R128 __sqrtsd(R128 a){return bh_d2b(sqrt(bh_b2d((uint64_t)a)));}
 static inline R128 __sqrtss(R128 a){return bh_f2b(sqrtf(bh_b2f((uint32_t)a)));}
 static inline R128 __movsd(R128 a,R128 b){return bh_lo(a,(uint64_t)b);}

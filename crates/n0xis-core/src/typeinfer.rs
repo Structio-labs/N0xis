@@ -31,7 +31,7 @@
 //! Phase 3's lift deliberately doesn't model (no stack memory-SSA yet); that
 //! stays a documented follow-on rather than a guess (CONCEPT §3 rule 6).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use n0xis_arch::{BinOp, Bits, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
@@ -913,12 +913,40 @@ fn scalar_fp_type(name: &str) -> Option<CType> {
 /// `None` when nothing in the body says so: the argument register names the
 /// ABI slot, not the width, and the caller falls back rather than inventing.
 pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<Bits> {
-    fn scan(e: &MicroExpr, entry_var: &str, out: &mut Option<Bits>) {
+    read_as(blocks, &HashSet::from([entry_var])).or_else(|| read_as(blocks, &carried(blocks, entry_var)))
+}
+
+/// `name` and all that holds its value on some way: what it is copied to, and the merges it
+/// comes to. `x` of `while (n--) x += x;` is read by nothing but as what the loop merges.
+fn carried<'b>(blocks: &'b [SsaBlock], name: &'b str) -> HashSet<&'b str> {
+    let mut to: HashMap<&str, Vec<&str>> = HashMap::new();
+    for b in blocks {
+        for p in &b.phis {
+            p.inputs.iter().for_each(|i| to.entry(&i.value).or_default().push(&p.dst));
+        }
+        for s in &b.stmts {
+            if let MicroStmt::Assign { dst, value } = &s.stmt
+                && let Some(from) = crate::ssa::copied_var(value)
+            {
+                to.entry(from).or_default().push(dst);
+            }
+        }
+    }
+    let (mut all, mut left) = (HashSet::from([name]), vec![name]);
+    while let Some(v) = left.pop() {
+        left.extend(to.get(v).into_iter().flatten().copied().filter(|v| all.insert(v)));
+    }
+    all
+}
+
+/// The width the first operation that reads one of `names` reads it as.
+fn read_as(blocks: &[SsaBlock], names: &HashSet<&str>) -> Option<Bits> {
+    fn scan(e: &MicroExpr, names: &HashSet<&str>, out: &mut Option<Bits>) {
         match e {
             MicroExpr::Call { target, args } => {
                 if let CallTarget::Intrinsic(name) = target {
                     let bare = name.trim_start_matches('_').trim_start_matches('v');
-                    let reads = args.iter().any(|a| crate::ssa::copied_var(a) == Some(entry_var));
+                    let reads = args.iter().any(|a| crate::ssa::copied_var(a).is_some_and(|v| names.contains(v)));
                     if reads && out.is_none() {
                         let converts = bare.starts_with("cvt");
                         let moved = || if converts { None } else { scalar_fp_type(name).map(|t| t.bits) };
@@ -928,20 +956,20 @@ pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<B
                     }
                 }
                 if let CallTarget::Indirect(t) = target {
-                    scan(t, entry_var, out);
+                    scan(t, names, out);
                 }
-                args.iter().for_each(|a| scan(a, entry_var, out));
+                args.iter().for_each(|a| scan(a, names, out));
             }
-            MicroExpr::Load { addr, .. } => scan(addr, entry_var, out),
-            MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => scan(v, entry_var, out),
+            MicroExpr::Load { addr, .. } => scan(addr, names, out),
+            MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => scan(v, names, out),
             MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => {
-                scan(l, entry_var, out);
-                scan(r, entry_var, out);
+                scan(l, names, out);
+                scan(r, names, out);
             }
             MicroExpr::Select { cond, a, b } => {
-                scan(cond, entry_var, out);
-                scan(a, entry_var, out);
-                scan(b, entry_var, out);
+                scan(cond, names, out);
+                scan(a, names, out);
+                scan(b, names, out);
             }
             MicroExpr::Var(_) | MicroExpr::Const { .. } | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
         }
@@ -950,23 +978,23 @@ pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<B
     for b in blocks {
         for s in &b.stmts {
             match &s.stmt {
-                MicroStmt::Assign { value, .. } => scan(value, entry_var, &mut found),
+                MicroStmt::Assign { value, .. } => scan(value, names, &mut found),
                 MicroStmt::Store { addr, value, .. } => {
-                    scan(addr, entry_var, &mut found);
-                    scan(value, entry_var, &mut found);
+                    scan(addr, names, &mut found);
+                    scan(value, names, &mut found);
                 }
                 MicroStmt::Call { target, args, .. } => {
                     if let CallTarget::Indirect(t) = target {
-                        scan(t, entry_var, &mut found);
+                        scan(t, names, &mut found);
                     }
-                    args.iter().for_each(|a| scan(a, entry_var, &mut found));
+                    args.iter().for_each(|a| scan(a, names, &mut found));
                 }
-                MicroStmt::Return(Some(e)) => scan(e, entry_var, &mut found),
+                MicroStmt::Return(Some(e)) => scan(e, names, &mut found),
                 MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
             }
         }
         // `if (limit > x)` may be all that is done with it.
-        b.condition.iter().for_each(|c| scan(c, entry_var, &mut found));
+        b.condition.iter().for_each(|c| scan(c, names, &mut found));
     }
     found
 }

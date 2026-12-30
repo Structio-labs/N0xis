@@ -1,0 +1,6 @@
+why = "`fabs(x) < y` printed as `y > (x & *(__m128*)(0x2000))`: to C an integer, and to a reader nothing."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::the_sign_taken_off_a_number_is_said_as_c_says_it"
+message = "fabs(xmm0)"
+breaks = ["crates/n0xis-core/src/render.rs: render_read"]

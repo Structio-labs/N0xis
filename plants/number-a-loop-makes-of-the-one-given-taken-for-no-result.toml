@@ -1,0 +1,6 @@
+why = "`while (n--) { x += x; … } return x;` leaves the number it was given where the loop is not entered, and was said to return nothing."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_number_a_loop_makes_of_the_one_given_may_be_the_result"
+message = "void"
+breaks = ["crates/n0xis-core/src/ssa.rs: retarget_float_returns"]

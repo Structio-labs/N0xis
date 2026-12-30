@@ -1,0 +1,6 @@
+why = "A buffer filled from its end, whose pointer is compared with its start and then stored through once more, began one element late, and the last write went before it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_pointer_that_goes_down_to_what_it_is_compared_with_may_stand_there"
+message = "uint8_t local_0[0x48];"
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::object"]

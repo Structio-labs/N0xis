@@ -2955,6 +2955,37 @@ mod tests {
         assert!(!text.contains("\"id\""), "a number read where it lies: {text}");
     }
 
+    /// A mask of the sign bit alone is what C calls `fabs` and `-`, and to C the bits of a
+    /// number are an integer: `xmm0 & ...` in a comparison compared them as one.
+    #[test]
+    fn the_sign_taken_off_a_number_is_said_as_c_says_it() {
+        let constant = |bytes| Stated { fixed: false, written: vec![], constant: 0x2000..0x2050, bytes };
+        let masks: Vec<u8> = [[!(1u64 << 63); 2], [1 << 63; 2], [0x7fff_ffff_7fff_ffff; 2], [0x8000_0000_8000_0000; 2], [0xff; 2]].iter().flatten().flat_map(|m| m.to_le_bytes()).collect();
+        let of = |code: &str| {
+            let code: Vec<u8> = (0..code.len()).step_by(2).map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap()).collect();
+            text_beside(&code, 0x2000, &masks, &crate::StringEnds::Nul, Some(constant))
+        };
+        for (code, says) in [
+            // andpd xmm0,[0x2000]; xor eax,eax; comisd xmm1,xmm0; seta al; ret
+            ("660f5405f80f000031c0660f2fc80f97c0c3", &["(double xmm0, double xmm1)", "(xmm1 > fabs(xmm0))"][..]),
+            // xorps xmm0,[0x2030]; movss [rdi+4],xmm0; ret
+            ("0f570529100000f30f114704c3", &["(float xmm0", " = -xmm0;"]),
+            // xor eax,eax; movq xmm1,rcx; comisd xmm0,xmm1; seta al; ret
+            ("31c066480f6ec9660f2fc10f97c0c3", &["(xmm0 > __double_bits(/*from caller*/rcx.0))"]),
+            // andpd xmm0,[0x2040]; and the comparison: the lowest byte of the number.
+            ("660f54053810000031c0660f2fc80f97c0c3", &["(xmm1 > __double_bits((xmm0 & *(__m128*)(0x2040))))"]),
+            // andps xmm0,[0x2020]; andps xmm1,[0x2030]; orps xmm0,xmm1; ret: `copysignf(x, y)`.
+            ("0f5405191000000f540d221000000f56c1c3", &["float sub_1000(float xmm0, float xmm1)", "return __float_bits(("]),
+            // `if (n) x = y < x ? x + x : y;` by a mask, into the register the parameter is in.
+            ("85c974180f28d1f30fc2d0010f28da0f55d9f30f58c00f54c20f56c3c3", &["(float xmm0, float xmm1", "xmm0 = __float_bits(("]),
+        ] {
+            let text = of(code);
+            for line in says {
+                assert!(text.contains(line), "`{line}` is not in\n{text}");
+            }
+        }
+    }
+
     /// Rust lays literals side by side, so the end of one is the start of the next, and a
     /// loop that stops at the end of a literal printed its neighbour. Where the body also
     /// takes the start, that address is the neighbour only if the body holds the

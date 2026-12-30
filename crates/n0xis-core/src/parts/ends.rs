@@ -489,7 +489,9 @@ impl<'b> Finder<'b, '_> {
             if is_end && *slot >= last {
                 all.1 = all.1.max(*slot);
             } else if is_end && *slot < first {
-                all.0 = all.0.min(slot.saturating_add(step.unwrap_or(0)));
+                // Whether the pointer may stand at it or only after it, nobody knows: a write
+                // before the first element would be to no variable of the text.
+                all.0 = all.0.min(*slot);
             } else if *slot >= last && slot - last < element && !matches!(by, By::Merge) {
                 // An element whose last bytes nobody reads.
                 all.1 = all.1.max(*slot);

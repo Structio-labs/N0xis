@@ -1,0 +1,6 @@
+why = "`v = *(__m128*)p`, of which one number is read, was said to be the eight bytes of it."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_negated_float_condition_holds_exactly_where_the_condition_does_not"
+message = "*(__m128*)(rdi)"
+breaks = ["crates/n0xis-core/src/render.rs: render_number"]

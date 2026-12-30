@@ -1,0 +1,6 @@
+why = "What stands in the vector register on a way that never reads it was not given to the function: half of a sum of integers was a result nobody could tell."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_vector_something_stored_is_made_of_is_no_result"
+message = "/*unknown*/ "
+breaks = ["crates/n0xis-core/src/ssa.rs: takes_up_what_it_was_given"]

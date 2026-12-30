@@ -1,6 +1,6 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1430,7 +1430,7 @@
+@@ -1457,7 +1457,7 @@
                  // general registers it would order their bits as integers, and there the
                  // relation keeps its name.
                  let reading = Reading::by(name)?;
@@ -8,4 +8,4 @@
 +                if false && !names.numbers.shows(l, reading, names) && !names.numbers.shows(r, reading, names) {
                      return None;
                  }
-                 render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
+                 render_float_relation(relation, &render_number(l, reading, names), &render_number(r, reading, names))

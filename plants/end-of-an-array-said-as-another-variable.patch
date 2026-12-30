@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1646,7 +1646,7 @@
+@@ -1676,7 +1676,7 @@
      }
      Some(match stmt {
          MicroStmt::Assign { dst, value } => {
 -            let said = names.ends.said_from(dst).and_then(|inside| names.said_from(inside, value));
 +            let said: Option<String> = None;
-             let value = said.unwrap_or_else(|| render_read(value, names.numbers.given_to(dst), names));
+             let value = said.unwrap_or_else(|| render_given(value, names.numbers.given_to(dst), names));
              format!("{} = {value};", names.display_var(dst))
          }

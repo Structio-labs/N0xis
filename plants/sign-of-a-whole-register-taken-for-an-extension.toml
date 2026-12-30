@@ -1,0 +1,6 @@
+why = "`return -1;` of a `size_t` on one way and an `unsigned` on another was an `int64_t`: 64 bits leave no upper half that a sign would fill."
+package = "n0xis-core"
+target = "lib"
+test = "callee::tests::a_path_that_extends_by_the_sign_and_one_by_zeros_return_the_whole_register"
+message = "int64_t"
+breaks = ["crates/n0xis-core/src/ssa.rs: Defines::join"]

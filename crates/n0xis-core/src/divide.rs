@@ -653,7 +653,8 @@ mod tests {
         fn signed(x: u64) -> u64 {
             (x as i32 % 10) as u32 as u64
         }
-        let cases: [(&str, &str, fn(u64) -> u64); 14] = [
+        type Case = (&'static str, &'static str, fn(u64) -> u64);
+        let cases: [Case; 14] = [
             ("89f8baabaaaaaa480fafc248c1e8238d144089f8c1e20229d0c3", "(uint32_t)rdi.0 % 0xc", unsigned::<12>),
             ("89fa89f84869d22549922448c1ea2029d0d1e801d0c1e8028d14c50000000029c289f829d0c3", "(uint32_t)rdi.0 % 0x7", unsigned::<7>),
             ("4863c789fa4869c067666666c1fa1f48c1f82229d08d148089f801d229d0c3", "(int32_t)rdi.0 % 0xa", signed),

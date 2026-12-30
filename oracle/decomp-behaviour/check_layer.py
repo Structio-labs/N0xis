@@ -59,6 +59,10 @@ for raw, want in [
     ("if ((xmm3 > xmm5)) {", "if ((xmm3 > xmm5)) {"),
     ("if ((v2 > rdi)) {", "if ((v2 > rdi)) {"),
     ("if ((__cvttsd2si(v1) > rdi)) {", "if ((__cvttsd2si(v1) > rdi)) {"),
+    # Bits are a number where the text says that they are one, and an integer to C where it does not.
+    ("if ((v1 > __double_bits(rdi))) {", "if ((__fcmp_ogt_sd(v1, __double_bits(rdi)))) {"),
+    ("if ((xmm1 == __float_bits(rdi))) {", "if ((__fcmp_oeq_ss(xmm1, __float_bits(rdi)))) {"),
+    ("if ((v1 > (v1 & 0xff))) {", "if ((__fcmp_ogt_sd(v1, bh_sd(bh_d2b((double)((v1 & 0xff))))))) {"),
 ]:
     got = behave.number_rels(raw, rules, named)
     assert got == want, (raw, got, want)
@@ -100,6 +104,16 @@ for raw, want in [
     ("    return *(uint64_t*)rdi;", f"    return {IS.format('*(uint64_t*)rdi')};"),
     ("    return *(double*)rdi;", "    return bh_sd(*(uint64_t*)rdi);"),
     ("    return v2;", "    return v2;"),
+    ("    return (v1 & 0xff);", f"    return {IS.format('(v1 & 0xff)')};"),
+    ("    return __double_bits((v1 & 0xff));", "    return __double_bits((v1 & 0xff));"),
+    # The sign of a number is an operation on it; of an integer it is C's own.
+    ("    x = __addsd(fabs(v1), local_8);", "    x = __addsd(__fabssd(v1), local_8);"),
+    ("    x = __addss(fabsf(xmm1), xmm1);", "    x = __addss(__fabsss(xmm1), xmm1);"),
+    ("    *(double*)rsi = -v1;", "    *(uint64_t*)rsi = __negsd(v1);"),
+    ("    *(double*)rsi = -*(double*)rdi;", "    *(uint64_t*)rsi = __negsd(bh_sd(*(uint64_t*)rdi));"),
+    ("    return (v1 > -v3);", "    return (v1 > __negsd(v3));"),
+    ("    v5 = -rdi;", "    v5 = -rdi;"),
+    ("    v5 = (rdi - v2);", "    v5 = (rdi - v2);"),
     # Passed: which of the two it is goes with it, for the prototype of the callee to read.
     ("    f(rdi, *(double*)rsi, *(uint64_t*)rsi, v1);", "    f(rdi, bh_sd(*(uint64_t*)rsi), bh_int(*(uint64_t*)rsi), bh_sd(v1));"),
     ('    x = f("a, (b) ? *(double*)c : d", *(double*)rsi);', '    x = f("a, (b) ? *(double*)c : d", bh_sd(*(uint64_t*)rsi));'),
@@ -204,6 +218,10 @@ with tempfile.TemporaryDirectory() as d:
         ("__fcmp_one_sd(bh_d2b(1.0), bh_d2b(2.0))", "1ull"),
         ("__fcmp_one_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0ull"),
         ("__fcmp_one_ss(bh_f2b(2.0f), bh_f2b(2.0f))", "0ull"),
+        ("__fabssd(bh_d2b(-2.0))", "0x4000000000000000ull"),
+        ("__fabsss(bh_f2b(-0.0f))", "0ull"),
+        ("__negsd(0)", "0x8000000000000000ull"),
+        ("__negss(bh_f2b(-1.0f))", "0x3f800000ull"),
         # `cmpsd`: all ones where the relation holds, in the low lane alone; the unordered ones hold for a NaN.
         ("__fcmpmask_oeq_sd(bh_d2b(2.0), bh_d2b(2.0))", "0xffffffffffffffffull"),
         ("__fcmpmask_ogt_sd((R128)7 << 64 | bh_d2b(1.0), bh_d2b(2.0)) >> 64", "7ull"),

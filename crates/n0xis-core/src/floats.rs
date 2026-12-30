@@ -145,6 +145,55 @@ fn gives_a_number(name: &str) -> bool {
     }
 }
 
+/// What a mask does to the sign of a number and to nothing else of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sign {
+    /// `andpd xmm0,[0x7fffffffffffffff]`: `fabs(x)`.
+    Cleared,
+    /// `xorpd xmm0,[0x8000000000000000]`: `-x`.
+    Turned,
+}
+
+impl Sign {
+    /// By the first bytes of the mask, and how wide the number is: the masks of the two widths
+    /// differ in them.
+    fn of(op: BinOp, mask: [u8; 8]) -> Option<(Sign, Bits)> {
+        let whole = u64::from_le_bytes(mask);
+        match (op, whole, whole as u32) {
+            (BinOp::And, 0x7fff_ffff_ffff_ffff, _) => Some((Sign::Cleared, 64)),
+            (BinOp::And, _, 0x7fff_ffff) => Some((Sign::Cleared, 32)),
+            (BinOp::Xor, 0x8000_0000_0000_0000, _) => Some((Sign::Turned, 64)),
+            (BinOp::Xor, _, 0x8000_0000) => Some((Sign::Turned, 32)),
+            _ => None,
+        }
+    }
+}
+
+/// The two sides of `e`, bits of a vector register taken off or turned by a constant of the
+/// image: what they are taken of, and where the constant is. `and rax,[mask]` reads eight bytes.
+fn masked(e: &MicroExpr) -> Option<(BinOp, &MicroExpr, u64)> {
+    let MicroExpr::Binary(op @ (BinOp::And | BinOp::Xor), l, r) = e else { return None };
+    let mask = |e: &MicroExpr| if let MicroExpr::Load { addr, bits: 128.., .. } = e { stated(addr) } else { None };
+    mask(r).map(|at| (*op, l.as_ref(), at)).or_else(|| mask(l).map(|at| (*op, r.as_ref(), at)))
+}
+
+/// How wide a number the parameter `entry` is, by the mask that takes off its sign or turns
+/// it: `p[1] = -x;` does nothing else with a `float`.
+pub(crate) fn signed_param_bits(blocks: &[SsaBlock], entry: &str, image: &dyn StatedImage) -> Option<Bits> {
+    // `copysign` keeps of one of its two numbers the sign alone.
+    fn by(op: BinOp, mask: [u8; 8]) -> Option<Bits> {
+        Sign::of(op, mask).or_else(|| Sign::of(BinOp::Xor, mask)).map(|(_, bits)| bits)
+    }
+    fn find(e: &MicroExpr, entry: &str, image: &dyn StatedImage) -> Option<Bits> {
+        let of_it = |(op, of, at): (BinOp, &MicroExpr, u64)| match of {
+            MicroExpr::Var(v) if v == entry => by(op, image.constant_bytes(Va(at), 8)?.try_into().ok()?),
+            _ => None,
+        };
+        masked(e).and_then(of_it).or_else(|| crate::typeinfer::expr_children(e).find_map(|c| find(c, entry, image)))
+    }
+    blocks.iter().flat_map(|b| b.stmts.iter().flat_map(|s| crate::optimize::stmt_read_exprs(&s.stmt)).chain(&b.condition)).find_map(|e| find(e, entry, image))
+}
+
 /// What the body takes a value for, one mark per kind of reader or of maker.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct TakenFor {
@@ -217,6 +266,8 @@ pub struct Numbers {
     returned: Option<Bits>,
     /// The text of each constant, by its address and width.
     text: HashMap<(u64, Bits), String>,
+    /// The first bytes of each constant that takes bits off something or turns them.
+    masks: HashMap<u64, [u8; 8]>,
 }
 
 impl Numbers {
@@ -224,7 +275,7 @@ impl Numbers {
         let signature = &around.types.signature;
         let returned = signature.ret.ctype().and_then(|ty| width_of(ty.name.as_deref()));
         let entries: Vec<(String, Option<Bits>)> = signature.entries().map(|(entry, p)| (entry, width_of(p.ty.name.as_deref()))).collect();
-        let mut walk = Walk { taken: HashMap::new(), made: HashMap::new(), copies: Vec::new(), joins: HashMap::new(), read: HashSet::new(), constants: Vec::new(), given_by: Vec::new(), returned, around };
+        let mut walk = Walk { taken: HashMap::new(), made: HashMap::new(), copies: Vec::new(), joins: HashMap::new(), read: HashSet::new(), constants: Vec::new(), masks: HashMap::new(), given_by: Vec::new(), returned, around };
         for (entry, bits) in &entries {
             walk.makes(Holder::Var(entry), TakenFor::typed(*bits));
         }
@@ -236,7 +287,8 @@ impl Numbers {
         }
         let text = |&(at, bits): &(u64, Bits)| Some(((at, bits), literal(&around.image?.constant_bytes(Va(at), bits as usize / 8)?)?));
         let text = walk.constants.iter().filter_map(text).collect();
-        Numbers { text, returned, ..walk.settle() }
+        let masks = std::mem::take(&mut walk.masks);
+        Numbers { text, masks, returned, ..walk.settle() }
     }
 
     /// Declare each slot that is a number as one.
@@ -257,9 +309,9 @@ impl Numbers {
     }
 
     /// How the `bits` stored at `addr` are read, where they are such a number: what made
-    /// `value` makes one, or all else that is in that slot is one.
+    /// `value` makes one, or the slot is declared as one.
     pub(crate) fn stored(&self, addr: &MicroExpr, value: &MicroExpr, bits: Bits, names: &RenderNames) -> Option<Reading> {
-        let in_a_number = || names.slot_at(addr).is_some_and(|at| self.slots.contains(&(at, bits))) && may_be(value, bits);
+        let in_a_number = || names.slot_at(addr).is_some_and(|at| self.slots.contains(&(at, bits)));
         (self.made(value, names) == Some(bits) || in_a_number()).then_some(Reading::said(bits))
     }
 
@@ -278,8 +330,22 @@ impl Numbers {
             }
             // All of the number is in it.
             MicroExpr::Cast { expr, bits, .. } => self.made(expr, names).filter(|made| made <= bits),
+            MicroExpr::Binary(..) => self.signed(e, names).map(|(_, bits, _)| bits),
             _ => None,
         }
+    }
+
+    /// The number `e` is but for its sign, which is all that a mask takes off or turns.
+    pub(crate) fn signed<'e>(&self, e: &'e MicroExpr, names: &RenderNames) -> Option<(Sign, Bits, &'e MicroExpr)> {
+        let (op, of, at) = masked(e)?;
+        let (sign, bits) = Sign::of(op, *self.masks.get(&at)?)?;
+        self.shows(of, Reading::said(bits), names).then_some((sign, bits, of))
+    }
+
+    /// Whether C takes the text of `e` for a number of so many bits: it shows one, is given as
+    /// one, or is zero.
+    pub(crate) fn is_one(&self, e: &MicroExpr, reading: Reading, names: &RenderNames) -> bool {
+        matches!(e, MicroExpr::Const { value: 0, .. }) || self.shows(e, reading, names) || self.made(e, names) == Some(reading.bits)
     }
 
     /// The number under a cast that keeps all of it, which C would convert: `movd` is a
@@ -298,8 +364,9 @@ impl Numbers {
         match e {
             MicroExpr::Var(v) => in_a_vector_register(v),
             MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => gives_a_number(name),
-            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => shows(l) || shows(r),
-            MicroExpr::Select { a, b, .. } => shows(a) || shows(b),
+            // Bits are an integer to C, whatever they were taken of.
+            MicroExpr::Binary(..) => self.signed(e, names).is_some_and(|(_, bits, _)| bits == reading.bits),
+            MicroExpr::Select { a, b, .. } => (shows(a) || shows(b)) && self.is_one(a, reading, names) && self.is_one(b, reading, names),
             MicroExpr::Load { bits, .. } if reading.said && *bits == reading.bits => true,
             _ => self.constant(e, reading.bits).is_some() || self.under_a_cast(e, reading, names).is_some_and(shows),
         }
@@ -392,6 +459,8 @@ struct Walk<'a> {
     joins: HashMap<&'a str, Vec<&'a str>>,
     read: HashSet<&'a str>,
     constants: Vec<(u64, Bits)>,
+    /// See [`Numbers::masks`].
+    masks: HashMap<u64, [u8; 8]>,
     given_by: Vec<(&'a CallTarget, Option<Bits>)>,
     returned: Option<Bits>,
     around: &'a Around<'a>,
@@ -454,12 +523,30 @@ impl<'a> Walk<'a> {
                 self.expr(value, TakenFor::default());
                 match value {
                     MicroExpr::Call { target, .. } => self.made_by(target, dst),
-                    MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, ..) => {}
+                    MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, ..) => {
+                        if let Some((_, bits, _)) = self.signed(value) {
+                            self.makes(dst, TakenFor::floating(Reading::said(bits)));
+                        }
+                    }
                     MicroExpr::Binary(..) | MicroExpr::Unary(..) | MicroExpr::AddrOf(_) => self.makes(dst, TakenFor::INTEGER),
                     _ => {}
                 }
             }
         }
+    }
+
+    /// See [`Numbers::signed`].
+    fn signed(&mut self, e: &'a MicroExpr) -> Option<(Sign, Bits, &'a MicroExpr)> {
+        let (op, of, at) = masked(e)?;
+        let mask = match self.masks.get(&at) {
+            Some(mask) => *mask,
+            None => {
+                let mask = self.around.image?.constant_bytes(Va(at), 8)?.try_into().ok()?;
+                self.masks.insert(at, mask);
+                mask
+            }
+        };
+        Sign::of(op, mask).map(|(sign, bits)| (sign, bits, of))
     }
 
     fn reads(&mut self, holder: Holder<'a>) {
@@ -513,12 +600,15 @@ impl<'a> Walk<'a> {
                 self.expr(addr, TakenFor::INTEGER);
             }
             MicroExpr::AddrOf(inner) => self.expr(inner, TakenFor::INTEGER),
-            // Bits taken apart and put together: the sign of a `double` is cleared with
-            // an `and`, so this says nothing of what the operands are.
-            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => {
-                self.expr(l, TakenFor::default());
-                self.expr(r, TakenFor::default());
-            }
+            // Bits taken apart and put together, which says nothing of what the operands are:
+            // but where it is the sign of a number that is.
+            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => match self.signed(e) {
+                Some((_, bits, of)) => self.expr(of, TakenFor::floating(Reading::said(bits))),
+                None => {
+                    self.expr(l, TakenFor::default());
+                    self.expr(r, TakenFor::default());
+                }
+            },
             MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => {
                 self.expr(l, TakenFor::INTEGER);
                 self.expr(r, TakenFor::INTEGER);
@@ -618,6 +708,8 @@ impl<'a> Walk<'a> {
         let mut out = Numbers::default();
         for (holder, bits) in numbers {
             match holder {
+                // `rcx` as it came, which no line declares, is whatever stood in the register.
+                Holder::Var(v) if !self.made.contains_key(&holder) && crate::ssa::is_entry_version(v) && !in_a_vector_register(v) => {}
                 Holder::Var(v) => out.vars.extend([(v.to_string(), bits)]),
                 Holder::Slot(at, wide) => out.slots.extend((wide == bits).then_some((at, bits))),
             }

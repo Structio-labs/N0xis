@@ -1,0 +1,6 @@
+why = "`x` of `while (n--) x += x;` is read by nothing but as what the loop merges, and a `float` was a `double`."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_number_a_loop_makes_of_the_one_given_may_be_the_result"
+message = "double"
+breaks = ["crates/n0xis-core/src/typeinfer.rs: float_param_bits"]

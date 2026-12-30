@@ -1,0 +1,6 @@
+why = "A general register nobody declares holds bits, whatever they are compared with; taken for a number, its text did not say so."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::the_sign_taken_off_a_number_is_said_as_c_says_it"
+message = "/*from caller*/rcx.0"
+breaks = ["crates/n0xis-core/src/floats.rs: Walk::settle"]

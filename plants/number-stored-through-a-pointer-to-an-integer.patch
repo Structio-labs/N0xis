@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1624,7 +1624,7 @@
+@@ -1682,7 +1682,7 @@
          }
          MicroStmt::Store { addr, value, bits } => {
              let reading = names.numbers.stored(addr, value, *bits, names);
 -            let access = if reading.is_some() { Access::Number { bits: *bits } } else { Access::Write { bits: *bits } };
 +            let access = Access::Write { bits: *bits };
-             format!("{} = {};", access_text(addr, access, names), render_read(value, reading, names))
+             format!("{} = {};", access_text(addr, access, names), render_given(value, reading, names))
          }
          MicroStmt::Call { target, args, ret } => {

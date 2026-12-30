@@ -1,0 +1,11 @@
+--- a/crates/n0xis-arch/src/x64_lift.rs
++++ b/crates/n0xis-arch/src/x64_lift.rs
+@@ -1320,7 +1320,7 @@
+         Mnemonic::Lea => {
+             let addr = mem_addr_expr(&instr);
+             // `lea r11d,[rdi]` adds nothing to the register: a move, and no address of it.
+-            let value = if matches!(addr, MicroExpr::Var(_)) { addr } else { MicroExpr::AddrOf(Box::new(addr)) };
++            let value = MicroExpr::AddrOf(Box::new(addr));
+             write_operand(&instr, 0, value, &mut out);
+         }
+         Mnemonic::Add if instr.op0_kind() != OpKind::Register => memory_arithmetic(&instr, BinOp::Add, MemoryFlags::Add, &mut out),

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -705,7 +705,7 @@
+         for (holder, bits) in numbers {
+             match holder {
+                 // `rcx` as it came, which no line declares, is whatever stood in the register.
+-                Holder::Var(v) if !self.made.contains_key(&holder) && crate::ssa::is_entry_version(v) && !in_a_vector_register(v) => {}
++                Holder::Var(v) if false && !self.made.contains_key(&holder) && crate::ssa::is_entry_version(v) && !in_a_vector_register(v) => {}
+                 Holder::Var(v) => out.vars.extend([(v.to_string(), bits)]),
+                 Holder::Slot(at, wide) => out.slots.extend((wide == bits).then_some((at, bits))),
+             }

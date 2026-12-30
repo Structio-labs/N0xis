@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1508,7 +1508,7 @@
+     match reading.bits {
+         _ if matches!(e, MicroExpr::Unknown(_) | MicroExpr::Call { target: CallTarget::Intrinsic(_), .. } | MicroExpr::Load { bits: 128.., .. }) || names.numbers.is_one(e, reading, names) => text,
+         32 => format!("__float_bits({text})"),
+-        _ => format!("__double_bits({text})"),
++        _ => text,
+     }
+ }
+ 

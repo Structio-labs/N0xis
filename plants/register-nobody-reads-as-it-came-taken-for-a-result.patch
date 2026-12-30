@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1442,7 +1442,7 @@
+         return true;
+     }
+     let of: BTreeSet<String> = merged.iter().filter(|(v, _)| !is_entry_version(v)).flat_map(|(v, _)| made_of(v, defs, phi_inputs)).collect();
+-    given.all(|(v, _)| of.contains(*v))
++    given.all(|(v, _)| of.contains(*v) || true)
+ }
+ 
+ /// Whether what `name` holds may be one number, on some way: made in one lane, or loaded no

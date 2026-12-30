@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1482,7 +1482,7 @@
+     if let Some(number) = names.numbers.under_a_cast(e, reading, names) {
+         return render_read(number, Some(reading), names);
+     }
+-    if let Some((sign, bits, of)) = names.numbers.signed(e, names).filter(|(_, bits, _)| reading.said && *bits == reading.bits) {
++    if let Some((sign, bits, of)) = names.numbers.signed(e, names).filter(|_| false) {
+         let of = render_read(of, Some(reading), names);
+         return match (sign, bits) {
+             (Sign::Cleared, 32) => format!("fabsf({of})"),

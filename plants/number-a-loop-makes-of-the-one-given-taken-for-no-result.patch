@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1322,7 +1322,7 @@
+         // What a call left in both: which of the two it gave its result in is the callee's word.
+         let a_calls = whole.as_ref().is_some_and(|n| !defs.contains_key(n) && !is_entry_version(n)) && matches!(defs.get(&site.float), Some(MicroExpr::Unknown(_))) && !phi_inputs.contains_key(&site.float);
+         let pair = site.float2.as_ref().is_some_and(|second| made(second));
+-        ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: holds_a_number() && takes_up_what_it_was_given(&site.float, defs, &phi_inputs) && leaves_a_number(&site.float, defs, &phi_inputs) });
++        ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: computed_here(&site.float, defs, &phi_inputs, &mut BTreeSet::new()) && takes_up_what_it_was_given(&site.float, defs, &phi_inputs) && leaves_a_number(&site.float, defs, &phi_inputs) });
+     }
+     let float = ways.iter().any(|w| w.number && !w.wide) || !ways.is_empty() && ways.iter().all(|w| w.number);
+     let mut out = Retargeted { read_too: !float && !ways.is_empty() && ways.iter().all(|w| w.read_too), ..Retargeted::default() };

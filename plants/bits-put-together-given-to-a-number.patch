@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1516,7 +1516,7 @@
+ /// is as it stands.
+ fn render_given(e: &MicroExpr, reading: Option<Reading>, names: &RenderNames) -> String {
+     match reading {
+-        Some(reading) if reading.said => render_number(e, reading, names),
++        Some(reading) if reading.said => render_read(e, Some(reading), names),
+         _ => render_read(e, reading, names),
+     }
+ }

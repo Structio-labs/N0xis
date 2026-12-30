@@ -247,6 +247,9 @@ pub struct Defines {
     pub bits: n0xis_arch::Bits,
     /// The function sign-extended it itself.
     pub signed: bool,
+    /// And did so to the whole register, which a declared `int` does not say.
+    #[serde(default)]
+    pub extended: bool,
     /// Every bit of the register is stated: a 32-bit write zeroes the upper half, an
     /// extension fills it. Where this is false the bits above `bits` are what was there
     /// before the write.
@@ -256,27 +259,44 @@ pub struct Defines {
 impl Defines {
     /// A full write of a register `word` bits wide.
     pub fn full(word: n0xis_arch::Bits) -> Self {
-        Defines { bits: word, signed: false, whole: true }
+        Defines { bits: word, signed: false, extended: false, whole: true }
+    }
+
+    /// Of a register that `bits` extended by their sign fill.
+    fn by_sign(bits: n0xis_arch::Bits, signed: bool) -> Self {
+        Defines { bits, signed, extended: signed, whole: true }
     }
 
     /// Two return paths of one function. A path that leaves bits above its width
     /// unstated makes them garbage for the function, so the narrowest such path decides.
     /// Two paths that each state the whole register join to the wider: `xor %eax,%eax`
     /// on one path and a 64-bit load on the other is a function that returns 64 bits,
-    /// and the narrower answer would say its upper half is never returned.
-    pub fn join(self, other: Defines) -> Defines {
+    /// and the narrower answer would say its upper half is never returned. So is
+    /// `movsxd rax,edi` on one and `mov eax,esi` on the other, whose upper halves no type of
+    /// 32 bits gives both; a byte extended by zeros is a number with a sign as well.
+    pub fn join(self, other: Defines, word: n0xis_arch::Bits) -> Defines {
         let signed = self.signed && other.signed;
+        let extended = self.extended && other.extended;
+        let by_sign_and_by_zeros = match (self.extended, other.extended) {
+            (true, false) if !other.signed => Some((self, other)),
+            (false, true) if !self.signed => Some((other, self)),
+            _ => None,
+        };
         match (self.whole, other.whole) {
-            (true, true) => Defines { bits: self.bits.max(other.bits), signed, whole: true },
-            (false, false) => Defines { bits: self.bits.min(other.bits), signed, whole: false },
-            (false, true) => Defines { signed, ..self },
-            (true, false) => Defines { signed, ..other },
+            (true, true) => match by_sign_and_by_zeros {
+                Some((sign, zeros)) if zeros.bits < sign.bits && sign.bits < word => sign,
+                Some(_) => Defines::full(word),
+                None => Defines { bits: self.bits.max(other.bits), signed, extended, whole: true },
+            },
+            (false, false) => Defines { bits: self.bits.min(other.bits), signed, extended, whole: false },
+            (false, true) => Defines { signed, extended, ..self },
+            (true, false) => Defines { signed, extended, ..other },
         }
     }
 
     /// See [`Defines::join`], for a path that may have said nothing yet.
-    pub fn join_onto(self, acc: Option<Defines>) -> Defines {
-        acc.map_or(self, |a| a.join(self))
+    pub fn join_onto(self, acc: Option<Defines>, word: n0xis_arch::Bits) -> Defines {
+        acc.map_or(self, |a| a.join(self, word))
     }
 }
 
@@ -1302,7 +1322,7 @@ fn retarget_float_returns(
         // What a call left in both: which of the two it gave its result in is the callee's word.
         let a_calls = whole.as_ref().is_some_and(|n| !defs.contains_key(n) && !is_entry_version(n)) && matches!(defs.get(&site.float), Some(MicroExpr::Unknown(_))) && !phi_inputs.contains_key(&site.float);
         let pair = site.float2.as_ref().is_some_and(|second| made(second));
-        ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: computed_here(&site.float, defs, &phi_inputs, &mut BTreeSet::new()) && leaves_a_number(&site.float, defs, &phi_inputs) });
+        ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: holds_a_number() && takes_up_what_it_was_given(&site.float, defs, &phi_inputs) && leaves_a_number(&site.float, defs, &phi_inputs) });
     }
     let float = ways.iter().any(|w| w.number && !w.wide) || !ways.is_empty() && ways.iter().all(|w| w.number);
     let mut out = Retargeted { read_too: !float && !ways.is_empty() && ways.iter().all(|w| w.read_too), ..Retargeted::default() };
@@ -1348,7 +1368,8 @@ struct Retargeted {
     /// And the second one holds the other half of it.
     pair: bool,
     /// Each way back leaves a number made here, and something here reads each: `*p = x + y;`
-    /// and `return *p = x + y;` are the same bytes.
+    /// and `return *p = x + y;` are the same bytes. So are the two where a loop makes it, and
+    /// leaves the number the function was given where it is not entered.
     read_too: bool,
 }
 
@@ -1409,6 +1430,19 @@ fn merged_into<'a>(name: &'a str, defs: &HashMap<String, MicroExpr>, phi_inputs:
         }
     }
     out
+}
+
+/// Whether what the function was given in the register, where that is one of the values merged
+/// into `name`, is also what another of them is made of. A register nothing here reads as it
+/// came holds nothing that was meant for the function, nor for its caller.
+fn takes_up_what_it_was_given(name: &str, defs: &HashMap<String, MicroExpr>, phi_inputs: &HashMap<String, Vec<String>>) -> bool {
+    let merged = merged_into(name, defs, phi_inputs);
+    let mut given = merged.iter().filter(|(v, _)| is_entry_version(v)).peekable();
+    if given.peek().is_none() {
+        return true;
+    }
+    let of: BTreeSet<String> = merged.iter().filter(|(v, _)| !is_entry_version(v)).flat_map(|(v, _)| made_of(v, defs, phi_inputs)).collect();
+    given.all(|(v, _)| of.contains(*v))
 }
 
 /// Whether what `name` holds may be one number, on some way: made in one lane, or loaded no
@@ -1687,7 +1721,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
                     out.any = true;
                     out.value = true;
                     if !states_zero(e, word) {
-                        out.defines = Some(written(e, None, &defs, word, 0).join_onto(out.defines));
+                        out.defines = Some(written(e, None, &defs, word, 0).join_onto(out.defines, word));
                     }
                 }
                 MicroStmt::Return(None) => out.any = true,
@@ -1705,7 +1739,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
             None => {
                 if v.ends_with(".0") && Some(ssa_root(v)) != ret_reg {
                     out.value = true;
-                    out.defines = Some(Defines::full(word).join_onto(out.defines));
+                    out.defines = Some(Defines::full(word).join_onto(out.defines, word));
                 }
             }
             Some(Def::Clobber) => {}
@@ -1715,12 +1749,12 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
                 out.value = true;
                 out.only_returned |= !read.contains(v) && !beside.contains(v) && !(over_a_call.contains(v) && states_zero(e, word));
                 if !states_zero(e, word) {
-                    out.defines = Some(written(e, Some(v), &defs, word, 0).join_onto(out.defines));
+                    out.defines = Some(written(e, Some(v), &defs, word, 0).join_onto(out.defines, word));
                 }
             }
             Some(Def::Call(_)) if over_a_call.contains(v) => {
                 out.value = true;
-                out.defines = Some(Defines::full(word).join_onto(out.defines));
+                out.defines = Some(Defines::full(word).join_onto(out.defines, word));
             }
             Some(Def::Call(t)) => {
                 out.calls.push((*t).clone());
@@ -1745,7 +1779,7 @@ fn return_evidence(blocks: &[SsaBlock], ret_reg: Option<&str>, not_given: bool, 
                 out.only_returned |= !read.contains(v) && !beside.contains(v);
                 // A zero kept in another register and moved here is the same zero.
                 if !matches!(defs.get(from), Some(Def::Other(e)) if states_zero(e, word)) {
-                    out.defines = Some(moved(from, &defs, word, 0).join_onto(out.defines));
+                    out.defines = Some(moved(from, &defs, word, 0).join_onto(out.defines, word));
                 }
             }
         }
@@ -1831,8 +1865,8 @@ const DEFINES_DEPTH: u8 = 8;
 /// is an `or` the program wrote, not a partial write.
 fn written(e: &MicroExpr, dst: Option<&str>, defs: &HashMap<&str, Def>, word: n0xis_arch::Bits, depth: u8) -> Defines {
     match e {
-        MicroExpr::Cast { bits, signed, .. } | MicroExpr::Load { bits, signed, .. } => Defines { bits: *bits, signed: *signed, whole: true },
-        MicroExpr::Const { bits, value } => Defines { bits: *bits, signed: *value < 0, whole: true },
+        MicroExpr::Cast { bits, signed, .. } | MicroExpr::Load { bits, signed, .. } => Defines::by_sign(*bits, *signed),
+        MicroExpr::Const { bits, value } => Defines::by_sign(*bits, *value < 0),
         MicroExpr::Binary(BinOp::Or, kept, _) => {
             let MicroExpr::Binary(BinOp::And, old, keep) = kept.as_ref() else { return Defines::full(word) };
             let (MicroExpr::Var(old), MicroExpr::Const { value: keep, bits: container }) = (old.as_ref(), keep.as_ref()) else {
@@ -1855,8 +1889,8 @@ fn written(e: &MicroExpr, dst: Option<&str>, defs: &HashMap<&str, Def>, word: n0
             // in, and `xor %eax,%eax; setl %al` 32. Over what came in, or what a call
             // left, the write defines its own bits and the rest is nobody's.
             match own(old, defs, word, depth) {
-                Some(under) => Defines { bits: under.bits.max(n), signed: false, whole: under.whole },
-                None => Defines { bits: n, signed: false, whole: false },
+                Some(under) => Defines { bits: under.bits.max(n), signed: false, extended: false, whole: under.whole },
+                None => Defines { bits: n, signed: false, extended: false, whole: false },
             }
         }
         _ => Defines::full(word),

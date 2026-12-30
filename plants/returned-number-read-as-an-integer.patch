@@ -1,10 +1,10 @@
 --- a/crates/n0xis-core/src/render.rs
 +++ b/crates/n0xis-core/src/render.rs
-@@ -1647,7 +1647,7 @@
+@@ -1705,7 +1705,7 @@
              if names.returns_nothing(e) {
                  "return;".to_string()
              } else {
--                format!("return {};", render_read(e, names.numbers.returned(), names))
+-                format!("return {};", render_given(e, names.numbers.returned(), names))
 +                format!("return {};", render_expr(e, names))
              }
          }

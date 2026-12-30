@@ -1,0 +1,6 @@
+why = "Bits put together are an integer to C, and `return (x & …) | (y & …);` of a `double`, or the same given to a parameter that is one, converted it."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::the_sign_taken_off_a_number_is_said_as_c_says_it"
+message = "__float_bits(("
+breaks = ["crates/n0xis-core/src/render.rs: render_given"]

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -491,7 +491,7 @@
+             } else if is_end && *slot < first {
+                 // Whether the pointer may stand at it or only after it, nobody knows: a write
+                 // before the first element would be to no variable of the text.
+-                all.0 = all.0.min(*slot);
++                all.0 = all.0.min(slot + element);
+             } else if *slot >= last && slot - last < element && !matches!(by, By::Merge) {
+                 // An element whose last bytes nobody reads.
+                 all.1 = all.1.max(*slot);

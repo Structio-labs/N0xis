@@ -388,10 +388,10 @@ def depth0(pattern, text):
     return None
 
 
-COMPUTES = r"__v?(?:(?:add|sub|mul|div|min|max|sqrt|round)s|cvt\w+?2s)([sd])\("
+COMPUTES = r"__v?(?:(?:add|sub|mul|div|min|max|sqrt|round|fabs|neg)s|cvt\w+?2s)([sd])\("
 FLOAT_RELATIONS = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge", "==": "oeq", "!=": "une"}
 # The operations that read a floating number, and the letter of its width: `s` or `d`. `__cvtsi2sd` reads an integer.
-READS = re.compile(r"\b__v?(?:(?:add|sub|mul|div|min|max|sqrt|round)s([sd])|cvtt?s([sd])2\w+|fcmp(?:mask)?_\w+?_s([sd]))\(")
+READS = re.compile(r"\b__v?(?:(?:add|sub|mul|div|min|max|sqrt|round|fabs|neg)s([sd])|cvtt?s([sd])2\w+|fcmp(?:mask)?_\w+?_s([sd]))\(")
 
 # What an expression says it is: a floating number, by its width; else one of these.
 ACCESS = "access"  # memory read as an integer: through a pointer to one, a local declared one, or a variable given nothing else
@@ -471,6 +471,11 @@ def kind_of(e, names):
     m = re.match(r"bh_s([sd])\(", e) or re.match(COMPUTES, e)
     if m and closing(e, m.end() - 1) == len(e):
         return 64 if m[1] == "d" else 32
+    m = re.match(r"(?:__(double|float)_bits|fabs(f?))\(", e)
+    if m and closing(e, m.end() - 1) == len(e):
+        return 32 if m[1] == "float" or m[2] else 64
+    if e.startswith("-") and kind_of(e[1:], names) in SUFFIX:
+        return kind_of(e[1:], names)
     m = ACCESSES.match(e)
     if m and access_at(e, m) == len(e):
         return NUMBER.get(m[1] or m[2], ACCESS)
@@ -523,15 +528,39 @@ def as_number(e, width, names, rules, of=(ACCESS, INTEGER)):
     parts = choice(unwrapped(e))
     if parts and any(kind_of(p, names) in of for p in parts[1:]):
         return f"({parts[0]}? {as_number(parts[1], width, names, rules, of)} : {as_number(parts[2], width, names, rules, of)})"
-    if kind_of(e, names) not in of:
+    if spelled(e, names) not in of:
         return e
     rules.add("as_said")
     return f"bh_{SUFFIX[width]}({'bh_d2b((double)' if width == 64 else 'bh_f2b((float)'}({e})))"
 
 
+def spelled(e, names):
+    """[`kind_of`] what C makes of the text itself: of bits put together, `(xmm0 & 0xff) | rax`, an integer."""
+    return INTEGER if depth0(re.compile(r"(?<=\s)[&|^](?=\s)"), unwrapped(e)) else kind_of(e, names)
+
+
+# The text sets an operator of two operands between spaces, so a minus with what it is of right after it has one.
+MINUS = re.compile(r"(?<![\w)\]-])-(?=[A-Za-z_(])")
+
+
+def signs(text, names, rules):
+    """`fabs(x)` and `-x` of a number, as the operation on its bits."""
+    text = re.sub(r"\bfabs(f?)\(", lambda m: "__fabsss(" if m[1] else "__fabssd(", text)
+    at = 0
+    while m := MINUS.search(text, at):
+        at = m.end()
+        name = re.compile(r"\w*").match(text, at).end()
+        end = closing(text, name) if text[name:name + 1] == "(" else name
+        kind = end and kind_of(text[at:end], names)
+        if kind in SUFFIX:
+            rules.add("float")
+            text = f"{text[:m.start()]}__neg{SUFFIX[kind]}({text[at:end]}){text[end:]}"
+    return text
+
+
 def float_relation(a, op, b, names, rules):
     """`xmm0 > 1.0` compares numbers and not the bits this layer holds them in. None where neither side is one."""
-    kinds = [kind_of(e, names) for e in (a, b)]
+    kinds = [spelled(e, names) for e in (a, b)]
     widths = [k for k in kinds if k in SUFFIX]
     # A register no line says anything of is a number by its name.
     if not widths and not any(k in (BITS, ZERO) and re.fullmatch(r"xmm\w+", unwrapped(e)) for k, e in zip(kinds, (a, b))):
@@ -594,12 +623,13 @@ def as_said(body, result, names, rules):
         line, whole = without_strings(line)
         s = statement(line)
         if not s:
-            lines.append(whole(operands(typed_reads(line, rules), names, rules)))
+            lines.append(whole(operands(signs(typed_reads(line, rules), names, rules), names, rules)))
             continue
         before, place, value, after = s
-        value = operands(typed_reads(value, rules), names, rules)
+        value = operands(signs(typed_reads(value, rules), names, rules), names, rules)
         if place is None:
-            value = as_number(value, NUMBER[result], names, rules, (ACCESS,)) if result in NUMBER else value
+            of = (ACCESS, INTEGER) if spelled(value, names) != kind_of(value, names) else (ACCESS,)
+            value = as_number(value, NUMBER[result], names, rules, of) if result in NUMBER else value
             lines.append(whole(before + value + after))
             continue
         m = ACCESSES.match(place)

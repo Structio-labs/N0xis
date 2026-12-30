@@ -661,6 +661,15 @@ mod tests {
         assert!(!text.contains("&local_10") && !text.contains("&local_20"), "{text}");
     }
 
+    /// `char buf[64], *p = buf + 63; do *p-- = c; while (c >>= 3); if (p >= buf) *p = '-';`: the
+    /// loop does not say how far it goes, and what `p` is compared with is where the array starts.
+    #[test]
+    fn a_pointer_that_goes_down_to_what_it_is_compared_with_may_stand_there() {
+        let text = printed("4883ec4848895424404c8d4c243f4989e24188114983e90148c1ea0375f34d39d1720441c6012d0fb644243f48034424404883c448c3");
+        says(&text, &["uint8_t local_0[0x48];", "nothing here bounds an index into it", "= &local_0[0x3f];", "&local_0))"]);
+        assert!(!text.contains("local_1") && !text.contains("[-0x"), "{text}");
+    }
+
     /// `lea r9,[rsp+0x10]; lea r10,[rsp+0x20]; test cl,1; cmovne r10,r9`: the loop ends in the
     /// middle of the array or at its end, and each is said from its start.
     #[test]
