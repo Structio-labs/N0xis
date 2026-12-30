@@ -1,0 +1,6 @@
+why = "Sixteen bytes read into the register on a way that needs them no more were a double the function returns."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_vector_something_stored_is_made_of_is_no_result"
+message = "double "
+breaks = ["crates/n0xis-core/src/ssa.rs: retarget_float_returns"]

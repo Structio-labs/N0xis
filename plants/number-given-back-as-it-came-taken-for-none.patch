@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1254,7 +1254,7 @@
+         let one_whole = whole.as_ref().is_some_and(|n| one_of(n).any);
+         // What the function was given there is a value like one it makes: `x` of
+         // `while (n--) x *= k; return x;` where `n` is 0.
+-        let holds_a_number = || merged_into(&site.float, defs, &phi_inputs).iter().all(|(v, _)| is_entry_version(v) || defs.get(*v).is_some_and(|e| !matches!(e, MicroExpr::Unknown(_))));
++        let holds_a_number = || merged_into(&site.float, defs, &phi_inputs).iter().all(|(v, _)| defs.get(*v).is_some_and(|e| !matches!(e, MicroExpr::Unknown(_))));
+         let number = if made(&site.float) { !(whole_made && (one_whole || !one_number)) } else { one_number && !one_whole && holds_a_number() };
+         let whole_made = whole_made && one_whole;
+         // What a call left in both: which of the two it gave its result in is the callee's word.

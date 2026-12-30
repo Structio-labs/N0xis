@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -476,7 +476,7 @@
+     // in, and only then is it asked which version stands at a call.
+     let mut from: HashMap<&str, Vec<&str>> = HashMap::new();
+     for b in blocks {
+-        for p in b.phis.iter().filter(|p| in_a_vector(&p.dst)) {
++        for p in b.phis.iter().filter(|_| false) {
+             from.insert(&p.dst, p.inputs.iter().map(|i| i.value.as_str()).collect());
+         }
+         for s in &b.stmts {

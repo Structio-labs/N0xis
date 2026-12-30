@@ -304,6 +304,8 @@ struct Forward {
     /// Not it but a number made of it is passed there: an instruction here read it, and for
     /// a call that takes the number. `f(double)` called as `f((double)n)` is given `n`.
     made: bool,
+    /// What is passed there may also be nobody's ([`crate::ssa::GivenOn::always`]).
+    at_times: bool,
     /// The bits of it that are passed, where a write to the rest of the register
     /// replaced the others ([`crate::demand::kept_only_for_calls`]); all of them
     /// otherwise.
@@ -342,6 +344,8 @@ struct Shape {
     returns_value: bool,
     /// And computes it for nothing else.
     only_returned: bool,
+    /// [`crate::ssa::ReturnEvidence::kept_as_well`].
+    kept_as_well: bool,
     /// Whose result a path returns untouched.
     returns_of: Vec<Callee>,
     /// Whose floating result it may pass on ([`crate::ssa::ReturnEvidence::floats`]).
@@ -910,10 +914,8 @@ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, 
         // folded into what is returned takes the `ret`'s address, after its own.
         let Some(passed) = flow.floats_passed.iter().filter(|p| p.at <= s.va && p.target == *target).max_by_key(|p| p.at) else { continue };
         for p in places(&layout, fc.fixed, &fc.conversions) {
-            if let Place::Float(i) = p
-                && let Some((_, given)) = passed.holds.iter().find(|(at, _)| *at == i)
-            {
-                used.insert(format!("{}.0", crate::ir::float_arg_registers(ctx)[*given]));
+            if let Place::Float(i) = p {
+                used.extend(passed.holds.iter().filter(|g| g.at == i).map(|g| format!("{}.0", crate::ir::float_arg_registers(ctx)[g.from])));
             }
         }
     }
@@ -924,23 +926,23 @@ fn read_here(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow, 
         };
         for (pos, a) in args.iter().enumerate() {
             if own_slot(pos, a, arg_regs) {
-                forwards.push(Forward { float: false, pos, callee, at: pos, to_float: false, made: false, part: None });
+                forwards.push(Forward { float: false, pos, callee, at: pos, to_float: false, made: false, at_times: false, part: None });
             }
         }
     });
     for p in &flow.floats_passed {
         let callee = callee_of(ctx, cfg, &p.target);
-        forwards.extend(p.holds.iter().map(|&(at, pos)| Forward { float: true, pos, callee, at, to_float: true, made: false, part: None }));
+        forwards.extend(p.holds.iter().map(|g| Forward { float: true, pos: g.from, callee, at: g.at, to_float: true, made: false, at_times: !g.always, part: None }));
         for (at, entry) in &p.made_of {
             let place = |regs: &[&str]| regs.iter().position(|r| entry.strip_suffix(".0") == Some(*r));
             if let Some((float, pos)) = place(arg_regs).map(|i| (false, i)).or_else(|| Some((true, place(crate::ir::float_arg_registers(ctx))?))) {
-                forwards.push(Forward { float, pos, callee, at: *at, to_float: true, made: true, part: None });
+                forwards.push(Forward { float, pos, callee, at: *at, to_float: true, made: true, at_times: false, part: None });
             }
         }
     }
     for k in kept.iter().flat_map(|(_, goes)| goes) {
         if let Some(pos) = arg_regs.iter().position(|r| k.entry.strip_suffix(".0") == Some(*r)) {
-            forwards.push(Forward { float: false, pos, callee: callee_of(ctx, cfg, k.target), at: k.argument, to_float: false, made: false, part: Some(k.bits) });
+            forwards.push(Forward { float: false, pos, callee: callee_of(ctx, cfg, k.target), at: k.argument, to_float: false, made: false, at_times: false, part: Some(k.bits) });
         }
     }
     forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
@@ -1054,7 +1056,7 @@ fn resolve(ctx: &Ctx, id: Option<&str>, shape: &Shape, depth: u8) -> Uses {
         let have = if f.float { &mut uses.floats } else { &mut uses.ints };
         if reads {
             have.read |= bit(f.pos);
-        } else if said == Read::Unknown {
+        } else if said == Read::Unknown && !f.at_times {
             have.maybe |= bit(f.pos);
         }
     }
@@ -1549,7 +1551,7 @@ fn analyse(ctx: &Ctx, id: Option<&str>, va: Va) -> Option<Shape> {
         }
         _ => None,
     }));
-    Some(Shape { returns_float, returns_value: returns.value, only_returned, returns_of, floats_of, floats_and_made: returns.floats.and_made, returns_at_all: returns.any, defines: returns.defines, ..taken })
+    Some(Shape { returns_float, returns_value: returns.value, only_returned, kept_as_well: returns.kept_as_well(), returns_of, floats_of, floats_and_made: returns.floats.and_made, returns_at_all: returns.any, defines: returns.defines, ..taken })
 }
 
 /// The half of a [`Shape`] that says what the function is given.
@@ -1650,7 +1652,7 @@ type StackShape = (usize, Vec<Forward>, bool);
 
 fn stack_shape(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFlow) -> Option<StackShape> {
     let own = crate::stack_args::own_args(ctx, cfg, blocks, flow)?;
-    let passed = |t, k| Forward { float: false, pos: k, callee: callee_of(ctx, cfg, t), at: k, to_float: false, made: false, part: None };
+    let passed = |t, k| Forward { float: false, pos: k, callee: callee_of(ctx, cfg, t), at: k, to_float: false, made: false, at_times: false, part: None };
     let mut forwards: Vec<Forward> =
         own.tails.iter().flat_map(|t| (0..TAIL_SLOTS).filter(|k| !own.written.contains(k)).map(move |k| (t, k))).map(|(t, k)| passed(t, k)).collect();
     forwards.sort_by_key(|f| std::cmp::Reverse(f.pos));
@@ -1785,7 +1787,7 @@ fn gives_of(ctx: &Ctx, id: Option<&str>, callee: Callee, depth: u8) -> Gives {
                 // It never comes back, so a caller's `return f();` says nothing of a
                 // value: `int g() { return error(); }` has one in its source.
                 Some(s) if !s.returns_at_all => Gives::Unknown,
-                Some(s) => with_its_callers(ctx, id, va, s.only_returned, weigh(s.returns_value, s.only_returned, || join_gives(ctx, id, &s.returns_of, depth - 1))),
+                Some(s) => with_its_callers(ctx, id, va, s.only_returned, weigh(s.returns_value, s.only_returned, s.kept_as_well, || join_gives(ctx, id, &s.returns_of, depth - 1))),
             };
             if let Some(id) = id {
                 with_memo(id, |m| {
@@ -1901,7 +1903,7 @@ pub(crate) fn function_gives(ctx: &Ctx, cfg: &CfgArtifact, flow: &RawFlow) -> Gi
     let depth = depth(&id);
     let callees: Vec<Callee> = flow.returns.calls.iter().map(|t| callee_of(ctx, cfg, t)).filter(|c| c.body() != Some(cfg.start)).collect();
     let only_returned = made_for_the_caller(ctx, cfg, &flow.returns);
-    let by_body = weigh(flow.returns.value, only_returned, || join_gives(ctx, id.as_deref(), &callees, depth));
+    let by_body = weigh(flow.returns.value, only_returned, flow.returns.kept_as_well(), || join_gives(ctx, id.as_deref(), &callees, depth));
     with_its_callers(ctx, id.as_deref(), cfg.start, only_returned, by_body)
 }
 
@@ -1993,12 +1995,16 @@ fn made_for_the_caller(ctx: &Ctx, cfg: &CfgArtifact, returns: &crate::ssa::Retur
 /// left in the register: the rule "computed means returned" read 210 of 212 void
 /// functions of one C image as returning a value, and "read elsewhere means void" would
 /// say void of functions that return what they just stored. So it says it cannot tell.
-fn weigh(value: bool, only_returned: bool, callees: impl FnOnce() -> Gives) -> Gives {
+///
+/// Nor can it of what a call gave, where this function does something with it besides:
+/// `p->next = find(k);` leaves the same bytes as with a `return` before it.
+fn weigh(value: bool, only_returned: bool, kept_as_well: bool, callees: impl FnOnce() -> Gives) -> Gives {
     if only_returned {
         return Gives::Value;
     }
     match callees() {
         Gives::Nothing if value => Gives::Unknown,
+        Gives::Value if kept_as_well => Gives::Unknown,
         other => other,
     }
 }

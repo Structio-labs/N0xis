@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/merged_flags.rs
++++ b/crates/n0xis-core/src/merged_flags.rs
+@@ -78,7 +78,7 @@
+ /// Whether `stmt` may write where one of `read` is.
+ fn may_write_over(stmt: &MicroStmt, read: &[(&MicroExpr, Bits)]) -> bool {
+     match stmt {
+-        MicroStmt::Store { addr, bits, .. } => !read.iter().all(|r| apart(*r, (addr, *bits))),
++        MicroStmt::Store { .. } => false,
+         MicroStmt::Call { target, .. } => !target.is_a_hint(),
+         MicroStmt::Unlifted { mem, .. } => mem.may_write(),
+         MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop => false,

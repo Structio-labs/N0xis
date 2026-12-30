@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1303,7 +1303,7 @@
+         let pair = site.float2.as_ref().is_some_and(|second| made(second));
+         ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: computed_here(&site.float, defs, &phi_inputs, &mut BTreeSet::new()) && leaves_a_number(&site.float, defs, &phi_inputs) });
+     }
+-    let float = ways.iter().any(|w| w.number && !w.wide) || !ways.is_empty() && ways.iter().all(|w| w.number);
++    let float = ways.iter().any(|w| w.number) || !ways.is_empty() && ways.iter().all(|w| w.number);
+     let mut out = Retargeted { read_too: !float && !ways.is_empty() && ways.iter().all(|w| w.read_too), ..Retargeted::default() };
+     for w in ways.iter().filter(|w| float && !w.whole_made && !w.a_calls) {
+         if let Some(s) = blocks.get_mut(w.site.block).and_then(|b| b.stmts.get_mut(w.site.stmt))

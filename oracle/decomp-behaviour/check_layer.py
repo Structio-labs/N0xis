@@ -25,6 +25,21 @@ for raw, want in [
     got = behave.signed_rel(raw, rules)
     assert got == want, (raw, got, want)
 
+# A relational between floating numbers compares them, not the bits they are held in; between two that nothing says are, the integers.
+head, body = "double f(float xmm1, uint64_t rdi)", "{ v1 = __addsd(a, b); v2 = __cvttsd2si(a); xmm3 = *(uint32_t*)rdi; }"
+named = behave.numbers_named(head, body)
+assert named == {"xmm1": 32, "v1": 64, "xmm3": 32}, named
+for raw, want in [
+    ("if ((xmm0_1 > bh_d2b(1.0))) {", "if ((__fcmp_ogt_sd(xmm0_1, bh_d2b(1.0)))) {"),
+    ("if (!(v1 <= rdi)) {", "if (!(__fcmp_ole_sd(v1, rdi))) {"),
+    ("x = ((*(uint64_t*)rdi != xmm1) ? a : b);", "x = ((__fcmp_une_ss(*(uint64_t*)rdi, xmm1)) ? a : b);"),
+    ("if ((xmm0_1 == *(uint32_t*)rdi)) {", "if ((__fcmp_oeq_ss(xmm0_1, *(uint32_t*)rdi))) {"),
+    ("if ((v2 > rdi)) {", "if (((int64_t)(v2) > (int64_t)(rdi))) {"),
+    ("if ((__cvttsd2si(v1) > rdi)) {", "if (((int64_t)(__cvttsd2si(v1)) > (int64_t)(rdi))) {"),
+]:
+    got = behave.signed_rel(raw, rules, named)
+    assert got == want, (raw, got, want)
+
 for raw, want in [
     ("x = __mulsd(xmm0_1, 1024.0);", "x = __mulsd(xmm0_1, bh_d2b(1024.0));"),
     ("x = __mulss(-1.0e-5f, y);", "x = __mulss(bh_f2b(-1.0e-5f), y);"),
@@ -127,6 +142,12 @@ with tempfile.TemporaryDirectory() as d:
         ("__fcmp_one_sd(bh_d2b(1.0), bh_d2b(2.0))", "1ull"),
         ("__fcmp_one_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0ull"),
         ("__fcmp_one_ss(bh_f2b(2.0f), bh_f2b(2.0f))", "0ull"),
+        # `cmpsd`: all ones where the relation holds, in the low lane alone; the unordered ones hold for a NaN.
+        ("__fcmpmask_oeq_sd(bh_d2b(2.0), bh_d2b(2.0))", "0xffffffffffffffffull"),
+        ("__fcmpmask_ogt_sd((R128)7 << 64 | bh_d2b(1.0), bh_d2b(2.0)) >> 64", "7ull"),
+        ("__fcmpmask_olt_ss(0x1111111100000000ull, bh_f2b(2.0f))", "0x11111111ffffffffull"),
+        ("__fcmpmask_uge_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0xffffffffffffffffull"),
+        ("__fcmpmask_ord_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0ull"),
     ]
     body = "\n".join(f'    if ((uint64_t)({a}) != {b}) {{ puts("{a.replace(chr(34), "")}"); bad++; }}' for a, b in checks)
     open(src, "w").write('#include <stdio.h>\n#include "prelude.h"\nuint64_t G_BASE, G_RDI, G_RSI, G_RDX, G_RCX, G_R8, G_R9;\nint main(void) {\n    int bad = 0;\n' + body + "\n    return bad;\n}\n")

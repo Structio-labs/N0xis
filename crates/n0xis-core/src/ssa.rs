@@ -145,6 +145,8 @@ pub struct RawFlow {
     pub(crate) own: Option<crate::callee::Uses>,
     /// What stands in the floating result register at each way back.
     pub(crate) float_at_ret: Vec<FloatAtRet>,
+    /// See [`Retargeted::read_too`].
+    pub(crate) number_read_too: bool,
 }
 
 /// See [`RawFlow::float_at_ret`].
@@ -159,12 +161,21 @@ pub(crate) struct FloatAtRet {
 pub struct FloatsPassed {
     pub at: n0xis_contracts::Va,
     pub target: CallTarget,
-    /// A floating argument register at the call, and the one whose entry value it holds, by
-    /// position. `f(b, a)` out of `g(a, b)` crosses them.
-    pub holds: Vec<(usize, usize)>,
+    pub holds: Vec<GivenOn>,
     /// A floating argument register at the call, and an entry value an instruction read to
     /// make what it holds.
     pub made_of: Vec<(usize, String)>,
+}
+
+/// A floating argument register at a call, and one whose entry value it holds there, by
+/// position. `f(b, a)` out of `g(a, b)` crosses them, and `f(c ? a : b)` holds either.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GivenOn {
+    pub at: usize,
+    pub from: usize,
+    /// On every path it is one the function was given, this or another: where not, what stands
+    /// there may be what was left over, and says nothing by itself.
+    pub always: bool,
 }
 
 /// See [`RawFlow::frame`].
@@ -205,6 +216,14 @@ pub struct ReturnEvidence {
     /// can say how much that is.
     pub defines: Option<Defines>,
     pub floats: FloatsLeft,
+}
+
+impl ReturnEvidence {
+    /// What the calls gave that a path returns, the function also stores, hands on or computes
+    /// with, each of them.
+    pub(crate) fn kept_as_well(&self) -> bool {
+        !self.calls.is_empty() && self.alone.is_empty()
+    }
 }
 
 /// The calls whose floating result may be what the function returns: each way back leaves in
@@ -288,6 +307,8 @@ impl Pass for SsaPass {
         let not_given = result.as_deref().is_some_and(|r| word == 64 && !crate::typeinfer::abi_arg_regs(ctx).contains(&r) && !reads_as_entered(&ssa.blocks, r));
         ssa.raw_flow.returns = return_evidence(&ssa.blocks, result.as_deref(), not_given, word, ctx.arch.stack_pointer().map(|sp| (sp, ctx.arch.pointer_size())));
         let returns = &mut ssa.raw_flow.returns;
+        // Nothing in the integer register, and in the other a number that may be the result.
+        returns.value |= ssa.raw_flow.number_read_too && returns.any && returns.calls.is_empty();
         if returns.any && !returns.only_returned && !ssa.float_return {
             let frame = || ctx.arch.stack_pointer().map(|sp| frame_offsets(&ssa.blocks, sp, ctx.arch.pointer_size()));
             returns.floats = floats_left(&ssa.blocks, &ssa.raw_flow.float_at_ret, frame);
@@ -451,27 +472,42 @@ fn floats_passed(cfg: &CfgArtifact, blocks: &[SsaBlock], ints: &[&str], regs: &[
             }
         }
     }
-    // Where each argument register is copied from, if one ever is: seldom, and only then is
-    // it asked which version stands at a call.
-    let from: HashMap<&str, &str> = blocks
-        .iter()
-        .flat_map(|b| &b.stmts)
-        .filter_map(|s| if let MicroStmt::Assign { dst, value } = &s.stmt { Some((dst.as_str(), copied_var(value)?)) } else { None })
-        .filter(|(dst, from)| ssa_root(dst).starts_with("xmm") && ssa_root(from).starts_with("xmm"))
-        .collect();
-    let crossed = from.keys().any(|dst| regs.contains(&ssa_root(dst)));
+    // What each vector register is a copy or a merge of, if it ever is: seldom of what came
+    // in, and only then is it asked which version stands at a call.
+    let mut from: HashMap<&str, Vec<&str>> = HashMap::new();
+    for b in blocks {
+        for p in b.phis.iter().filter(|p| in_a_vector(&p.dst)) {
+            from.insert(&p.dst, p.inputs.iter().map(|i| i.value.as_str()).collect());
+        }
+        for s in &b.stmts {
+            if let MicroStmt::Assign { dst, value } = &s.stmt
+                && let Some(v) = copied_var(value).filter(|v| in_a_vector(v) && in_a_vector(dst))
+            {
+                from.insert(dst, vec![v]);
+            }
+        }
+    }
+    let position = |v: &str| v.strip_suffix(".0").and_then(|root| regs.iter().position(|r| *r == root));
+    let crossed = from.iter().any(|(dst, of)| regs.contains(&ssa_root(dst)) && of.iter().any(|v| from.contains_key(v) || position(v).is_some()));
     let made = made_of_what_came(blocks, ints, regs);
     let made_in = made.keys().filter_map(|v| regs.iter().position(|r| *r == ssa_root(v))).fold(0u64, |m, i| m | 1 << i);
     let versions = (crossed || made_in != 0).then(|| crate::callee::Versions::of(cfg, blocks));
     let version = |b: usize, at: usize, i: usize| versions.as_ref()?.before(b, at, regs[i]);
-    let entry_of = |b: usize, at: usize, i: usize| {
-        let version = version(b, at, i)?;
-        let mut v = version.as_str();
-        // A name is defined once, and out of names defined before it.
-        while let Some(next) = from.get(v) {
-            v = next;
+    let entries_of = |b: usize, at: usize, i: usize| {
+        let version = version(b, at, i).unwrap_or_default();
+        let (mut seen, mut work) = (BTreeSet::new(), vec![version.as_str()]);
+        let (mut entries, mut always) = (BTreeSet::new(), true);
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            match (from.get(v), position(v)) {
+                (Some(of), _) => work.extend(of),
+                (None, Some(entry)) => _ = entries.insert(entry),
+                (None, None) => always = false,
+            }
         }
-        v.strip_suffix(".0").and_then(|root| regs.iter().position(|r| *r == root))
+        entries.into_iter().map(move |from| GivenOn { at: i, from, always }).collect::<Vec<_>>()
     };
     let mut out = Vec::new();
     for (bi, (b, written)) in blocks.iter().zip(before).enumerate() {
@@ -481,7 +517,13 @@ fn floats_passed(cfg: &CfgArtifact, blocks: &[SsaBlock], ints: &[&str], regs: &[
                 && !matches!(target, CallTarget::Intrinsic(_))
             {
                 let as_it_came = |i: usize| written & (1 << i) == 0;
-                let holds: Vec<(usize, usize)> = (0..regs.len()).filter_map(|i| if as_it_came(i) { Some((i, i)) } else if crossed { Some((i, entry_of(bi, si, i)?)) } else { None }).collect();
+                let holds: Vec<GivenOn> = (0..regs.len())
+                    .flat_map(|i| match as_it_came(i) {
+                        true => vec![GivenOn { at: i, from: i, always: true }],
+                        false if crossed => entries_of(bi, si, i),
+                        false => Vec::new(),
+                    })
+                    .collect();
                 let given = |i: usize| version(bi, si, i).and_then(|v| made.get(v.as_str())).into_iter().flatten().map(move |entry| (i, entry.to_string()));
                 let made_of: Vec<(usize, String)> = (0..regs.len()).filter(|&i| made_in & (1 << i) != 0 && !as_it_came(i)).flat_map(given).collect();
                 if !holds.is_empty() || !made_of.is_empty() {
@@ -1100,9 +1142,9 @@ fn retarget_float_returns(
     defs: &HashMap<String, MicroExpr>,
     stack_pointer: Option<&str>,
     word_bytes: Option<u8>,
-) -> (bool, bool) {
+) -> Retargeted {
     if sites.is_empty() {
-        return (false, false);
+        return Retargeted::default();
     }
     // Uses by real statements only. A phi's use of its own input is not a
     // consumer — it is the merge itself — and counting it would make every
@@ -1192,8 +1234,15 @@ fn retarget_float_returns(
         }
     }
 
-    let mut retargeted = false;
-    let mut pair = false;
+    let mut needs: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (v, by) in &readers {
+        by.iter().for_each(|to| needs.entry(to).or_default().push(v));
+    }
+    let compared: BTreeSet<String> = blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| compared_with_memory(&s.stmt)).map(str::to_string).collect();
+    // Which register the result is in is asked of all ways back at once: a function gives it
+    // in one. Asked of each alone, `if (c) { x = p[0]; *q = x; return x; } return p[1];` gave
+    // the number on one way and what `rax` was last used for on the other.
+    let mut ways: Vec<WayBack> = Vec::new();
     for site in sites {
         // A block that leaves by a tail call hands the whole register file to
         // the callee: whatever is live in the float register there is an
@@ -1206,18 +1255,26 @@ fn retarget_float_returns(
         if blocks.get(site.block).is_some_and(|b| b.terminator == "tail-call") {
             continue;
         }
+        let whole = blocks
+            .get(site.block)
+            .and_then(|b| b.stmts.get(site.stmt))
+            .and_then(|s| match &s.stmt {
+                MicroStmt::Return(Some(MicroExpr::Var(n))) => Some(n.clone()),
+                _ => None,
+            });
+        // What the integer register holds is shown to be no result.
+        let none_there = whole.as_ref().is_some_and(|n| {
+            defs.get(n).is_some_and(|e| {
+                checks_the_guard(e) || is_the_guard(e) && compared.contains(n) || stack_pointer.is_some_and(|sp| put_back(n, e, blocks, sp, word_bytes))
+            })
+        });
         let uses = {
             // Read for something that is no part of what is returned: read.
             let part = made_of(&site.float, defs, &phi_inputs);
             let elsewhere = readers.iter().filter(|(_, by)| by.iter().any(|to| !part.contains(to))).map(|(v, _)| v.clone());
-            uses.iter().cloned().chain(elsewhere).collect::<BTreeSet<String>>()
+            with_what_they_need(uses.iter().cloned().chain(elsewhere).collect(), &needs, &phi_inputs)
         };
-        if !unread(&site.float, &uses, &phi_inputs, &mut BTreeSet::new()) {
-            continue;
-        }
-        if !computed_here(&site.float, defs, &phi_inputs, &mut BTreeSet::new()) {
-            continue;
-        }
+        let made = |name: &str| unread(name, &uses, &phi_inputs, &mut BTreeSet::new()) && computed_here(name, defs, &phi_inputs, &mut BTreeSet::new());
         // The integer return register keeps the return whenever it *also* holds
         // a value this function computed and nothing here reads — it is the
         // ABI's default and only loses when it has nothing to offer.
@@ -1229,38 +1286,151 @@ fn retarget_float_returns(
         // touched again. The integer result is a computation *for the caller*
         // by the same test the float side has to pass; when both pass, nothing
         // here says the float one is the answer, and the ABI's default stands.
-        let int_ret = blocks
-            .get(site.block)
-            .and_then(|b| b.stmts.get(site.stmt))
-            .and_then(|s| match &s.stmt {
-                MicroStmt::Return(Some(MicroExpr::Var(n))) => Some(n.clone()),
-                _ => None,
-            });
-        if let Some(n) = int_ret
-            && !defs.get(&n).is_some_and(|e| checks_the_guard(e) || stack_pointer.is_some_and(|sp| put_back(&n, e, blocks, sp, word_bytes)))
-            && unread(&n, &uses, &phi_inputs, &mut BTreeSet::new())
-            && computed_here(&n, defs, &phi_inputs, &mut BTreeSet::new())
-        {
-            continue;
-        }
-        if let Some(s) = blocks.get_mut(site.block).and_then(|b| b.stmts.get_mut(site.stmt))
+        let whole = whole.filter(|_| !none_there);
+        let whole_made = whole.as_ref().is_some_and(|n| made(n));
+        // And one value made for nothing else says it where others are read as well, of the
+        // number and of the integer alike: compilers leave no work nobody asked for.
+        let one_of = |name: &str| made_only_to_be_returned(name, &uses, defs, &phi_inputs);
+        let one_number = one_of(&site.float).number;
+        let one_whole = whole.as_ref().is_some_and(|n| one_of(n).any);
+        // What the function was given there is a value like one it makes: `x` of
+        // `while (n--) x *= k; return x;` where `n` is 0.
+        let holds_a_number = || merged_into(&site.float, defs, &phi_inputs).iter().all(|(v, _)| is_entry_version(v) || defs.get(*v).is_some_and(|e| !matches!(e, MicroExpr::Unknown(_))));
+        let number = if made(&site.float) { !(whole_made && (one_whole || !one_number)) } else { one_number && !one_whole && holds_a_number() };
+        let whole_made = whole_made && one_whole;
+        // What a call left in both: which of the two it gave its result in is the callee's word.
+        let a_calls = whole.as_ref().is_some_and(|n| !defs.contains_key(n) && !is_entry_version(n)) && matches!(defs.get(&site.float), Some(MicroExpr::Unknown(_))) && !phi_inputs.contains_key(&site.float);
+        let pair = site.float2.as_ref().is_some_and(|second| made(second));
+        ways.push(WayBack { site, number, wide: !leaves_a_number(&site.float, defs, &phi_inputs), whole_made, a_calls, pair, read_too: computed_here(&site.float, defs, &phi_inputs, &mut BTreeSet::new()) && leaves_a_number(&site.float, defs, &phi_inputs) });
+    }
+    let float = ways.iter().any(|w| w.number && !w.wide) || !ways.is_empty() && ways.iter().all(|w| w.number);
+    let mut out = Retargeted { read_too: !float && !ways.is_empty() && ways.iter().all(|w| w.read_too), ..Retargeted::default() };
+    for w in ways.iter().filter(|w| float && !w.whole_made && !w.a_calls) {
+        if let Some(s) = blocks.get_mut(w.site.block).and_then(|b| b.stmts.get_mut(w.site.stmt))
             && let MicroStmt::Return(Some(_)) = &s.stmt
         {
-            s.stmt = MicroStmt::Return(Some(MicroExpr::Var(site.float.clone())));
-            retargeted = true;
+            s.stmt = MicroStmt::Return(Some(MicroExpr::Var(w.site.float.clone())));
+            out.float = true;
             // The second vector return register passing the same test is not a
             // coincidence: a struct of two floating-point members comes back in
             // both. The value returned is the first half — the answer says the
             // result is a pair so that half is not read as the whole.
-            if let Some(second) = &site.float2
-                && unread(second, &uses, &phi_inputs, &mut BTreeSet::new())
-                && computed_here(second, defs, &phi_inputs, &mut BTreeSet::new())
-            {
-                pair = true;
+            out.pair |= w.pair;
+        }
+    }
+    out
+}
+
+/// One `ret`, and what stands in the two registers a result may be in.
+struct WayBack<'s> {
+    site: &'s RetSite,
+    /// A number made to be returned, by itself.
+    number: bool,
+    /// Or no number but a whole vector: read into the register for something not done on this
+    /// way, unless every way leaves one.
+    wide: bool,
+    /// An integer made to be returned.
+    whole_made: bool,
+    /// The result of the last call, untouched.
+    a_calls: bool,
+    /// Another number in the second register.
+    pair: bool,
+    /// See [`Retargeted::read_too`].
+    read_too: bool,
+}
+
+/// What [`retarget_float_returns`] found of the floating register.
+#[derive(Default)]
+struct Retargeted {
+    /// It is where the result is.
+    float: bool,
+    /// And the second one holds the other half of it.
+    pair: bool,
+    /// Each way back leaves a number made here, and something here reads each: `*p = x + y;`
+    /// and `return *p = x + y;` are the same bytes.
+    read_too: bool,
+}
+
+/// What of the values merged into one is made for nothing but the `ret`.
+struct MadeOnly {
+    /// Any of them.
+    any: bool,
+    /// One that is no zero, which is also how the next write of a vector register is made to
+    /// wait for nothing, nor sixteen bytes on their way through the register, and that no call
+    /// was made over: what stands in the register then may be its argument, and a call lists
+    /// only the integer ones here.
+    number: bool,
+}
+
+/// Whether one of the values merged into `name` is made for nothing but the `ret`: `uses`
+/// are the names read, [`with_what_they_need`].
+fn made_only_to_be_returned(name: &str, uses: &BTreeSet<String>, defs: &HashMap<String, MicroExpr>, phi_inputs: &HashMap<String, Vec<String>>) -> MadeOnly {
+    let mut out = MadeOnly { any: false, number: false };
+    for (v, over_a_call) in merged_into(name, defs, phi_inputs) {
+        let Some(e) = defs.get(v).filter(|e| !uses.contains(v) && !matches!(e, MicroExpr::Unknown(_))) else { continue };
+        out.any = true;
+        out.number |= !over_a_call && !matches!(e, MicroExpr::Const { .. }) && leaves_a_number(v, defs, phi_inputs);
+    }
+    out
+}
+
+/// `names` and every value one of them is made of or merges, `needs` being the vector values
+/// each vector value reads. A sum its loop also stores is needed by the next round, whatever
+/// is returned.
+fn with_what_they_need(mut names: BTreeSet<String>, needs: &HashMap<&str, Vec<&str>>, phi_inputs: &HashMap<String, Vec<String>>) -> BTreeSet<String> {
+    let mut work: Vec<String> = names.iter().cloned().collect();
+    while let Some(v) = work.pop() {
+        let of = needs.get(v.as_str()).into_iter().flatten().copied().chain(phi_inputs.get(&v).into_iter().flatten().map(String::as_str));
+        for i in of {
+            if !names.contains(i) {
+                names.insert(i.to_string());
+                work.push(i.to_string());
             }
         }
     }
-    (retargeted, pair)
+    names
+}
+
+/// The values `name` is one of, back through merges and what is kept over a call, and
+/// whether one was.
+fn merged_into<'a>(name: &'a str, defs: &HashMap<String, MicroExpr>, phi_inputs: &'a HashMap<String, Vec<String>>) -> Vec<(&'a str, bool)> {
+    let (mut seen, mut work, mut out) = (BTreeSet::new(), vec![(name, false)], Vec::new());
+    while let Some((v, over)) = work.pop() {
+        if !seen.insert((v, over)) {
+            continue;
+        }
+        match phi_inputs.get(v).map(Vec::as_slice) {
+            Some(inputs) => {
+                let over = over || matches!(defs.get(v), Some(MicroExpr::Var(_)));
+                work.extend(inputs.iter().map(|i| (i.as_str(), over)));
+            }
+            None => out.push((v, over)),
+        }
+    }
+    out
+}
+
+/// Whether what `name` holds may be one number, on some way: made in one lane, or loaded no
+/// wider than one. Sixteen bytes copied through the register are none.
+fn leaves_a_number(name: &str, defs: &HashMap<String, MicroExpr>, phi_inputs: &HashMap<String, Vec<String>>) -> bool {
+    let (mut seen, mut work) = (BTreeSet::new(), vec![name]);
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match (phi_inputs.get(v), defs.get(v)) {
+            (Some(inputs), _) => work.extend(inputs.iter().map(String::as_str)),
+            (None, Some(MicroExpr::Load { bits, .. } | MicroExpr::Cast { bits, .. })) if *bits <= 64 => return true,
+            (None, Some(e @ MicroExpr::Call { target: CallTarget::Intrinsic(f), .. })) if n0xis_arch::lane_merge(e).is_some() || n0xis_arch::scalar_result(f, false).is_some() => return true,
+            // Moved from another register: of its kind, or the bits of a number made whole.
+            (None, Some(MicroExpr::Var(from))) if in_a_vector(from) => work.push(from),
+            (None, Some(MicroExpr::Var(_))) => return true,
+            // The sign taken off or turned: bits of the whole register.
+            (None, Some(e @ MicroExpr::Binary(..))) => crate::optimize::walk_expr_vars(e, &mut |r| work.extend(in_a_vector(r).then_some(r))),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The condition of a block the dominator walk never reached: the target of an indirect
@@ -1415,7 +1585,7 @@ pub(crate) fn raw_flow(blocks: &[SsaBlock], stack_pointer: Option<&'static str>,
         unwinds: stack_pointer.is_some_and(|sp| at.iter().any(|(v, off)| ssa_root(v) == sp && *off > i128::from(word_bytes.unwrap_or(8)))),
         pointed: stack_pointer.map(|sp| pointed_offsets(blocks, &at, sp)).unwrap_or_default(),
     };
-    RawFlow { moved, saved, stored_at, stored_part, returns: ReturnEvidence::default(), frame, slots, floats_passed: Vec::new(), own: None, float_at_ret: Vec::new() }
+    RawFlow { moved, saved, stored_at, stored_part, returns: ReturnEvidence::default(), frame, slots, floats_passed: Vec::new(), own: None, float_at_ret: Vec::new(), number_read_too: false }
 }
 
 /// See [`ReturnEvidence`]. `ret_reg` is the convention's integer return register: its
@@ -2328,11 +2498,13 @@ fn build_ssa(
         })
         .collect();
 
-    let (float_return, float_return_pair) = retarget_float_returns(&mut blocks, &ret_sites, &defs, arch.stack_pointer(), arch.pointer_size());
+    crate::merged_flags::answer_where_nothing_wrote(&mut blocks, arch, &defs);
+    let Retargeted { float: float_return, pair: float_return_pair, read_too } = retarget_float_returns(&mut blocks, &ret_sites, &defs, arch.stack_pointer(), arch.pointer_size());
     crate::merged_flags::settle(&mut blocks, arch, &defs);
     test_what_a_loop_counts_to(&mut blocks);
     crate::demand::settle_lanes(&mut blocks, arch.stack_pointer(), crate::demand::Returned::of(float_return, n0xis_arch::Bits::MAX));
     let mut raw_flow = raw_flow(&blocks, arch.stack_pointer(), arch.pointer_size());
+    raw_flow.number_read_too = read_too;
     raw_flow.float_at_ret = ret_sites.into_iter().map(|r| FloatAtRet { block: r.block, version: r.float }).collect();
     SsaArtifact {
         start: cfg.start,

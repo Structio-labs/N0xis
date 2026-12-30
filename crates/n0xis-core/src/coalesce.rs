@@ -366,6 +366,12 @@ pub fn coalesce_vars(blocks: &[SsaBlock], sig: &RecoveredSignature, throwing: &H
             live.remove(&phi.dst);
         }
     }
+    // What the function was entered with it was entered with at once: no line gives any of it
+    // its value, and `return c ? x : y;` made of a branch and a move was `return y;`.
+    let entered: Vec<&String> = live_in.first().into_iter().flatten().filter(|v| crate::ssa::is_entry_version(v)).collect();
+    for (i, a) in entered.iter().enumerate() {
+        entered[i + 1..].iter().for_each(|b| mark(a, b, &mut interference));
+    }
     let interfere = |a: &str, b: &str| -> bool {
         let (x, y) = if a < b { (a, b) } else { (b, a) };
         interference.contains(&(x.to_string(), y.to_string()))

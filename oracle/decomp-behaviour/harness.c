@@ -17,7 +17,8 @@ __attribute__((visibility("default"))) uint64_t emu_ext_const(void) { return 0x0
 
 // Facts about this body, from the generated TU.
 extern uint64_t bh_call(uint64_t *a);
-extern const char *BH_NAME, *BH_KINDS;  // source's argument kinds: v value, n small, b buffer, s string
+extern const char *BH_NAME, *BH_KINDS;  // source's argument kinds: v value (C q bytes and words of one, y Q signed), n small, b buffer, s string, G doubles, H floats; past a `/`
+                                        // those in floating registers, g double and h float; `>` at the end: so is the result
 extern int BH_RET_BITS, BH_RET_SIGNED, BH_VOID;  // the body's declared return
 extern int BH_RET_STR, BH_FP;
 extern int BH_SRC_BITS;                          // the source's return width; 0 = void
@@ -38,16 +39,33 @@ static uint64_t rnd(void) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; retur
 
 #define BUFN 6
 #define BUFSZ 256
+#define FP 3  // floating arguments
 static uint8_t proto[BUFN][BUFSZ], ba[BUFN][BUFSZ], bb[BUFN][BUFSZ];
+
+// A number arithmetic keeps whole or rounds one way: which of two NaNs an operation gives is not asked here.
+static double number(void) {
+    static const double some[] = {0, 1, -1, 0.5, 1.5, -2.75, 3, 9, 1000, 1e10, -1e10, 0.1};
+    return rnd() % 3 ? (double)((int64_t)(rnd() % 4001) - 2000) / 8 : some[rnd() % (sizeof some / sizeof some[0])];
+}
+static uint64_t bits_of(char c) {
+    uint64_t w = 0;
+    double d = number();
+    float f = (float)d;
+    memcpy(&w, c == 'g' ? (void *)&d : (void *)&f, c == 'g' ? 8 : 4);
+    return w;
+}
 
 static void gen_args(int idx, const char *k, uint64_t *v, int *bufslot) {
     // deterministic per input
+    int ints = strcspn(k, "/>");
     for (int i = 0; i < 6; i++) {
         bufslot[i] = -1;
-        char c = k[i] ? k[i] : 'v';
-        if (c == 'v') {
+        char c = i < ints ? k[i] : 'v';
+        if (strchr("vCyqQ", c)) {
             int m = idx < (int)(NVAL * 3) ? 0 : 1;
             v[i] = m == 0 ? VAL[(idx * (i + 1) + i * 3) % NVAL] : (rnd() >> (rnd() % 64));
+            // Clang takes a narrow argument to be extended by the caller, as gcc and clang do it.
+            v[i] = c == 'C' ? (uint8_t)v[i] : c == 'y' ? (uint32_t)(int8_t)v[i] : c == 'q' ? (uint16_t)v[i] : c == 'Q' ? (uint32_t)(int16_t)v[i] : v[i];
         } else if (c == 'n') {
             v[i] = rnd() % 33;
         } else if (c == 'c') {
@@ -70,9 +88,15 @@ static void gen_args(int idx, const char *k, uint64_t *v, int *bufslot) {
                 for (int j = 0; j < 60; j++) { x += rnd() % 7; a[j] = x; }
             } else if (c == 'B') {
                 for (int j = 0; j < BUFSZ; j++) proto[i][j] = (uint8_t)(rnd() % 5);
+            } else if (c == 'G') {
+                for (int j = 0; j < BUFSZ; j += 8) { uint64_t w = bits_of('g'); memcpy(proto[i] + j, &w, 8); }
+            } else if (c == 'H') {
+                for (int j = 0; j < BUFSZ; j += 4) { uint64_t w = bits_of('h'); memcpy(proto[i] + j, &w, 4); }
             }
         }
     }
+    const char *f = k + ints;
+    for (int i = 0; i < FP; i++) v[6 + i] = *f == '/' && f[1 + i] && f[1 + i] != '>' ? bits_of(f[1 + i]) : (f = "", 0);
 }
 
 int main(int argc, char **argv) {
@@ -86,8 +110,11 @@ int main(int argc, char **argv) {
     dladdr(f, &di);
     G_BASE = (uint64_t)di.dli_fbase - 0x40000000ull;  /* the library is linked at this base; a body's literal addresses hold only if it loaded there */
     if (G_BASE) { printf("{\"harness_error\":\"loaded at %p\"}\n", di.dli_fbase); return 2; }
-    typedef uint64_t (*F)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+    // A function reads the registers it takes, whichever they are, and leaves its result in one of two.
+    typedef uint64_t (*F)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double);
+    typedef double (*N)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double);
     F orig = (F)f;
+    N number_of = strchr(BH_KINDS, '>') ? (N)f : 0;
     { static const int sigs[] = {SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGABRT, SIGALRM, SIGTRAP}; for (unsigned q = 0; q < 7; q++) { struct sigaction sa; memset(&sa, 0, sizeof sa); sa.sa_handler = on_sig; sa.sa_flags = SA_NODEFER; sigaction(sigs[q], &sa, 0); } }
     // canary in the fake TLS block
     memset(bh_fs, 0x5a, sizeof bh_fs);
@@ -100,18 +127,21 @@ int main(int argc, char **argv) {
     int lowbits = w < src ? w : src;
     uint64_t lmask = lowbits >= 64 ? ~0ull : lowbits == 0 ? 0 : (1ull << lowbits) - 1;
     for (int i = 0; i < inputs; i++) {
-        uint64_t a[6], ca[6], cb[6];
+        uint64_t a[6 + FP], ca[6 + FP], cb[6 + FP];
+        double x[FP];
         int slot[6];
         gen_args(i, BH_KINDS, a, slot);
         memcpy(ba, proto, sizeof ba);
         memcpy(bb, proto, sizeof bb);
         for (int j = 0; j < 6; j++) { ca[j] = slot[j] >= 0 ? (uint64_t)ba[j] : a[j]; cb[j] = slot[j] >= 0 ? (uint64_t)bb[j] : a[j]; }
+        memcpy(ca + 6, a + 6, sizeof x); memcpy(cb + 6, a + 6, sizeof x); memcpy(x, a + 6, sizeof x);
         struct itimerval t = {{0, 0}, {0, 100000}}, z = {{0, 0}, {0, 0}};
         uint64_t so = 0, ro = 0;
         int sig;
         if ((sig = sigsetjmp(jb, 1))) { orig_crash++; continue; }
         inside = 1; setitimer(ITIMER_REAL, &t, 0);
-        so = orig(ca[0], ca[1], ca[2], ca[3], ca[4], ca[5]);
+        if (number_of) { double d = number_of(ca[0], ca[1], ca[2], ca[3], ca[4], ca[5], x[0], x[1], x[2]); memcpy(&so, &d, 8); }
+        else so = orig(ca[0], ca[1], ca[2], ca[3], ca[4], ca[5], x[0], x[1], x[2]);
         setitimer(ITIMER_REAL, &z, 0); inside = 0;
         // A pointer the original returned into its own buffer is compared as an offset into that buffer: same meaning in the copy.
         int ptr_ret = 0;

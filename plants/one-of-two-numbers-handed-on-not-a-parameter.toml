@@ -1,0 +1,6 @@
+why = "A number chosen by a branch and given to a call was followed through copies only: neither of the two was a parameter."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::floating_values_one_of_which_is_handed_on_are_parameters"
+message = "no value"
+breaks = ["crates/n0xis-core/src/ssa.rs: floats_passed"]

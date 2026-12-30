@@ -209,10 +209,12 @@ fn as_c(name: &str, page: &Page) -> (String, usize) {
         let line = line.split("//").next().expect("a first part");
         if let Some((of, name)) = line.trim().strip_suffix(';').and_then(|l| l.split_once(" local_"))
             && !of.contains(['=', ' '])
+            // `uint8_t local_18[0x10]`: several places of the frame that are one object.
+            && let (name, long) = name.find('[').map_or((name, ""), |i| name.split_at(i))
             && let (sign, digits) = name.strip_prefix("neg_").map_or(('+', name), |below| ('-', below))
             && let Ok(offset) = u32::from_str_radix(digits, 16)
         {
-            out.push_str(&format!("#undef local_{name}\n#define local_{name} (*({of}*)(frame + 256 {sign} {offset}))\n"));
+            out.push_str(&format!("#undef local_{name}\n#define local_{name} (*({of}(*){long})(frame + 256 {sign} {offset}))\n"));
             continue;
         }
         let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';

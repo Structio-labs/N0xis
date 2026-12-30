@@ -1,0 +1,6 @@
+why = "The store may stand in the block of the branch, and the compare in the one before."
+package = "n0xis-core"
+target = "lib"
+test = "merged_flags::tests::what_a_block_between_writes_counts_as_well"
+message = "no `cond.1 = "
+breaks = ["crates/n0xis-core/src/merged_flags.rs: answer_some"]

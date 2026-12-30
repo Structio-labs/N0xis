@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1305,7 +1305,7 @@
+     }
+     let float = ways.iter().any(|w| w.number && !w.wide) || !ways.is_empty() && ways.iter().all(|w| w.number);
+     let mut out = Retargeted { read_too: !float && !ways.is_empty() && ways.iter().all(|w| w.read_too), ..Retargeted::default() };
+-    for w in ways.iter().filter(|w| float && !w.whole_made && !w.a_calls) {
++    for w in ways.iter().filter(|w| w.number) {
+         if let Some(s) = blocks.get_mut(w.site.block).and_then(|b| b.stmts.get_mut(w.site.stmt))
+             && let MicroStmt::Return(Some(_)) = &s.stmt
+         {

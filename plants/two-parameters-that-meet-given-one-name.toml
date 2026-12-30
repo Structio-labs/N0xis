@@ -1,0 +1,6 @@
+why = "What a function is entered with is there at once and no line defines it, so nothing made two parameters interfere: a choice between them by a branch printed as the second, and the condition was gone."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::two_parameters_that_meet_keep_two_names"
+message = "return rdx"
+breaks = ["crates/n0xis-core/src/coalesce.rs: interference"]

@@ -1,0 +1,6 @@
+why = "Each way back was asked by itself which register the result is in: a function gave a double on one and, on another, whatever the integer register was last used for."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_function_returns_in_one_register_on_every_way"
+message = "return rax"
+breaks = ["crates/n0xis-core/src/ssa.rs: retarget_float_returns"]

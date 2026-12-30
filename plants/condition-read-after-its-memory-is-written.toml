@@ -1,0 +1,6 @@
+why = "A compare with memory was written where its branch is, past a store to the same place: the condition read the new value."
+package = "n0xis-core"
+target = "lib"
+test = "merged_flags::tests::a_compare_with_memory_is_worked_out_before_it_is_written"
+message = "no `cond.1 = "
+breaks = ["crates/n0xis-core/src/merged_flags.rs: may_write_over"]

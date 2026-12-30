@@ -73,7 +73,7 @@ static inline uint32_t __cvttss2si32(R128 a){return (uint32_t)_mm_cvttss_si32(_m
 static inline R128 __cvtsd2ss(R128 a){return bh_f2b((float)bh_b2d((uint64_t)a));}
 static inline R128 __cvtss2sd(R128 a){return bh_d2b((double)bh_b2f((uint32_t)a));}
 #define FC(n,e) static inline int n##_sd(R128 a,R128 b){double x=bh_b2d((uint64_t)a),y=bh_b2d((uint64_t)b);return e;} static inline int n##_ss(R128 a,R128 b){float x=bh_b2f((uint32_t)a),y=bh_b2f((uint32_t)b);return e;}
-FC(__fcmp_ule,!(x>y)) FC(__fcmp_ult,!(x>=y)) FC(__fcmp_uno,x!=x||y!=y) FC(__fcmp_ord,x==x&&y==y) FC(__fcmp_oeq,x==y) FC(__fcmp_une,!(x==y)) FC(__fcmp_olt,x<y) FC(__fcmp_ole,x<=y) FC(__fcmp_ogt,x>y) FC(__fcmp_oge,x>=y) FC(__fcmp_one,x<y||x>y) FC(__fcmp_ueq,!(x<y||x>y))
+FC(__fcmp_uge,!(x<y)) FC(__fcmp_ugt,!(x<=y)) FC(__fcmp_ule,!(x>y)) FC(__fcmp_ult,!(x>=y)) FC(__fcmp_uno,x!=x||y!=y) FC(__fcmp_ord,x==x&&y==y) FC(__fcmp_oeq,x==y) FC(__fcmp_une,!(x==y)) FC(__fcmp_olt,x<y) FC(__fcmp_ole,x<=y) FC(__fcmp_ogt,x>y) FC(__fcmp_oge,x>=y) FC(__fcmp_one,x<y||x>y) FC(__fcmp_ueq,!(x<y||x>y))
 #define __double_bits(x) ((uint64_t)(x))
 #define __float_bits(x) ((uint32_t)(x))
 #define __seg_fs(o) ((uint64_t)bh_fs+(uint64_t)(o))
@@ -126,6 +126,8 @@ static inline R128 __pshufd(R128 a,int imm){uint32_t s[4],o[4];memcpy(s,&a,16);f
 PD2(__addpd,+) PD2(__subpd,-) PD2(__mulpd,*) PD2(__divpd,/) PS2(__addps,+) PS2(__subps,-) PS2(__mulps,*) PS2(__divps,/)
 #define PDM(n,e) static inline R128 n(R128 a,R128 b){double x[2],y[2];memcpy(x,&a,16);memcpy(y,&b,16);uint64_t o[2];for(int i=0;i<2;i++){double p=x[i],q=y[i];o[i]=(e)?~0ull:0;}R128 r;memcpy(&r,o,16);return r;}
 PDM(__fcmpmask_olt_pd,p<q) PDM(__fcmpmask_oeq_pd,p==q) PDM(__fcmpmask_ole_pd,p<=q) PDM(__fcmpmask_une_pd,!(p==q))
+#define FM(r) static inline R128 __fcmpmask_##r##_sd(R128 a,R128 b){return bh_lo(a,__fcmp_##r##_sd(a,b)?~0ull:0);} static inline R128 __fcmpmask_##r##_ss(R128 a,R128 b){return (a>>32<<32)|(__fcmp_##r##_ss(a,b)?~0u:0);}
+FM(olt) FM(ole) FM(oeq) FM(une) FM(uno) FM(ord) FM(ult) FM(ule) FM(oge) FM(ogt) FM(uge) FM(ugt)
 ''')
 # What an atomic instruction leaves in memory, of what it held and what the instruction brings: one thread runs a body here.
 A('''

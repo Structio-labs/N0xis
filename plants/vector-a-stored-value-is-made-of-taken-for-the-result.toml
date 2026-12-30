@@ -1,0 +1,6 @@
+why = "A half of a structure read into a vector register to be added to and stored was a float the function returns."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_vector_something_stored_is_made_of_is_no_result"
+message = "float "
+breaks = ["crates/n0xis-core/src/ssa.rs: with_what_they_need"]

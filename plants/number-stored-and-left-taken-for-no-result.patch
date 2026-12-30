@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -291,7 +291,7 @@
+         ssa.raw_flow.returns = return_evidence(&ssa.blocks, result.as_deref(), not_given, word, ctx.arch.stack_pointer().map(|sp| (sp, ctx.arch.pointer_size())));
+         let returns = &mut ssa.raw_flow.returns;
+         // Nothing in the integer register, and in the other a number that may be the result.
+-        returns.value |= ssa.raw_flow.number_read_too && returns.any && returns.calls.is_empty();
++        
+         if returns.any && !returns.only_returned && !ssa.float_return {
+             let frame = || ctx.arch.stack_pointer().map(|sp| frame_offsets(&ssa.blocks, sp, ctx.arch.pointer_size()));
+             returns.floats = floats_left(&ssa.blocks, &ssa.raw_flow.float_at_ret, frame);

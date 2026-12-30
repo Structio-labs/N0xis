@@ -1,5 +1,8 @@
 # ABI, class and question of which every fixture prints right: `measure.py --holds` fails when one no longer does.
 # A line is added when a class becomes right, and none is taken out.
+# Once some were: `win64` free, method, ref and view, the params and return of each, whose fixtures are C++. The names in the
+# COFF symbol table of a MinGW image are read since, and the line of a function under a C++ name is that name, which says no
+# register, as it always was for `sysv` (`decomp.demangled-line` in the ledger). Without names they print as before.
 sysv cmp call
 sysv cmp params
 sysv cmp return
@@ -77,8 +80,6 @@ win64 f64 call
 win64 f64 params
 win64 f64 return
 win64 free call
-win64 free params
-win64 free return
 win64 ind call
 win64 ind params
 win64 int call
@@ -93,7 +94,6 @@ win64 lib params
 win64 meth call
 win64 meth params
 win64 meth return
-win64 method params
 win64 mix call
 win64 mix params
 win64 mix return
@@ -104,8 +104,6 @@ win64 pass call
 win64 pass params
 win64 pass return
 win64 ref call
-win64 ref params
-win64 ref return
 win64 retf call
 win64 retf params
 win64 sr call
@@ -122,8 +120,6 @@ win64 sv return
 win64 var params
 win64 var return
 win64 view call
-win64 view params
-win64 view return
 win64 virt params
 win64 void call
 win64 void params

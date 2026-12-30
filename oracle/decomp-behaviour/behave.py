@@ -2,7 +2,7 @@
 """Behaviour: each body the engine prints, compiled with one prelude, run against the original on generated inputs.
 
 Usage: behave.py ENGINE OUTDIR [--only SET]
-`--only muldiv` (or `callargs`, `atomics`, `lanes`, `shapes`, `alloca`, `apart`, `copies`) runs one set outside the default run instead (`ONLY` below).
+`--only muldiv` (or `callargs`, `atomics`, `lanes`, `shapes`, `alloca`, `apart`, `copies`, `ways`) runs one set outside the default run instead (`ONLY` below).
 Builds the libraries, asks ENGINE for every function of each (`function discover`, then one `decomp pseudo` per start,
 each under `ulimit -v 4194304` in a project of its own), and prints the counts per set. Everything goes under OUTDIR:
 results.json, functions.tsv (one line per function per build, what `report.py` reads), lib/, bodies/, runs/.
@@ -19,6 +19,8 @@ Level 1: the same text through one mechanical layer, each rule counted per body:
   neg_hex  -0xN is a negative number (in C a hex literal may be unsigned first)
   rel      a relational is signed unless marked /*u*/: spelled in C at the first operand's width, however deep it is
            nested; == and != against an operand cast narrow compare at that width too
+  number_rel a relational with a floating number on a side compares numbers: a floating literal, a `double` parameter, what an
+           operation on numbers gives, a name of a floating register
   callee   a callee is bound by address in the image; imports by name
   untyped_ptr `struct_x_0 *x` with no printed definition: x points at 24 bytes, and a step from it goes that far, as C has it;
            x->field_0xN reads 64 bits, N bytes from x
@@ -56,8 +58,9 @@ HELD = {  # kinds, source return bits (0 void), returns a string
     "cp_one_of_each": ("bB", 64), "cp_put_each": ("bv", 64), "cp_taken": ("Bn", 64), "cp_taken_wide": ("B", 64), "cp_hinted": ("bn", 64),
     "al_mix": ("bn", 64), "al_fill": ("bnv", 0), "al_one": ("n", 64), "al_array": ("n", 64), "al_many_pages": ("n", 64), "al_beside": ("nv", 64), "al_two": ("nn", 64), "al_one_way": ("nv", 64),
     "al_in_a_loop": ("nv", 64), "al_passed_on_the_stack": ("nv", 64), "al_reversed": ("bn", 64), "al_of_known_size": ("nv", 64),
+    "wb_either": ("vvv", 64), "wb_of_three": ("vvn", 64), "wb_either_kept": ("vvb", 64), "wb_nearer": ("vvv", 64), "wb_either_number": ("v/gg>", 64), "wb_either_single": ("v/hh>", 32), "wb_of_three_numbers": ("n/ggg>", 64), "wb_loaded": ("vGb>", 64), "wb_loaded_single": ("vHb>", 32), "wb_capped": ("b/g>", 64), "wb_kept": ("Gv/g>", 64), "wb_kept_twice": ("GGv>", 64), "wb_as_it_came": ("v/g>", 64), "wb_by_case": ("nG/g>", 64), "wb_grown": ("v/g>", 64), "wb_summed": ("Gv>", 64), "wb_largest": ("Gm>", 64), "wb_early": ("Gmb>", 64), "wb_whole": ("vv>", 64), "wb_from_bits": ("vb>", 64), "wb_cut": ("Gv", 64), "wb_counted": ("Gv", 64), "wb_told": ("/gg", 64), "wb_nothing": ("Gv", 0), "wb_nothing_early": ("Gm", 0), "wb_later": ("Gvb", 64),
     "at_xadd8": ("bv", 64), "at_xadd16": ("bv", 64), "at_xadd32": ("bv", 64), "at_xadd64": ("bv", 64), "at_xsub32": ("bv", 64), "at_add_new32": ("bv", 64), "at_add_only32": ("bv", 0), "at_release": ("b", 64), "at_swap8": ("bv", 64), "at_swap32": ("bv", 64), "at_swap64": ("bv", 64), "at_store32": ("bv", 0), "at_store_then_swap": ("bv", 64), "at_cas32": ("bvv", 64), "at_cas64": ("bvv", 64), "at_cas_seen32": ("bvv", 64), "at_cas_found32": ("bv", 64), "at_mul32": ("bv", 64), "at_max64": ("bv", 64), "at_and32": ("bv", 64), "at_or_test64": ("bv", 64), "at_xor8": ("bv", 64), "at_nand16": ("bv", 64)}
-SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c", "shapes": ORACLE + "/shapes.c", "alloca": ORACLE + "/alloca.c", "apart": ORACLE + "/apart.c", "copies": ORACLE + "/copies.c"}
+SRC = {"emu": ORACLE + "/emu.c", "emu_fp": ORACLE + "/emu_fp.c", "emu_calls": ORACLE + "/emu_calls.c", "emu_switch": ORACLE + "/emu_switch.c", "emu_simd": ORACLE + "/emu_simd.c", "heldout": HERE + "/heldout.c", "muldiv": ORACLE + "/muldiv.c", "callargs": ORACLE + "/call-args/call_args.c", "atomics": ORACLE + "/atomics.c", "lanes": ORACLE + "/lanes.c", "shapes": ORACLE + "/shapes.c", "alloca": ORACLE + "/alloca.c", "apart": ORACLE + "/apart.c", "copies": ORACLE + "/copies.c", "ways": ORACLE + "/ways_back.c"}
 LIBS = [("emu", "gcc", "-O1"), ("emu_fp", "gcc", "-O1"), ("emu_calls", "gcc", "-O1"), ("emu_switch", "gcc", "-O1"), ("emu_simd", "gcc", "-O1"),
         ("emu", "gcc", "-O2"), ("emu_fp", "gcc", "-O2"), ("emu_calls", "gcc", "-O2"), ("emu_switch", "gcc", "-O2"), ("emu_simd", "gcc", "-O2"),
         ("heldout", "gcc", "-O1"), ("heldout", "gcc", "-O2"), ("heldout", "clang", "-O2"), ("emu", "clang", "-O2"), ("emu_switch", "clang", "-O2"), ("emu_calls", "clang", "-O2")]
@@ -70,6 +73,8 @@ ONLY["alloca"] = [("alloca", c, o + p) for c in ("gcc", "clang") for o in ("-O0"
 ONLY["apart"] = [("apart", c, o) for c in ("gcc", "clang") for o in ("-O2", "-O3")]
 # When a compiler fills and copies by string instructions is its own choice by size and level, and an option of gcc.
 ONLY["copies"] = [("copies", "gcc", "-Os"), ("copies", "gcc", "-O2 -mstringop-strategy=rep_byte"), ("copies", "gcc", "-O2 -mstringop-strategy=rep_8byte"), ("copies", "clang", "-Os -mno-avx")]
+# Whether one of two values is chosen by a branch or without one is the compiler's choice by level, and an option of gcc.
+ONLY["ways"] = [("ways", "gcc", o) for o in ("-O1", "-O2", "-Os", "-O1 -fno-if-conversion -fno-if-conversion2 -fno-tree-loop-if-convert")] + [("ways", "clang", o) for o in ("-O1", "-O2", "-Os")]
 
 def libname(s, c, o):
     return f"{s}.{c}{o}".replace(" ", "")
@@ -144,13 +149,18 @@ def slot_of(pname, pos):
 
 def wrapper(sig, kinds, src_bits):
     ret, name, params, _ = sig
-    args = []
-    for pos, (ty, pn) in enumerate(params):
-        s = slot_of(pn, pos)
-        v = f"a[{s}]" if s < 6 else "0x5a5a5a5a"
+    args, ints, numbers = [], 0, 0
+    for ty, pn in params:
         t = re.sub(r"\bconst\b", "", ty).strip()
-        if pn.startswith("xmm"):
-            v = "0"
+        if pn.startswith("xmm") or t in ("double", "float"):
+            # Past the six of whole numbers stand those of the floating registers.
+            at = int(pn[3:]) if re.fullmatch(r"xmm\d+", pn) else numbers
+            numbers += 1
+            v = f"a[{6 + at}]" if at < 3 else "0"
+        else:
+            s = slot_of(pn, ints)
+            ints += 1
+            v = f"a[{s}]" if s < 6 else "0x5a5a5a5a"
         if t == "double":
             args.append(f"bh_b2d({v})")
         elif t == "float":
@@ -368,8 +378,52 @@ def depth0(pattern, text):
     return None
 
 
-def spell_group(inner, rules):
+COMPUTES = r"__v?(?:(?:add|sub|mul|div|min|max|sqrt|round)s|cvt\w+?2s)([sd])\("
+FLOAT_RELATIONS = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge", "==": "oeq", "!=": "une"}
+
+
+def numbers_named(head, body):
+    """The names that hold a floating number, and its width where the text says one: a parameter by its type, a variable by
+    what is computed into it, any other `xmm` one by its name alone."""
+    out = {m[2]: 64 if m[1] == "double" else 32 for m in re.finditer(r"\b(double|float)\s+(\w+)", head.partition("(")[2])}
+    for m in re.finditer(rf"\b([A-Za-z_]\w*) = {COMPUTES}", body):
+        out[m[1]] = 64 if m[2] == "d" else 32
+    for m in re.finditer(r"\b(xmm\w+) = \*\(uint(32|64)_t\*\)", body):
+        out.setdefault(m[1], int(m[2]))
+    return out
+
+
+def number_width(e, numbers):
+    """64 or 32 for an operand that is a floating number of that width, 0 for one of a width it does not say, None for no number."""
+    while e.startswith("(") and e.endswith(")") and depth0(re.compile(r"\)$"), e[1:]) is None and e.count("(") == e.count(")"):
+        e = e[1:-1].strip()
+    if e in numbers:
+        return numbers[e]
+    if re.fullmatch(r"xmm\w+", e):
+        return 0
+    if e.startswith(("bh_d2b(", "bh_f2b(")):
+        return 64 if e[3] == "d" else 32
+    m = re.match(COMPUTES, e)
+    return None if not m else 64 if m[1] == "d" else 32
+
+
+def float_relation(a, op, b, numbers, rules):
+    """`xmm0 > 1.0` compares numbers and not the bits this layer holds them in. None where neither side is one."""
+    widths = [number_width(e, numbers) for e in (a, b)]
+    if widths == [None, None]:
+        return None
+    said = [w for w in widths if w] or [32 if "*(uint32_t*)" in a + b else 64]
+    rules.add("number_rel")
+    return f"__fcmp_{FLOAT_RELATIONS[op]}_{'sd' if said[0] == 64 else 'ss'}({a}, {b})"
+
+
+def spell_group(inner, rules, numbers={}):
     """One parenthesised group whose own groups are done: a relational at its top spelled in C."""
+    m = depth0(REL, inner) or depth0(EQ, inner)
+    if m and "/*u*/" not in inner[m.end():]:
+        told = float_relation(inner[:m.start()].strip(), m[1], inner[m.end():].strip(), numbers, rules)
+        if told:
+            return told
     m = depth0(REL, inner)
     if m:
         a, b = inner[:m.start()].strip(), inner[m.end():].strip()
@@ -392,7 +446,7 @@ def spell_group(inner, rules):
     return inner
 
 
-def signed_rel(text, rules):
+def signed_rel(text, rules, numbers={}):
     """The engine marks an unsigned relational with /*u*/ and leaves a signed one unmarked (its binary expressions are always parenthesised).
     Spell that in C, at the width of the first operand's cast, else 64; a literal takes the same cast. Innermost first, so that a
     relational inside another's operand is reached too."""
@@ -409,7 +463,7 @@ def signed_rel(text, rules):
             if ch == "(":
                 stack.append("")
             elif ch == ")" and len(stack) > 1:
-                done = spell_group(stack.pop(), rules)
+                done = spell_group(stack.pop(), rules, numbers)
                 stack[-1] += "(" + done + ")"
             else:
                 stack[-1] += ch
@@ -467,7 +521,7 @@ def layer(text, sig, rules):
     h2 = re.sub(r"^\s*/\*unknown\*/\s*", "uint64_t ", h2)
     if h2 != head:
         rules.add("bits")
-    rest = signed_rel(rest, rules)
+    rest = signed_rel(rest, rules, numbers_named(head, rest))
     # A floating parameter is its register, which every operation in the body takes as bits.
     h2 = re.sub(r"\b(?:double|float)\s+(xmm\d+)\b", r"bh_u128 \1", h2)
     h2 = words_on_the_stack(h2)
@@ -671,7 +725,9 @@ def one_source(job):
     os.makedirs(wd, exist_ok=True)
     p = f"{wd}/b.c"
     src = open(srcpath).read()
-    open(p, "w").write(f'#include "{srcpath}"\nextern uint64_t G_BASE;\n' + wrapper(sig, kinds, bits))
+    # The two of the prelude that the wrapper uses, and no more of it: the source declares names of its own.
+    bits_of = "".join(f"static inline {t} bh_b2{k}({u} b){{{t} v;__builtin_memcpy(&v,&b,sizeof v);return v;}}\nstatic inline {u} bh_{k}2b({t} v){{{u} b;__builtin_memcpy(&b,&v,sizeof v);return b;}}\n" for t, k, u in (("double", "d", "uint64_t"), ("float", "f", "uint32_t")))
+    open(p, "w").write(f'#include "{srcpath}"\nextern uint64_t G_BASE;\n{bits_of}' + wrapper(sig, kinds, bits))
     r = gcc(["-std=gnu11", "-O0", "-w", "-fwrapv", "-fno-strict-aliasing", "-fpermissive", "-c", p, "-o", p + ".o"])
     res = {"lib": lib, "fn": fn, "tool": "source", "rules": [], "level0": r.returncode == 0, "level1": r.returncode == 0, "sig": ""}
     if r.returncode:
@@ -742,7 +798,7 @@ def jobs(outdir, discovered):
         for fn, sig in source_fns(SRC[s]).items():
             # Without its row a function that takes a buffer is called with numbers: the
             # source and any printed body fail alike, and that counts as the same.
-            if s in ("atomics", "lanes", "shapes", "alloca", "apart", "copies") and fn not in HELD:
+            if s in ("atomics", "lanes", "shapes", "alloca", "apart", "copies", "ways") and fn not in HELD:
                 sys.exit(f"{fn}: no row in HELD says what it takes")
             kinds, bits = HELD.get(fn, ("v" * 4, 64))
             js.append(("SRC", lib, fn, sig, SRC[s], kinds, bits, so, f"{outdir}/runs/source/{lib}/{fn}"))

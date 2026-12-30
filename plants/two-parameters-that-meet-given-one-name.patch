@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/coalesce.rs
++++ b/crates/n0xis-core/src/coalesce.rs
+@@ -370,7 +370,7 @@
+     // its value, and `return c ? x : y;` made of a branch and a move was `return y;`.
+     let entered: Vec<&String> = live_in.first().into_iter().flatten().filter(|v| crate::ssa::is_entry_version(v)).collect();
+     for (i, a) in entered.iter().enumerate() {
+-        entered[i + 1..].iter().for_each(|b| mark(a, b, &mut interference));
++        let _ = (i, a);
+     }
+     let interfere = |a: &str, b: &str| -> bool {
+         let (x, y) = if a < b { (a, b) } else { (b, a) };

@@ -1491,6 +1491,97 @@ mod tests {
         }
     }
 
+    /// `x = p[0]; *q = x;` on one way back and `x = p[1];` on the other, `x` returned past the
+    /// check of the guard: the first is read, the second is made for the caller alone. Asked of
+    /// every way it was a number something reads, and the function `void`.
+    #[test]
+    fn a_number_made_only_to_be_returned_on_one_way_is_the_result_of_all() {
+        // sub rsp,0x18; mov rax,fs:0x28; mov [rsp+8],rax; test rdi,rdi; je 1f;
+        // movsd xmm0,[rsi]; cvttsd2si rcx,xmm0; mov [rdi],rcx; jmp 2f; 1: movsd xmm0,[rsi+8];
+        // 2: mov rax,fs:0x28; cmp rax,[rsp+8]; jne 3f; add rsp,0x18; ret; 3: ud2
+        let mut f = vec![0x48, 0x83, 0xec, 0x18, 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x89, 0x44, 0x24, 0x08, 0x48, 0x85, 0xff, 0x74, 0x0e];
+        f.extend([0xf2, 0x0f, 0x10, 0x06, 0xf2, 0x48, 0x0f, 0x2c, 0xc8, 0x48, 0x89, 0x0f, 0xeb, 0x05, 0xf2, 0x0f, 0x10, 0x46, 0x08]);
+        f.extend([0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x3b, 0x44, 0x24, 0x08, 0x75, 0x05, 0x48, 0x83, 0xc4, 0x18, 0xc3, 0x0f, 0x0b]);
+        let said = printed("sysv", &f, &[0xc3], F);
+        let text = said.pseudo.join("\n");
+        assert!(said.signature.starts_with("double ") && text.contains("v1 = *(uint64_t*)rsi;") && text.contains("return v1;"), "{text}");
+    }
+
+    /// The same with a `ret` for each: `rax` holds what the first was made of, and was what the
+    /// function returned there, a `double` on one way and an integer on the other.
+    #[test]
+    fn a_function_returns_in_one_register_on_every_way() {
+        // test rdi,rdi; je 1f; movsd xmm0,[rsi]; cvttsd2si rax,xmm0; mov [rdx],rax; ret; 1: movsd xmm0,[rsi+8]; ret
+        let f = [0x48, 0x85, 0xff, 0x74, 0x0d, 0xf2, 0x0f, 0x10, 0x06, 0xf2, 0x48, 0x0f, 0x2c, 0xc0, 0x48, 0x89, 0x02, 0xc3, 0xf2, 0x0f, 0x10, 0x46, 0x08, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F);
+        let text = said.pseudo.join("\n");
+        assert!(said.signature.starts_with("double ") && text.contains("return xmm0.1;") && !text.contains("return rax"), "{text}");
+    }
+
+    /// `while (n--) x *= x; return x;` gives what it was given where `n` is 0, and it was `void`:
+    /// a number was looked for that the function makes on every way.
+    #[test]
+    fn a_number_given_back_as_it_came_on_one_way_is_the_result_too() {
+        // test rdi,rdi; je 2f; 1: mulsd xmm0,xmm0; lea rax,[rdi-1]; mov rdi,rax; test rax,rax; jne 1b; 2: ret
+        let f = [0x48, 0x85, 0xff, 0x74, 0x10, 0xf2, 0x0f, 0x59, 0xc0, 0x48, 0x8d, 0x47, 0xff, 0x48, 0x89, 0xc7, 0x48, 0x85, 0xc0, 0x75, 0xf0, 0xc3];
+        let said = printed("sysv", &f, &[0xc3], F);
+        let text = said.pseudo.join("\n");
+        assert!(said.signature.starts_with("double ") && text.contains("return xmm0;"), "{text}");
+    }
+
+    /// `return c ? a : b;` made of a branch and a move: both are there from the start, and one
+    /// name for the two left `return b;`.
+    #[test]
+    fn two_parameters_that_meet_keep_two_names() {
+        // test rdi,rdi; je 1f; mov rdx,rsi; 1: mov rax,rdx; ret
+        let f = [0x48, 0x85, 0xff, 0x74, 0x03, 0x48, 0x89, 0xf2, 0x48, 0x89, 0xd0, 0xc3];
+        let text = printed("sysv", &f, &[0xc3], F).pseudo.join("\n");
+        assert!(text.contains("if ((rdi == 0x0))") && text.contains("= rsi;") && text.contains("= rdx;"), "{text}");
+    }
+
+    /// `*p = q[0];` and `return *p = q[0];` are the same bytes where the number is a `double`,
+    /// and it is left open. Sixteen bytes copied through the register are no number.
+    #[test]
+    fn a_number_stored_and_left_in_its_register_may_be_the_result() {
+        // <load>; <store>; mov rax,[rsp-8]; sub rax,fs:0x28; jne 1f; ret; 1: ud2
+        let past = |copy: &[u8]| {
+            let mut f = copy.to_vec();
+            f.extend([0x48, 0x8b, 0x44, 0x24, 0xf8, 0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0, 0x75, 0x01, 0xc3, 0x0f, 0x0b]);
+            printed("sysv", &f, &[0xc3], F).signature
+        };
+        let number = past(&[0xf2, 0x0f, 0x10, 0x06, 0xf2, 0x0f, 0x11, 0x07]); // movsd xmm0,[rsi]; movsd [rdi],xmm0
+        assert!(number.starts_with("/*unknown*/ "), "{number}");
+        let bytes = past(&[0x0f, 0x10, 0x06, 0x0f, 0x11, 0x07]); // movups xmm0,[rsi]; movups [rdi],xmm0
+        assert!(bytes.starts_with("void "), "{bytes}");
+    }
+
+    /// What something stored is made of was made for that. `f->n += k;` on two halves at once,
+    /// `movd xmm0,[rdi]; paddw xmm1,xmm0; movd [rdi],xmm1`, returned a `float`, and so did a
+    /// function that reads sixteen bytes into the register on a way that needs them no more.
+    #[test]
+    fn a_vector_something_stored_is_made_of_is_no_result() {
+        // test rdi,rdi; je 1f; movd xmm0,[rdi]; movd xmm1,[rsi]; paddw xmm1,xmm0; movd [rdi],xmm1; 1: ret
+        let halves = [0x48, 0x85, 0xff, 0x74, 0x10, 0x66, 0x0f, 0x6e, 0x07, 0x66, 0x0f, 0x6e, 0x0e, 0x66, 0x0f, 0xfd, 0xc8, 0x66, 0x0f, 0x7e, 0x0f, 0xc3];
+        let said = printed("sysv", &halves, &[0xc3], F).signature;
+        assert!(said.starts_with("void "), "{said}");
+        // movdqu xmm0,[rsi]; test rdi,rdi; je 1f; movups [rdi],xmm0; ret; 1: movdqu xmm0,[rsi+0x10]; ret
+        let sixteen = [0xf3, 0x0f, 0x6f, 0x06, 0x48, 0x85, 0xff, 0x74, 0x04, 0x0f, 0x11, 0x07, 0xc3, 0xf3, 0x0f, 0x6f, 0x46, 0x10, 0xc3];
+        let said = printed("sysv", &sixteen, &[0xc3], F).signature;
+        assert!(said.starts_with("void "), "{said}");
+    }
+
+    /// A sum its loop stores on each round, `p[i] = s += q[i];`, stands in the register at the
+    /// end, returned or not: the bytes are the same. It was a `double` for certain.
+    #[test]
+    fn a_sum_its_loop_stores_may_be_the_result() {
+        // xorpd xmm0,xmm0; 1: movapd xmm1,xmm0; addsd xmm1,[rsi]; movsd [rdi],xmm1; add rdi,8; add rsi,8;
+        // movapd xmm0,xmm1; cmp rdi,rdx; jne 1b; ret
+        let mut f = vec![0x66, 0x0f, 0x57, 0xc0, 0x66, 0x0f, 0x28, 0xc8, 0xf2, 0x0f, 0x58, 0x0e, 0xf2, 0x0f, 0x11, 0x0f, 0x48, 0x83, 0xc7, 0x08, 0x48, 0x83, 0xc6, 0x08];
+        f.extend([0x66, 0x0f, 0x28, 0xc1, 0x48, 0x39, 0xd7, 0x75, 0xe3, 0xc3]);
+        let said = printed("sysv", &f, &[0xc3], F).signature;
+        assert!(said.starts_with("/*unknown*/ "), "{said}");
+    }
+
     /// `return a - counter;` with `counter` a variable of the thread is no check of the guard,
     /// which is at one place there: it was `void`.
     #[test]
@@ -1889,6 +1980,26 @@ mod tests {
         let passes = printed("sysv", &f, &g, F);
         assert!(passes.signature.contains("(double xmm0, double xmm1)"), "{}", passes.signature);
         assert!(passes.pseudo.join("\n").contains("(xmm1, xmm0)"), "{}", passes.pseudo.join("\n"));
+    }
+
+    /// `return g(c ? a : b);` with a branch: neither was a parameter, and the call was given
+    /// `/*no value on any path*/`.
+    #[test]
+    fn floating_values_one_of_which_is_handed_on_are_parameters() {
+        let g = [0xf2, 0x0f, 0x58, 0xc0, 0xc3]; // addsd xmm0,xmm0; ret
+        // test rdi,rdi; je 1f; <then>; 1: movapd xmm0,xmm1; jmp g
+        let one_of = |then: &[u8]| {
+            let mut f = vec![0x48, 0x85, 0xff, 0x74, then.len() as u8];
+            f.extend(then);
+            f.extend([0x66, 0x0f, 0x28, 0xc1, 0xe9]);
+            f.extend((G as i32 - (F as i32 + f.len() as i32 + 4)).to_le_bytes());
+            printed("sysv", &f, &g, F)
+        };
+        let two = one_of(&[0x66, 0x0f, 0x28, 0xc8]); // movapd xmm1,xmm0
+        let text = two.pseudo.join("\n");
+        assert!(two.signature.contains("double xmm0, double xmm1)") && !text.contains("no value"), "{text}");
+        let zero = one_of(&[0x66, 0x0f, 0x57, 0xc9]); // xorpd xmm1,xmm1
+        assert!(zero.signature.contains("double xmm1)"), "{}", zero.signature);
     }
 
     /// What a name gives: the integer registers read for certain, the ones that may be,

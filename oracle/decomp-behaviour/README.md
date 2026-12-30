@@ -22,6 +22,13 @@ untyped `*x` as 64 bits, binds callees by address, spells signed relationals. Th
 it decides things a person reading the body would have to guess, and it was grown by reading failures. A body
 that is "same" behaves like the source *under that reading*. `compiles-as-printed` is the prelude alone.
 
+A comparison with a floating side compares numbers, not the bits that hold them, and a floating argument or result goes in
+the register the convention gives it.
+
+`--only NAME` runs one set of functions written for one question: `atomics`, `lanes`, `shapes`, `alloca`, `apart`, `copies`,
+`ways` (which register a function returns in, on each way back). Each is one author's, written with the question in mind, and
+was read while the engine was mended: it shows that a fault is gone, not how often there is one.
+
 `check_layer.py` holds each rule and each operation of the prelude against an answer worked out by hand. The
 original is loaded so that it binds its own symbols first: the executable exports the body under test under the same name, and
 a self-recursive export called through its PLT ran that body, inside what was recorded as the source's answer.
@@ -34,6 +41,15 @@ The source runs through the same harness as a calibration and must score full ma
 6 NaN-payload differences (operand order at -O0) and `emu_sub32_branch` on clang, where the source's signed
 overflow is undefined and `-fwrapv` and clang's -O2 read it differently. `calibrate.py OUTDIR` plants a mistake
 in bodies that pass (a constant +1, a branch removed, a loop removed), 30 of each; the score must fall.
+
+## Functions nobody has read
+
+    python3 oracle/decomp-behaviour/generate.py ENGINE OUTDIR SEED [COUNT] [--builds gcc-O2,clang-Os]
+
+Draws C at random from a seed (parameters of each width, floating numbers, buffers, branches, loops, `switch`, several ways
+back, calls inside the file) and measures it like the rest. The first run of a seed is a number for code nobody chose; once a
+failure of it has been read, the seed is spent, and the next number wants another. What it draws is not what people write: it
+says nothing about how often a fault is met in real programs, and what the generator has no form for it cannot find.
 
 The held-out set is 41 small functions by one author. It separates a defect from no defect; it does not give a
 rate for real code. A fix judged on it alone is tuning, since it can be read; each class also has a counter

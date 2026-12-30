@@ -227,7 +227,10 @@ fn as_c(body: &[String]) -> String {
             && let Some(at) = slot.strip_prefix("local_")
         {
             let (sign, at) = at.strip_prefix("neg_").map_or(("+", at), |at| ("-", at));
-            slots += &format!("#define {slot} (*({ty}*)(frame + 0x1000 {sign} 0x{at}))\n");
+            // `uint8_t local_18[0x10]`: several places of the frame that are one object.
+            let (at, long) = at.find('[').map_or((at, ""), |i| at.split_at(i));
+            let slot = slot.trim_end_matches(long);
+            slots += &format!("#define {slot} (*({ty}(*){long})(frame + 0x1000 {sign} 0x{at}))\n");
         } else {
             code += &line_in_c(line);
             code.push('\n');

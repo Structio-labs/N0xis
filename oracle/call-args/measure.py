@@ -251,10 +251,11 @@ def marked(arg):
 
 def viewed(e, before):
     """A word of a `string_view` a call above built in the frame: its length is the first word and its pointer the second."""
-    m = re.fullmatch(r"local_(neg_)?([0-9a-f]+)", e)
+    # By itself, or as so many bytes into a larger variable: `*(uint64_t*)&local_20[0x8]`.
+    m = re.fullmatch(r"(?:\*\(uint64_t\*\)&)?local_(neg_)?([0-9a-f]+)(?:\[0x([0-9a-f]+)\])?", e)
     if not m:
         return e
-    at = int(m[2], 16) * (-1 if m[1] else 1)
+    at = int(m[2], 16) * (-1 if m[1] else 1) + int(m[3] or "0", 16)
     for sign, off, pointer, length in reversed(re.findall(r"basic_string_view\(char const\*, unsigned long\)\(&local_(neg_)?([0-9a-f]+), ([^,()]+), ([^,()]+)\);", before)):
         word = at - int(off, 16) * (-1 if sign else 1)
         if word in (0, 8):

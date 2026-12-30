@@ -11,10 +11,14 @@
 //!
 //! Where one of the paths leaves flags nothing here reads (a call, the caller's own), the
 //! condition stays unknown and says so.
+//!
+//! And what it asks of one compare with memory that is written before the branch: `cmp
+//! dword [rdi],5; mov dword [rdi],7; je x`. Written where the branch is, the condition would
+//! read the seven. It is worked out after the compare in the same way.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use n0xis_arch::{Arch, MicroExpr, MicroStmt};
+use n0xis_arch::{Arch, BinOp, Bits, MicroExpr, MicroStmt, FLAGS_VAR};
 
 use crate::ssa::{Phi, PhiInput, SsaBlock, SsaStmt};
 
@@ -22,13 +26,166 @@ use crate::ssa::{Phi, PhiInput, SsaBlock, SsaStmt};
 const CONDITION_VAR: &str = "cond";
 
 /// The condition `jcc` of the flags `value`, where that is what `flags` holds. Of a merge it
-/// is only asked for here, and [`settle`] answers when the blocks are whole.
+/// is only asked for here, and [`settle`] answers when the blocks are whole; of a compare
+/// that reads memory likewise, and [`answer_where_nothing_wrote`] before that.
 pub(crate) fn condition(arch: &dyn Arch, jcc: &str, flags: Option<&String>, defs: &HashMap<String, MicroExpr>) -> MicroExpr {
     let unknown = MicroExpr::Unknown("no-flags-reached".to_string());
     let value = flags.and_then(|n| defs.get(n)).unwrap_or(&unknown);
+    let asked_of = |name: &String| MicroExpr::Unknown(format!("cond({jcc})@{name}"));
     match (arch.branch_condition(jcc, value), value, flags) {
-        (MicroExpr::Unknown(_), MicroExpr::Unknown(v), Some(name)) if v.starts_with("phi(") => MicroExpr::Unknown(format!("cond({jcc})@{name}")),
+        (MicroExpr::Unknown(_), MicroExpr::Unknown(v), Some(name)) if v.starts_with("phi(") => asked_of(name),
+        (said, _, Some(name)) if is_whole(&said) && !loads(&said).is_empty() => asked_of(name),
         (said, ..) => said,
+    }
+}
+
+/// Whether nothing in a condition is left unsaid, but for a question that is asked.
+fn is_whole(e: &MicroExpr) -> bool {
+    let mut whole = true;
+    each(e, &mut |e| whole &= asked(e).is_some() || !matches!(e, MicroExpr::Unknown(_) | MicroExpr::OpaqueFlags { .. }));
+    whole
+}
+
+/// What `e` reads of memory: each address, and how many bits there.
+fn loads(e: &MicroExpr) -> Vec<(&MicroExpr, Bits)> {
+    let mut out = Vec::new();
+    each(e, &mut |e| {
+        if let MicroExpr::Load { addr, bits, .. } = e {
+            out.push((&**addr, *bits));
+        }
+    });
+    out
+}
+
+/// Whether two accesses are shown to share no byte: a constant apart from one version of a
+/// register, or both at fixed addresses.
+fn apart((a, a_bits): (&MicroExpr, Bits), (b, b_bits): (&MicroExpr, Bits)) -> bool {
+    fn place(e: &MicroExpr) -> Option<(Option<&str>, i128)> {
+        match e {
+            MicroExpr::Var(v) => Some((Some(v), 0)),
+            MicroExpr::Const { value, .. } => Some((None, *value)),
+            MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) => {
+                let (MicroExpr::Const { value, .. }, (base, off)) = (&**r, place(l)?) else { return None };
+                Some((base, if *op == BinOp::Add { off + value } else { off - value }))
+            }
+            _ => None,
+        }
+    }
+    let bytes = |bits: Bits| i128::from(bits.div_ceil(8));
+    matches!((place(a), place(b)), (Some((of, x)), Some((also, y))) if of == also && !crate::frame::overlap(x, bytes(a_bits), y, bytes(b_bits)))
+}
+
+/// Whether `stmt` may write where one of `read` is.
+fn may_write_over(stmt: &MicroStmt, read: &[(&MicroExpr, Bits)]) -> bool {
+    match stmt {
+        MicroStmt::Store { addr, bits, .. } => !read.iter().all(|r| apart(*r, (addr, *bits))),
+        MicroStmt::Call { target, .. } => !target.is_a_hint(),
+        MicroStmt::Unlifted { mem, .. } => mem.may_write(),
+        MicroStmt::Assign { .. } | MicroStmt::Return(_) | MicroStmt::Nop => false,
+    }
+}
+
+/// A reader of a condition: the block, the statement there or, past the last, its branch, and
+/// what it asks.
+type Reader = (usize, usize, String, String);
+
+/// Writes the condition of a compare that reads memory where it is asked for, if nothing on
+/// the way there may have written what the compare read. The others stay for [`settle`].
+pub(crate) fn answer_where_nothing_wrote(blocks: &mut [SsaBlock], arch: &dyn Arch, defs: &HashMap<String, MicroExpr>) {
+    // An answer may hold a question of its own, asked of an earlier compare.
+    while answer_some(blocks, arch, defs) {}
+}
+
+fn answer_some(blocks: &mut [SsaBlock], arch: &dyn Arch, defs: &HashMap<String, MicroExpr>) -> bool {
+    let mut readers: Vec<Reader> = Vec::new();
+    let mut set: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (bi, b) in blocks.iter().enumerate() {
+        let mut ask = |at: usize, e: &MicroExpr| {
+            each(e, &mut |e| {
+                if let Some((jcc, flags)) = asked(e).filter(|(_, flags)| !matches!(defs.get(*flags), Some(MicroExpr::Unknown(_)))) {
+                    readers.push((bi, at, jcc.to_string(), flags.to_string()));
+                }
+            });
+        };
+        for (i, s) in b.stmts.iter().enumerate() {
+            crate::optimize::stmt_read_exprs(&s.stmt).for_each(|e| ask(i, e));
+            if let MicroStmt::Assign { dst, .. } = &s.stmt
+                && crate::ssa::ssa_root(dst) == FLAGS_VAR
+            {
+                set.insert(dst, (bi, i));
+            }
+        }
+        b.condition.iter().for_each(|c| ask(b.stmts.len(), c));
+    }
+    if readers.is_empty() {
+        return false;
+    }
+    let mut paths: Option<Paths> = None;
+    let written: BTreeSet<(&str, &str)> = readers
+        .iter()
+        .filter(|(b, at, jcc, flags)| {
+            let (Some(from), Some(value)) = (set.get(flags.as_str()), defs.get(flags)) else { return true };
+            let said = arch.branch_condition(jcc, value);
+            let read = loads(&said);
+            let any = |b: usize, stmts: std::ops::Range<usize>| blocks[b].stmts[stmts].iter().any(|s| may_write_over(&s.stmt, &read));
+            if from.0 == *b && from.1 < *at {
+                return any(*b, from.1 + 1..*at);
+            }
+            let whole = |b: usize| 0..blocks[b].stmts.len();
+            any(from.0, from.1 + 1..blocks[from.0].stmts.len()) || any(*b, 0..*at) || paths.get_or_insert_with(|| Paths::of(blocks)).between(from.0, *b).into_iter().any(|b| any(b, whole(b)))
+        })
+        .map(|(_, _, jcc, flags)| (jcc.as_str(), flags.as_str()))
+        .collect();
+    let answer = |e: MicroExpr| match asked(&e) {
+        Some((jcc, flags)) if !written.contains(&(jcc, flags)) => match defs.get(flags) {
+            Some(value) if !matches!(value, MicroExpr::Unknown(_)) => arch.branch_condition(jcc, value),
+            _ => e,
+        },
+        _ => e,
+    };
+    let mut any = false;
+    for (b, at, ..) in readers.iter().filter(|(_, _, jcc, flags)| !written.contains(&(jcc.as_str(), flags.as_str()))) {
+        any = true;
+        let block = &mut blocks[*b];
+        match block.stmts.get_mut(*at) {
+            Some(s) => s.stmt = crate::optimize::map_stmt_exprs(&s.stmt, &mut |e| answer(e)),
+            None => block.condition = block.condition.take().map(|c| crate::optimize::map_expr(&c, &mut |e| answer(e))),
+        }
+    }
+    any
+}
+
+/// The edges of a function's blocks, both ways.
+struct Paths {
+    next: Vec<Vec<usize>>,
+    before: Vec<Vec<usize>>,
+}
+
+impl Paths {
+    fn of(blocks: &[SsaBlock]) -> Paths {
+        let at: HashMap<u64, usize> = blocks.iter().enumerate().map(|(i, b)| (b.start.0, i)).collect();
+        let next: Vec<Vec<usize>> = blocks.iter().map(|b| b.successors.iter().filter_map(|s| at.get(&s.to.0).copied()).collect()).collect();
+        let mut before = vec![Vec::new(); blocks.len()];
+        for (b, to) in next.iter().enumerate() {
+            to.iter().for_each(|&t| before[t].push(b));
+        }
+        Paths { next, before }
+    }
+
+    /// The blocks a path from the end of `from` to the start of `to` may go through, one that
+    /// does not come by `from` again.
+    fn between(&self, from: usize, to: usize) -> Vec<usize> {
+        let reach = |edges: &[Vec<usize>], start: usize| {
+            let (mut seen, mut work) = (vec![false; edges.len()], edges[start].clone());
+            while let Some(b) = work.pop() {
+                if b != from && !std::mem::replace(&mut seen[b], true) {
+                    work.extend(&edges[b]);
+                }
+            }
+            seen
+        };
+        let (after, ahead) = (reach(&self.next, from), reach(&self.before, to));
+        (0..self.next.len()).filter(|&b| after[b] && ahead[b]).collect()
     }
 }
 
@@ -75,10 +232,7 @@ pub(crate) fn settle(blocks: &mut [SsaBlock], arch: &dyn Arch, defs: &HashMap<St
     }
     // The condition one compare gives, where it gives the whole of it.
     let said = |jcc: &str, flags: &str| {
-        let e = arch.branch_condition(jcc, defs.get(flags)?);
-        let mut whole = true;
-        each(&e, &mut |e| whole &= asked(e).is_some() || !matches!(e, MicroExpr::Unknown(_) | MicroExpr::OpaqueFlags { .. }));
-        whole.then_some(e)
+        Some(arch.branch_condition(jcc, defs.get(flags)?)).filter(is_whole)
     };
     // The variable each question is answered in, `None` where it has no answer.
     let mut answers: HashMap<(String, String), Option<String>> = HashMap::new();
@@ -204,5 +358,37 @@ mod tests {
         code.push(0xc3);
         let text = printed(&code);
         assert!(text.contains("if (/*cond(jne)*/) {"), "a condition is given of flags a call leaves: {text}");
+    }
+
+    /// `cmp dword [rdi],5; mov dword [rdi+at],7; jne ...`.
+    fn written_before_the_branch(at: u8) -> String {
+        let mut code = vec![0x83, 0x3f, 0x05, 0xc7, 0x47, at, 0x07, 0x00, 0x00, 0x00];
+        code.extend_from_slice(&SEVEN_IF_EQUAL);
+        printed(&code)
+    }
+
+    /// The condition was written where the branch is, and read the seven.
+    #[test]
+    fn a_compare_with_memory_is_worked_out_before_it_is_written() {
+        let text = written_before_the_branch(0);
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no `{what}`: {text}"));
+        assert!(at("cond.1 = (*(uint32_t*)rdi.0 != 0x5);") < at("*(uint32_t*)rdi.0 = 0x7;") && at("= 0x7;") < at("if (cond.1) {"), "{text}");
+    }
+
+    #[test]
+    fn a_compare_with_memory_beside_what_is_written_stays_in_its_branch() {
+        let text = written_before_the_branch(8);
+        assert!(text.contains("if ((*(uint32_t*)rdi.0 != 0x5)) {"), "{text}");
+    }
+
+    /// `cmp dword [rdi],5; ja out; mov dword [rdi],7; jne ...; out: ret`.
+    #[test]
+    fn what_a_block_between_writes_counts_as_well() {
+        let mut code = vec![0x83, 0x3f, 0x05, 0x77, 0x11, 0xc7, 0x07, 0x07, 0x00, 0x00, 0x00];
+        code.extend_from_slice(&SEVEN_IF_EQUAL);
+        code.push(0xc3);
+        let text = printed(&code);
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no `{what}`: {text}"));
+        assert!(at("cond.1 = (*(uint32_t*)rdi.0 != 0x5);") < at("*(uint32_t*)rdi.0 = 0x7;") && text.contains("if (cond.1) {"), "{text}");
     }
 }

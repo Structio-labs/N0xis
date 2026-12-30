@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/ssa.rs
++++ b/crates/n0xis-core/src/ssa.rs
+@@ -1380,7 +1380,7 @@
+ fn with_what_they_need(mut names: BTreeSet<String>, needs: &HashMap<&str, Vec<&str>>, phi_inputs: &HashMap<String, Vec<String>>) -> BTreeSet<String> {
+     let mut work: Vec<String> = names.iter().cloned().collect();
+     while let Some(v) = work.pop() {
+-        let of = needs.get(v.as_str()).into_iter().flatten().copied().chain(phi_inputs.get(&v).into_iter().flatten().map(String::as_str));
++        let of = needs.get("").into_iter().flatten().copied().chain(phi_inputs.get(&v).into_iter().flatten().map(String::as_str));
+         for i in of {
+             if !names.contains(i) {
+                 names.insert(i.to_string());

@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/merged_flags.rs
++++ b/crates/n0xis-core/src/merged_flags.rs
+@@ -132,7 +132,7 @@
+                 return any(*b, from.1 + 1..*at);
+             }
+             let whole = |b: usize| 0..blocks[b].stmts.len();
+-            any(from.0, from.1 + 1..blocks[from.0].stmts.len()) || any(*b, 0..*at) || paths.get_or_insert_with(|| Paths::of(blocks)).between(from.0, *b).into_iter().any(|b| any(b, whole(b)))
++            any(from.0, from.1 + 1..blocks[from.0].stmts.len()) || paths.get_or_insert_with(|| Paths::of(blocks)).between(from.0, *b).into_iter().any(|b| any(b, whole(b)))
+         })
+         .map(|(_, _, jcc, flags)| (jcc.as_str(), flags.as_str()))
+         .collect();

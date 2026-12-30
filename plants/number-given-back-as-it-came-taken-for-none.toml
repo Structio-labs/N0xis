@@ -1,0 +1,6 @@
+why = "A loop that may run no time at all returns the number it was given, which no instruction makes: the function was printed as returning nothing."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_number_given_back_as_it_came_on_one_way_is_the_result_too"
+message = "xmm0"
+breaks = ["crates/n0xis-core/src/ssa.rs: retarget_float_returns"]

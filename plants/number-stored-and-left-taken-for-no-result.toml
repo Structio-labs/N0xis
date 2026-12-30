@@ -1,0 +1,6 @@
+why = "A double stored and left in the result's register is returned or is not, by the same bytes: the function was said to return nothing."
+package = "n0xis-core"
+target = "lib"
+test = "interface::tests::a_number_stored_and_left_in_its_register_may_be_the_result"
+message = "void "
+breaks = ["crates/n0xis-core/src/ssa.rs: run"]
