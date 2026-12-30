@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -87,7 +87,7 @@
+ 
+     /// How the intrinsic `name` reads its operands, where it reads such numbers.
+     pub(crate) fn by(name: &str) -> Option<Self> {
+-        Some(Reading { bits: operand_bits(name)?, said: name.strip_prefix(PASSED).is_none_or(|how| how.split('_').nth(1) != Some(AS_LOADED)) })
++        Some(Reading { bits: operand_bits(name)?, said: true })
+     }
+ }
+ 

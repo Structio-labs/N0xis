@@ -1,11 +1,11 @@
---- a/crates/n0xis-core/src/render.rs
-+++ b/crates/n0xis-core/src/render.rs
-@@ -1338,7 +1338,7 @@
- fn signed_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
+--- a/crates/n0xis-core/src/render/in_c.rs
++++ b/crates/n0xis-core/src/render/in_c.rs
+@@ -195,7 +195,7 @@
+ /// makes an `int` of (a literal, a byte)? 32 bits extended by zeros are no negative number.
+ pub(super) fn ordered_as_it_is(e: &MicroExpr) -> bool {
      match e {
-         MicroExpr::Cast { signed: true, .. } | MicroExpr::Load { signed: true, .. } => render_expr(e, names),
--        MicroExpr::Cast { bits, .. } | MicroExpr::Load { bits, .. } if *bits < 32 => render_expr(e, names),
-+        MicroExpr::Cast { bits, .. } | MicroExpr::Load { bits, .. } if *bits < word => format!("({}){}", c_type(*bits, true), render_expr(e, names)),
-         MicroExpr::Const { value, .. } if (-0x8000_0000..=0x7fff_ffff).contains(value) => render_expr(e, names),
-         _ => format!("({}){}", c_type(word, true), render_expr(e, names)),
+-        MicroExpr::Cast { signed, bits, .. } | MicroExpr::Load { signed, bits, .. } => *signed || *bits < 32,
++        MicroExpr::Cast { signed, bits, .. } | MicroExpr::Load { signed, bits, .. } => *signed || *bits <= 32,
+         MicroExpr::Const { value, .. } => (-0x8000_0000..=0x7fff_ffff).contains(value),
+         _ => false,
      }

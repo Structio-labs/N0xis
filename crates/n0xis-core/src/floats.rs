@@ -1,22 +1,31 @@
 // Copyright (c) 2026 Tymofii Kosovskyi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-//! Constants read as floating point.
+//! What of a body is a floating-point number.
 //!
-//! `movsd xmm0, [rip+0x...]` copies 64 bits, and the body said so: an address a reader
-//! had to open to see `0.5`. The value is printed where two things hold. Its bytes can
-//! only ever be these ([`n0xis_sources::StatedImage::constant_bytes`]). And something in
-//! the body reads it as a number of that width: an operand of `mulsd` is a `double`.
+//! `movsd xmm0, [rdi]` copies 64 bits, and the body said so: `*(uint64_t*)rdi`, which to C
+//! is an integer, and `xmm0 > *(uint64_t*)rdi` a comparison with one. The access says
+//! `double` where something in the body does: the value is an operand of `mulsd`, or goes
+//! back from a function whose line says `double`, or an operation of this kind made it.
 //! The copy alone does not say it, for compilers move two `float`s, or eight bytes of a
-//! structure, with the same `movsd`.
+//! structure, with the same `movsd`; and such a one stays as it is.
+//!
+//! It is decided here, once for all of the lines, and not where a load is lifted: what a
+//! `movsd` moves is known from what reads it, some lines or a branch away. The printer has
+//! one question, whether this value is a number, and [`Numbers`] answers it.
+//!
+//! A number whose bytes can only ever be these ([`n0xis_sources::StatedImage::constant_bytes`])
+//! is printed as its value, where an address was a reader had to open to see `0.5`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use n0xis_arch::{BinOp, Bits, CallTarget, MicroExpr, MicroStmt};
 use n0xis_contracts::Va;
 use n0xis_sources::StatedImage;
 
+use crate::render::RenderNames;
 use crate::ssa::SsaBlock;
+use crate::typeinfer::{LocalVar, TypeArtifact};
 
 /// The SSE operations that compute in one floating-point type and take operands of it.
 /// The type is the mnemonic's last two letters: `sd` and `pd` are `double`, `ss` and
@@ -55,29 +64,49 @@ pub(crate) fn operand_bits(name: &str) -> Option<Bits> {
 /// every reader of the blocks that `xmm0 = [0x40c0]` before a call loads 5.5.
 const PASSED: &str = "__passed_";
 
-/// `e`, passed to a parameter that is a floating-point number of `bits`, where known.
-pub(crate) fn passed_as(e: MicroExpr, bits: Option<Bits>) -> MicroExpr {
-    let width = match (&e, bits) {
-        (MicroExpr::Unknown(_), _) => return e,
-        (_, Some(32)) => "ss",
-        (_, Some(64)) => "sd",
-        _ => return e,
-    };
-    MicroExpr::Call { target: CallTarget::Intrinsic(format!("{PASSED}{width}")), args: vec![e] }
+/// Behind the width, where that is only how much was loaded ([`Reading::said`]).
+const AS_LOADED: &str = "loaded";
+
+/// A value read as a floating-point number of `bits`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub bits: Bits,
+    /// What reads it is a reader of such numbers. Without this it is a guess by how much was
+    /// loaded, and two `float`s of one structure are as much as a `double`.
+    pub said: bool,
 }
 
-/// The same where the callee does not say what it takes: `reg` is where it is passed, for
-/// a reader who has no other line to see it in.
-pub(crate) fn passed_in(e: MicroExpr, bits: Option<Bits>, reg: &str) -> MicroExpr {
-    match passed_as(e, bits) {
-        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if name.starts_with(PASSED) => MicroExpr::Call { target: CallTarget::Intrinsic(format!("{name}_{reg}")), args },
-        other => other,
+impl Reading {
+    pub(crate) fn said(bits: Bits) -> Self {
+        Reading { bits, said: true }
+    }
+
+    pub(crate) fn as_loaded(bits: Bits) -> Self {
+        Reading { bits, said: false }
+    }
+
+    /// How the intrinsic `name` reads its operands, where it reads such numbers.
+    pub(crate) fn by(name: &str) -> Option<Self> {
+        Some(Reading { bits: operand_bits(name)?, said: name.strip_prefix(PASSED).is_none_or(|how| how.split('_').nth(1) != Some(AS_LOADED)) })
     }
 }
 
-/// The register [`passed_in`] says.
+/// `e`, passed to a parameter that is read so, where that is known. `reg` is where it is
+/// passed, if the callee does not say what it takes: a reader has no other line to see it in.
+pub(crate) fn passed_as(e: MicroExpr, reading: Option<Reading>, reg: Option<&str>) -> MicroExpr {
+    let (width, said) = match (&e, reading) {
+        (MicroExpr::Unknown(_), _) => return e,
+        (_, Some(Reading { bits: 32, said })) => ("ss", said),
+        (_, Some(Reading { bits: 64, said })) => ("sd", said),
+        _ => return e,
+    };
+    let how = [Some(width), (!said).then_some(AS_LOADED), reg].into_iter().flatten().collect::<Vec<_>>().join("_");
+    MicroExpr::Call { target: CallTarget::Intrinsic(format!("{PASSED}{how}")), args: vec![e] }
+}
+
+/// The register [`passed_as`] says.
 pub(crate) fn passed_where(name: &str) -> Option<&str> {
-    name.strip_prefix(PASSED)?.split_once('_').map(|(_, reg)| reg)
+    name.strip_prefix(PASSED)?.split('_').skip(1).find(|how| *how != AS_LOADED)
 }
 
 /// Whether `target` is the wrapping of [`passed_as`].
@@ -103,6 +132,11 @@ pub(crate) fn result_bits(name: &str) -> Option<Bits> {
     }
 }
 
+/// The same where it is one number, and not each lane of a vector one.
+fn scalar_result_bits(name: &str) -> Option<Bits> {
+    result_bits(name).filter(|_| name.ends_with("sd") || name.ends_with("ss"))
+}
+
 /// Whether the intrinsic `name` gives a floating-point number.
 fn gives_a_number(name: &str) -> bool {
     match conversion(name) {
@@ -111,85 +145,202 @@ fn gives_a_number(name: &str) -> bool {
     }
 }
 
-/// What the body reads a value as, one mark per kind of reader.
+/// What the body takes a value for, one mark per kind of reader or of maker.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct ReadAs {
+struct TakenFor {
     float: bool,
     double: bool,
     /// A number of another kind: summed, compared or gone through as an integer.
     integer: bool,
+    /// One of the marks is no guess ([`Reading::said`]).
+    said: bool,
 }
 
-impl ReadAs {
+impl TakenFor {
     fn or(self, other: Self) -> Self {
-        ReadAs { float: self.float || other.float, double: self.double || other.double, integer: self.integer || other.integer }
+        TakenFor { float: self.float || other.float, double: self.double || other.double, integer: self.integer || other.integer, said: self.said || other.said }
     }
 
-    /// The one floating-point width every reader that says a kind agrees on.
+    /// The one floating-point width everything that says a kind agrees on.
     fn width(self) -> Option<Bits> {
         match self {
-            ReadAs { float: true, double: false, integer: false } => Some(32),
-            ReadAs { float: false, double: true, integer: false } => Some(64),
+            TakenFor { float: true, double: false, integer: false, .. } => Some(32),
+            TakenFor { float: false, double: true, integer: false, .. } => Some(64),
             _ => None,
         }
     }
 
-    fn floating(bits: Bits) -> Self {
-        ReadAs { float: bits == 32, double: bits == 64, integer: false }
+    fn floating(Reading { bits, said }: Reading) -> Self {
+        TakenFor { float: bits == 32, double: bits == 64, integer: false, said }
     }
 
-    const INTEGER: Self = ReadAs { float: false, double: false, integer: true };
+    /// By what a type says: a floating-point number of so many bits, or none.
+    fn typed(bits: Option<Bits>) -> Self {
+        bits.map_or(Self::INTEGER, |bits| Self::floating(Reading::said(bits)))
+    }
+
+    const INTEGER: Self = TakenFor { float: false, double: false, integer: true, said: true };
 }
 
-/// The floating constants of a body, as the renderer asks for them.
+/// What holds a value from one line to another.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Holder<'a> {
+    Var(&'a str),
+    /// So many bits of the frame from this offset.
+    Slot(i64, Bits),
+}
+
+/// What is known of a body beside its lines.
+pub(crate) struct Around<'a> {
+    /// What its first line and its declarations say.
+    pub types: &'a TypeArtifact,
+    /// Which slot of the frame an address is of.
+    pub names: &'a RenderNames,
+    /// How wide the number is that a function it calls returns, where it returns one.
+    pub given_by: &'a dyn Fn(&CallTarget) -> Option<Bits>,
+    /// The image, where it states its bytes.
+    pub image: Option<&'a dyn StatedImage>,
+}
+
+/// The floating-point numbers of a body, as the renderer asks for them.
 #[derive(Default)]
-pub struct FloatConstants {
-    /// The variables read as floating point and as nothing else, with the width.
+pub struct Numbers {
+    /// The variables that are such a number to all of the body, with the width.
     vars: HashMap<String, Bits>,
+    /// The same of the slots of the frame, by offset and width.
+    slots: HashSet<(i64, Bits)>,
+    /// The variables that are one by a guess ([`Reading::said`]): enough to print a constant.
+    guessed: HashMap<String, Bits>,
+    /// The functions called that return one.
+    given_by: Vec<(CallTarget, Bits)>,
+    /// How wide the number is that the function returns, where its line says it is one.
+    returned: Option<Bits>,
     /// The text of each constant, by its address and width.
     text: HashMap<(u64, Bits), String>,
 }
 
-impl FloatConstants {
-    /// The floating constants of `blocks`, in an image that states its bytes.
-    pub(crate) fn of(block_sets: &[&[SsaBlock]], image: &dyn StatedImage) -> Self {
-        let mut walk = Walk::default();
+impl Numbers {
+    pub(crate) fn of(block_sets: &[&[SsaBlock]], around: &Around) -> Self {
+        let signature = &around.types.signature;
+        let returned = signature.ret.ctype().and_then(|ty| width_of(ty.name.as_deref()));
+        let entries: Vec<(String, Option<Bits>)> = signature.entries().map(|(entry, p)| (entry, width_of(p.ty.name.as_deref()))).collect();
+        let mut walk = Walk { taken: HashMap::new(), made: HashMap::new(), copies: Vec::new(), joins: HashMap::new(), read: HashSet::new(), constants: Vec::new(), given_by: Vec::new(), returned, around };
+        for (entry, bits) in &entries {
+            walk.makes(Holder::Var(entry), TakenFor::typed(*bits));
+        }
+        for l in around.types.locals.iter().filter(|l| l.type_override.is_some()) {
+            walk.makes(Holder::Slot(l.offset, l.size_bits), TakenFor::typed(width_of(l.type_override.as_deref())));
+        }
         for b in block_sets.iter().flat_map(|blocks| blocks.iter()) {
             walk.block(b);
         }
-        let text = walk.constants.iter().filter_map(|&(at, bits)| Some(((at, bits), literal(&image.constant_bytes(Va(at), bits as usize / 8)?)?))).collect();
-        FloatConstants { vars: walk.settle(), text }
+        let text = |&(at, bits): &(u64, Bits)| Some(((at, bits), literal(&around.image?.constant_bytes(Va(at), bits as usize / 8)?)?));
+        let text = walk.constants.iter().filter_map(text).collect();
+        Numbers { text, returned, ..walk.settle() }
     }
 
-    /// The width `var` is read at, where all of the body reads it as floating point.
-    pub(crate) fn width_of(&self, var: &str) -> Option<Bits> {
-        self.vars.get(var).copied()
+    /// Declare each slot that is a number as one.
+    pub(crate) fn declare(&self, locals: &mut [LocalVar]) {
+        for l in locals.iter_mut().filter(|l| l.elements.is_none()) {
+            l.floating = self.slots.contains(&(l.offset, l.size_bits));
+        }
     }
 
-    /// Whether `e`, read as a floating-point number of `bits`, prints as something a
-    /// reader takes for one: a vector register, the result of a floating operation, a
-    /// number with a point. `rdi > rsi` orders two integers, whatever was asked of them.
-    pub(crate) fn shows(&self, e: &MicroExpr, bits: Bits) -> bool {
+    /// How the value given to `var` is read.
+    pub(crate) fn given_to(&self, var: &str) -> Option<Reading> {
+        self.vars.get(var).map(|bits| Reading::said(*bits)).or_else(|| self.guessed.get(var).map(|bits| Reading::as_loaded(*bits)))
+    }
+
+    /// How the function's caller reads what it returns.
+    pub(crate) fn returned(&self) -> Option<Reading> {
+        self.returned.map(Reading::said)
+    }
+
+    /// How the `bits` stored at `addr` are read, where they are such a number: what made
+    /// `value` makes one, or all else that is in that slot is one.
+    pub(crate) fn stored(&self, addr: &MicroExpr, value: &MicroExpr, bits: Bits, names: &RenderNames) -> Option<Reading> {
+        let in_a_number = || names.slot_at(addr).is_some_and(|at| self.slots.contains(&(at, bits))) && may_be(value, bits);
+        (self.made(value, names) == Some(bits) || in_a_number()).then_some(Reading::said(bits))
+    }
+
+    /// How wide the number `e` is, by what made it: an operation, a function called, or a
+    /// variable that is one.
+    fn made(&self, e: &MicroExpr, names: &RenderNames) -> Option<Bits> {
         match e {
-            MicroExpr::Var(v) => ["xmm", "ymm", "zmm"].iter().any(|file| v.starts_with(file)),
+            MicroExpr::Var(v) => self.vars.get(v).copied(),
+            MicroExpr::Load { addr, bits, .. } => names.slot_at(addr).filter(|at| self.slots.contains(&(*at, *bits))).map(|_| *bits),
+            MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => scalar_result_bits(name),
+            MicroExpr::Call { target, .. } => self.given_by.iter().find(|(t, _)| t == target).map(|(_, bits)| *bits),
+            MicroExpr::Select { a, b, .. } => {
+                let ways = [(a, self.made(a, names)), (b, self.made(b, names))];
+                let bits = ways.iter().find_map(|(_, made)| *made)?;
+                ways.iter().all(|(way, made)| made.map_or_else(|| may_be(way, bits), |made| made == bits)).then_some(bits)
+            }
+            // All of the number is in it.
+            MicroExpr::Cast { expr, bits, .. } => self.made(expr, names).filter(|made| made <= bits),
+            _ => None,
+        }
+    }
+
+    /// The number under a cast that keeps all of it, which C would convert: `movd` is a
+    /// move to the machine.
+    pub(crate) fn under_a_cast<'e>(&self, e: &'e MicroExpr, reading: Reading, names: &RenderNames) -> Option<&'e MicroExpr> {
+        let MicroExpr::Cast { expr, bits: kept, .. } = e else { return None };
+        let number = matches!(expr.as_ref(), MicroExpr::Load { bits, .. } if *bits == reading.bits) || self.made(expr, names) == Some(reading.bits);
+        (reading.said && *kept >= reading.bits && number).then_some(expr)
+    }
+
+    /// Whether `e`, read as a floating-point number, prints as something a reader takes for
+    /// one: a vector register, the result of a floating operation, a number with a point, an
+    /// access that says so. `rdi > rsi` orders two integers, whatever was asked of them.
+    pub(crate) fn shows(&self, e: &MicroExpr, reading: Reading, names: &RenderNames) -> bool {
+        let shows = |e| self.shows(e, reading, names);
+        match e {
+            MicroExpr::Var(v) => in_a_vector_register(v),
             MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => gives_a_number(name),
-            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => self.shows(l, bits) || self.shows(r, bits),
-            MicroExpr::Select { a, b, .. } => self.shows(a, bits) || self.shows(b, bits),
-            _ => self.number(e, bits).is_some(),
+            MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => shows(l) || shows(r),
+            MicroExpr::Select { a, b, .. } => shows(a) || shows(b),
+            MicroExpr::Load { bits, .. } if reading.said && *bits == reading.bits => true,
+            _ => self.constant(e, reading.bits).is_some() || self.under_a_cast(e, reading, names).is_some_and(shows),
         }
     }
 
     /// `e` as a number of `bits`, where it is a constant read as one.
-    pub(crate) fn number(&self, e: &MicroExpr, bits: Bits) -> Option<String> {
+    pub(crate) fn constant(&self, e: &MicroExpr, bits: Bits) -> Option<String> {
         match e {
             MicroExpr::Load { addr, bits: read, .. } if *read == bits => self.text.get(&(stated(addr)?, bits)).cloned(),
             // A constant built in a general register and moved over. Zero reads the same
             // either way.
             MicroExpr::Const { value, bits: wide } if *wide == bits && *value != 0 => literal(&value.to_le_bytes()[..bits as usize / 8]),
             // Made wider, or cut to what is read of it: the same number.
-            MicroExpr::Cast { expr, bits: kept, .. } if *kept >= bits => self.number(expr, bits),
+            MicroExpr::Cast { expr, bits: kept, .. } if *kept >= bits => self.constant(expr, bits),
             _ => None,
         }
+    }
+}
+
+/// The width of the number a type is, by the name C has for it.
+fn width_of(ty: Option<&str>) -> Option<Bits> {
+    match ty?.trim() {
+        "double" => Some(64),
+        "float" => Some(32),
+        _ => None,
+    }
+}
+
+fn in_a_vector_register(var: &str) -> bool {
+    ["xmm", "ymm", "zmm"].iter().any(|file| var.starts_with(file))
+}
+
+/// Whether `e`, that nothing says is a number of `bits`, reads as one beside one: bits that
+/// were loaded or are in a vector register, and a constant that prints as a number. Zero
+/// is the same as an integer.
+fn may_be(e: &MicroExpr, bits: Bits) -> bool {
+    match e {
+        MicroExpr::Load { bits: wide, .. } => *wide == bits,
+        MicroExpr::Const { value, bits: wide } => *value == 0 || *wide == bits,
+        MicroExpr::Var(v) => in_a_vector_register(v),
+        _ => false,
     }
 }
 
@@ -228,116 +379,204 @@ fn literal(bytes: &[u8]) -> Option<String> {
     Some(digits + suffix)
 }
 
-/// Every reader of every value of a body.
-#[derive(Default)]
+/// Every reader and every maker of every value of a body.
 struct Walk<'a> {
-    read: HashMap<&'a str, ReadAs>,
+    /// By what reads it.
+    taken: HashMap<Holder<'a>, TakenFor>,
+    /// By what makes it.
+    made: HashMap<Holder<'a>, TakenFor>,
     /// `(from, to)`: the value of `from` is the value of `to`.
-    copies: Vec<(&'a str, &'a str)>,
+    copies: Vec<(Holder<'a>, Holder<'a>)>,
+    /// What a version made where ways meet is on each of them. It is a copy of those only
+    /// where it is read: a register holds one value after another, and ways meet after both.
+    joins: HashMap<&'a str, Vec<&'a str>>,
+    read: HashSet<&'a str>,
     constants: Vec<(u64, Bits)>,
+    given_by: Vec<(&'a CallTarget, Option<Bits>)>,
+    returned: Option<Bits>,
+    around: &'a Around<'a>,
 }
 
 impl<'a> Walk<'a> {
     fn block(&mut self, b: &'a SsaBlock) {
         for phi in &b.phis {
-            self.copies.extend(phi.inputs.iter().map(|i| (i.value.as_str(), phi.dst.as_str())));
+            self.joins.entry(&phi.dst).or_default().extend(phi.inputs.iter().map(|i| i.value.as_str()));
         }
         for s in &b.stmts {
             match &s.stmt {
-                MicroStmt::Assign { dst, value } => self.copied(value, dst),
-                MicroStmt::Store { addr, value, .. } => {
-                    self.expr(addr, ReadAs::INTEGER);
-                    self.expr(value, ReadAs::default());
+                MicroStmt::Assign { dst, value } => self.copied(value, Holder::Var(dst)),
+                MicroStmt::Store { addr, value, bits } => {
+                    self.expr(addr, TakenFor::INTEGER);
+                    match self.around.names.slot_at(addr) {
+                        Some(at) => self.copied(value, Holder::Slot(at, *bits)),
+                        None => self.expr(value, TakenFor::default()),
+                    }
                 }
-                MicroStmt::Call { target, args, .. } => self.call(target, args),
-                MicroStmt::Return(Some(e)) => self.expr(e, ReadAs::default()),
+                MicroStmt::Call { target, args, ret } => {
+                    self.call(target, args);
+                    // One that is left in the integer register is not that number.
+                    if let Some(ret) = ret.as_deref().filter(|ret| in_a_vector_register(ret)) {
+                        self.made_by(target, Holder::Var(ret));
+                    }
+                }
+                MicroStmt::Return(Some(e)) => self.expr(e, self.returned.map_or(TakenFor::default(), |bits| TakenFor::floating(Reading::said(bits)))),
                 MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
             }
         }
         if let Some(c) = &b.condition {
-            self.expr(c, ReadAs::default());
+            self.expr(c, TakenFor::default());
+        }
+    }
+
+    /// What holds the value `e` reads, where it does nothing but read it.
+    fn holder(&self, e: &'a MicroExpr) -> Option<Holder<'a>> {
+        match e {
+            MicroExpr::Var(v) => Some(Holder::Var(v)),
+            MicroExpr::Load { addr, bits, .. } => self.around.names.slot_at(addr).map(|at| Holder::Slot(at, *bits)),
+            _ => None,
         }
     }
 
     /// `dst = value`: what reads `dst` reads whatever `value` picks unchanged.
-    fn copied(&mut self, value: &'a MicroExpr, dst: &'a str) {
+    fn copied(&mut self, value: &'a MicroExpr, dst: Holder<'a>) {
+        if let Some(from) = self.holder(value) {
+            self.copies.push((from, dst));
+            self.reads(from);
+        }
         match value {
-            MicroExpr::Var(v) => self.copies.push((v, dst)),
+            MicroExpr::Var(_) => {}
             MicroExpr::Select { cond, a, b } => {
-                self.expr(cond, ReadAs::default());
+                self.expr(cond, TakenFor::default());
                 self.copied(a, dst);
                 self.copied(b, dst);
             }
-            _ => self.expr(value, ReadAs::default()),
+            _ => {
+                self.expr(value, TakenFor::default());
+                match value {
+                    MicroExpr::Call { target, .. } => self.made_by(target, dst),
+                    MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, ..) => {}
+                    MicroExpr::Binary(..) | MicroExpr::Unary(..) | MicroExpr::AddrOf(_) => self.makes(dst, TakenFor::INTEGER),
+                    _ => {}
+                }
+            }
         }
     }
 
+    fn reads(&mut self, holder: Holder<'a>) {
+        if let Holder::Var(v) = holder {
+            self.read.insert(v);
+        }
+    }
+
+    fn makes(&mut self, dst: Holder<'a>, what: TakenFor) {
+        let made = self.made.entry(dst).or_default();
+        *made = made.or(what);
+    }
+
+    /// `dst` is what a call of `target` gives.
+    fn made_by(&mut self, target: &'a CallTarget, dst: Holder<'a>) {
+        let bits = match target {
+            CallTarget::Intrinsic(name) => scalar_result_bits(name),
+            _ => self.given_by(target),
+        };
+        if let Some(bits) = bits {
+            self.makes(dst, TakenFor::floating(Reading::said(bits)));
+        }
+    }
+
+    /// How wide the number is that a function called returns, asked once for each.
+    fn given_by(&mut self, target: &'a CallTarget) -> Option<Bits> {
+        if let Some((_, known)) = self.given_by.iter().find(|(t, _)| *t == target) {
+            return *known;
+        }
+        let bits = (self.around.given_by)(target);
+        self.given_by.push((target, bits));
+        bits
+    }
+
     /// `e`, whose value the operation around it reads as `how`.
-    fn expr(&mut self, e: &'a MicroExpr, how: ReadAs) {
+    fn expr(&mut self, e: &'a MicroExpr, how: TakenFor) {
+        // What a call may be passed is in a register, and that is all that is known of it.
+        if let Some((_, MicroExpr::Var(_))) = crate::interface::as_possible(e) {
+            return;
+        }
+        if let Some(holder) = self.holder(e) {
+            self.reads(holder);
+            let taken = self.taken.entry(holder).or_default();
+            *taken = taken.or(how);
+        }
         match e {
-            MicroExpr::Var(v) => {
-                let read = self.read.entry(v).or_default();
-                *read = read.or(how);
-            }
             MicroExpr::Load { addr, bits, .. } => {
                 if let (Some(at), 32 | 64) = (stated(addr), *bits) {
                     self.constants.push((at, *bits));
                 }
-                self.expr(addr, ReadAs::INTEGER);
+                self.expr(addr, TakenFor::INTEGER);
             }
-            MicroExpr::AddrOf(inner) => self.expr(inner, ReadAs::INTEGER),
+            MicroExpr::AddrOf(inner) => self.expr(inner, TakenFor::INTEGER),
             // Bits taken apart and put together: the sign of a `double` is cleared with
             // an `and`, so this says nothing of what the operands are.
             MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor, l, r) => {
-                self.expr(l, ReadAs::default());
-                self.expr(r, ReadAs::default());
+                self.expr(l, TakenFor::default());
+                self.expr(r, TakenFor::default());
             }
             MicroExpr::Binary(_, l, r) | MicroExpr::Compare { lhs: l, rhs: r, .. } => {
-                self.expr(l, ReadAs::INTEGER);
-                self.expr(r, ReadAs::INTEGER);
+                self.expr(l, TakenFor::INTEGER);
+                self.expr(r, TakenFor::INTEGER);
             }
             // `movd xmm0, eax`: all that the operation reads is in it.
             MicroExpr::Cast { expr: inner, bits, .. } if how.width().is_some_and(|read| read <= *bits) => self.expr(inner, how),
-            MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } => self.expr(inner, ReadAs::default()),
+            MicroExpr::Unary(_, inner) | MicroExpr::Cast { expr: inner, .. } => self.expr(inner, TakenFor::default()),
             MicroExpr::Select { cond, a, b } => {
-                self.expr(cond, ReadAs::default());
+                self.expr(cond, TakenFor::default());
                 self.expr(a, how);
                 self.expr(b, how);
             }
             MicroExpr::Call { target, args } => self.call(target, args),
-            MicroExpr::Const { .. } | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
+            MicroExpr::Var(_) | MicroExpr::Const { .. } | MicroExpr::OpaqueFlags { .. } | MicroExpr::Unknown(_) => {}
         }
     }
 
     fn call(&mut self, target: &'a CallTarget, args: &'a [MicroExpr]) {
         let how = match target {
-            CallTarget::Intrinsic(name) => match operand_bits(name) {
-                Some(bits) => ReadAs::floating(bits),
+            CallTarget::Intrinsic(name) => match Reading::by(name) {
+                Some(reading) => TakenFor::floating(reading),
                 // A packed integer operation: `paddd`, `vpcmpeqq`.
-                None if name.trim_start_matches('_').trim_start_matches('v').starts_with('p') => ReadAs::INTEGER,
-                None => ReadAs::default(),
+                None if name.trim_start_matches('_').trim_start_matches('v').starts_with('p') => TakenFor::INTEGER,
+                None => TakenFor::default(),
             },
             CallTarget::Indirect(e) => {
-                self.expr(e, ReadAs::INTEGER);
-                ReadAs::default()
+                self.expr(e, TakenFor::INTEGER);
+                self.given_by(target);
+                TakenFor::default()
             }
-            CallTarget::Direct { .. } => ReadAs::default(),
+            CallTarget::Direct { .. } => {
+                self.given_by(target);
+                TakenFor::default()
+            }
         };
         for a in args {
             self.expr(a, how);
         }
     }
 
-    /// Each variable's one floating-point width, with what reads its copies.
-    fn settle(mut self) -> HashMap<String, Bits> {
-        // Marks are only ever added, three to a variable, so this ends.
+    /// Each holder's one floating-point width, with what reads its copies and what they
+    /// were made by.
+    fn settle(mut self) -> Numbers {
+        let mut next: Vec<&'a str> = self.read.iter().copied().collect();
+        while let Some(dst) = next.pop() {
+            for from in self.joins.remove(dst).unwrap_or_default() {
+                self.copies.push((Holder::Var(from), Holder::Var(dst)));
+                next.push(from);
+            }
+        }
+        // Marks are only ever added, four to a holder, so this ends.
         loop {
             let mut changed = false;
             for &(from, to) in &self.copies {
-                let read = self.read.get(to).copied().unwrap_or_default();
-                let had = self.read.get(from).copied().unwrap_or_default();
+                let read = self.taken.get(&to).copied().unwrap_or_default();
+                let had = self.taken.get(&from).copied().unwrap_or_default();
                 if had.or(read) != had {
-                    self.read.insert(from, had.or(read));
+                    self.taken.insert(from, had.or(read));
                     changed = true;
                 }
             }
@@ -345,7 +584,51 @@ impl<'a> Walk<'a> {
                 break;
             }
         }
-        self.read.into_iter().filter_map(|(v, how)| Some((v.to_string(), how.width()?))).collect()
+        // What makes a value says what it is, and else what reads it.
+        let says = |h: &Holder<'a>| self.made.get(h).or_else(|| self.taken.get(h)).copied().filter(|t| t.said);
+        let known = self.made.keys().chain(self.taken.keys());
+        let mut numbers: HashMap<Holder<'a>, Bits> = known.filter_map(|h| Some((*h, says(h)?.width()?))).collect();
+        // Where neither does, it is what the values it is copied from and to are, over as
+        // many copies as it takes to come to one that says; and nothing where those differ.
+        let mut open: HashMap<Holder<'a>, Vec<Holder<'a>>> = HashMap::new();
+        for &(from, to) in &self.copies {
+            for (one, other) in [(from, to), (to, from)] {
+                if says(&one).is_none() {
+                    open.entry(one).or_default().push(other);
+                }
+            }
+        }
+        let mut seen: HashSet<Holder<'a>> = HashSet::new();
+        for start in open.keys() {
+            let mut group: Vec<Holder<'a>> = seen.insert(*start).then_some(*start).into_iter().collect();
+            let (mut at, mut all) = (0, TakenFor::default());
+            while let Some(h) = group.get(at) {
+                for beside in &open[h] {
+                    match says(beside) {
+                        Some(what) => all = all.or(what),
+                        None => group.extend(seen.insert(*beside).then_some(*beside)),
+                    }
+                }
+                at += 1;
+            }
+            if let Some(bits) = all.width() {
+                numbers.extend(group.into_iter().map(|h| (h, bits)));
+            }
+        }
+        let mut out = Numbers::default();
+        for (holder, bits) in numbers {
+            match holder {
+                Holder::Var(v) => out.vars.extend([(v.to_string(), bits)]),
+                Holder::Slot(at, wide) => out.slots.extend((wide == bits).then_some((at, bits))),
+            }
+        }
+        for (holder, how) in &self.taken {
+            if let (Holder::Var(v), Some(bits)) = (holder, how.width()) {
+                out.guessed.insert(v.to_string(), bits);
+            }
+        }
+        out.given_by = self.given_by.into_iter().filter_map(|(target, bits)| Some((target.clone(), bits?))).collect();
+        out
     }
 }
 
@@ -413,5 +696,130 @@ mod tests {
         ] {
             assert_eq!(operand_bits(name), bits, "{name}");
         }
+    }
+
+    /// `code` as it prints, of the System V convention, with a function at 0x1100 that reads
+    /// its first floating argument: `mulsd xmm0,xmm0; ret`.
+    fn printed(code: &[u8]) -> String {
+        use crate::interface::tests::{F, printed};
+        printed("sysv", code, &[0xf2, 0x0f, 0x59, 0xc0, 0xc3], F).pseudo.join("\n")
+    }
+
+    fn says(code: &[u8], texts: &[&str]) {
+        let text = printed(code);
+        for t in texts {
+            assert!(text.contains(t), "{t}: {text}");
+        }
+    }
+
+    /// `xmm0 > *(uint64_t*)rdi` is a comparison with an integer to C, and the instruction
+    /// reads a `double` there.
+    #[test]
+    fn an_operand_in_memory_is_the_number_its_operation_reads() {
+        // addsd xmm0,[rdi]; ret
+        says(&[0xf2, 0x0f, 0x58, 0x07, 0xc3], &["__addsd(xmm0, *(double*)rdi)"]);
+        // movsd xmm1,[rdi]; xor eax,eax; comisd xmm1,[rdi+8]; seta al; ret
+        says(&[0xf2, 0x0f, 0x10, 0x0f, 0x31, 0xc0, 0x66, 0x0f, 0x2f, 0x4f, 0x08, 0x0f, 0x97, 0xc0, 0xc3], &["(*(double*)rdi > *(double*)&rdi->field_0x8)"]);
+        // movss xmm1,[rdi]; xor eax,eax; comiss xmm1,[rdi+rsi*4]; seta al; ret
+        says(&[0xf3, 0x0f, 0x10, 0x0f, 0x31, 0xc0, 0x0f, 0x2f, 0x0c, 0xb7, 0x0f, 0x97, 0xc0, 0xc3], &["(*(float*)rdi > ((float*)rdi)[rsi])"]);
+        // cvttsd2si rax,[rdi]; ret
+        says(&[0xf2, 0x48, 0x0f, 0x2c, 0x07, 0xc3], &["(*(double*)rdi)"]);
+        // cvtsi2sd xmm0,[rdi]; ret
+        says(&[0xf2, 0x48, 0x0f, 0x2a, 0x07, 0xc3], &["__cvtsi2sd(*(int64_t*)rdi)"]);
+    }
+
+    /// `movsd xmm0,[rdi]; ret` returns what it read, and the function's line says that is a
+    /// `double`.
+    #[test]
+    fn what_is_returned_as_a_number_is_read_as_one() {
+        says(&[0xf2, 0x0f, 0x10, 0x07, 0xc3], &["return *(double*)rdi;"]);
+    }
+
+    /// `movsd xmm0,[rdi]; movsd [rsi],xmm0` copies eight bytes, whatever they are: two
+    /// `float`s of a structure as well. Nothing here takes them for one number.
+    #[test]
+    fn bytes_that_are_only_copied_stay_bytes() {
+        // ..; xor eax,eax; ret
+        says(&[0xf2, 0x0f, 0x10, 0x07, 0xf2, 0x0f, 0x11, 0x06, 0x31, 0xc0, 0xc3], &["= *(uint64_t*)rdi;", "*(uint64_t*)rsi = "]);
+        // sub rsp,8; movsd xmm0,[rsi]; call rdi; xor eax,eax; add rsp,8; ret: passed to who
+        // does not say what it takes.
+        says(&[0x48, 0x83, 0xec, 0x08, 0xf2, 0x0f, 0x10, 0x06, 0xff, 0xd7, 0x31, 0xc0, 0x48, 0x83, 0xc4, 0x08, 0xc3], &["(*(uint64_t*)rsi /* in xmm0 */"]);
+    }
+
+    /// What an operation made, or a parameter that is one, is stored as a number: through
+    /// `uint64_t*` C cuts it to an integer.
+    #[test]
+    fn a_number_is_stored_as_one() {
+        // movsd xmm1,[rdi]; mulsd xmm1,xmm1; movsd [rsi],xmm1; xor eax,eax; ret
+        says(&[0xf2, 0x0f, 0x10, 0x0f, 0xf2, 0x0f, 0x59, 0xc9, 0xf2, 0x0f, 0x11, 0x0e, 0x31, 0xc0, 0xc3], &["= *(double*)rdi;", "*(double*)rsi = xmm1.2;"]);
+        // movss [rdi+4],xmm0; addss xmm0,xmm0; ret
+        says(&[0xf3, 0x0f, 0x11, 0x47, 0x04, 0xf3, 0x0f, 0x58, 0xc0, 0xc3], &["*(float*)&rdi->field_0x4 = xmm0;"]);
+    }
+
+    /// `void f(float *p, float x) { *p = x; }`: the function's line said `double`, and the store
+    /// kept half of one. Two `float`s come in one register too, and there it says no such thing.
+    #[test]
+    fn a_float_that_is_only_stored_is_one_in_the_functions_line() {
+        use crate::interface::tests::{F, printed};
+        let line = |code: &[u8]| printed("sysv", code, &[0xc3], F);
+        // movss [rdi+4],xmm0; xor eax,eax; ret
+        let one = line(&[0xf3, 0x0f, 0x11, 0x47, 0x04, 0x31, 0xc0, 0xc3]);
+        assert!(one.signature.contains("float xmm0") && one.pseudo.join("\n").contains("*(float*)&rdi->field_0x4 = xmm0;"), "one number: {} {:?}", one.signature, one.pseudo);
+        // movss [rdi],xmm0; shufps xmm0,xmm0,0x55; movss [rsi],xmm0; xor eax,eax; ret
+        let two = line(&[0xf3, 0x0f, 0x11, 0x07, 0x0f, 0xc6, 0xc0, 0x55, 0xf3, 0x0f, 0x11, 0x06, 0x31, 0xc0, 0xc3]);
+        assert!(two.signature.contains("double xmm0"), "two in one register: {} {:?}", two.signature, two.pseudo);
+    }
+
+    /// `x = c ? p[0] : p[1] + y; *q = x;`: one way only loads the number, and the other says
+    /// that it is one. Where the other makes an integer, neither is.
+    #[test]
+    fn a_value_is_a_number_on_every_way_or_on_none() {
+        // test edx,edx; je 1f; movsd xmm1,[rdi]; jmp 2f; 1: movsd xmm1,[rdi+8]; addsd xmm1,xmm0;
+        // 2: movsd [rsi],xmm1; xor eax,eax; ret
+        let sum = [0x85, 0xd2, 0x74, 0x06, 0xf2, 0x0f, 0x10, 0x0f, 0xeb, 0x09, 0xf2, 0x0f, 0x10, 0x4f, 0x08, 0xf2, 0x0f, 0x58, 0xc8, 0xf2, 0x0f, 0x11, 0x0e, 0x31, 0xc0, 0xc3];
+        says(&sum, &["= *(double*)rdi;", "__addsd(*(double*)&rdi->field_0x8, xmm0)", "*(double*)rsi = "]);
+        // The same with `1: lea rax,[rdi+rdi*2]; movq xmm1,rax`.
+        let product = [0x85, 0xd2, 0x74, 0x06, 0xf2, 0x0f, 0x10, 0x0f, 0xeb, 0x09, 0x48, 0x8d, 0x04, 0x7f, 0x66, 0x48, 0x0f, 0x6e, 0xc8, 0xf2, 0x0f, 0x11, 0x0e, 0x31, 0xc0, 0xc3];
+        says(&product, &["= *(uint64_t*)rdi;", "*(uint64_t*)rsi = "]);
+        // test edx,edx; je 1f; js 3f; movsd xmm1,[rdi]; jmp 2f; 1: movsd xmm1,[rdi+8]; addsd xmm1,xmm0; jmp 2f;
+        // 3: lea rax,[rdi+rdi*2]; movq xmm1,rax; 2: ..
+        let either = [
+            0x85, 0xd2, 0x74, 0x08, 0x78, 0x11, 0xf2, 0x0f, 0x10, 0x0f, 0xeb, 0x14, 0xf2, 0x0f, 0x10, 0x4f, 0x08, 0xf2, 0x0f, 0x58, 0xc8, 0xeb, 0x09, 0x48, 0x8d, 0x04, 0x7f, 0x66, 0x48, 0x0f, 0x6e, 0xc8,
+            0xf2, 0x0f, 0x11, 0x0e, 0x31, 0xc0, 0xc3,
+        ];
+        says(&either, &["= *(uint64_t*)rdi;", "__addsd(*(double*)&rdi->field_0x8, xmm0)", "*(uint64_t*)rsi = "]);
+    }
+
+    /// `*q = *p; if (c) q[1] = x + x;` where both numbers are in `xmm1` by turns. The ways meet
+    /// after it, and what `xmm1` holds there nothing reads: that makes no variable of the two.
+    #[test]
+    fn values_in_one_register_by_turns_are_not_one_value() {
+        // movq xmm1,[rdi]; movq [rsi],xmm1; test edx,edx; je 1f; movapd xmm1,xmm0; addsd xmm1,xmm1;
+        // movsd [rsi+8],xmm1; 1: xor eax,eax; ret
+        let turns = [
+            0xf3, 0x0f, 0x7e, 0x0f, 0x66, 0x0f, 0xd6, 0x0e, 0x85, 0xd2, 0x74, 0x0d, 0x66, 0x0f, 0x28, 0xc8, 0xf2, 0x0f, 0x58, 0xc9, 0xf2, 0x0f, 0x11, 0x4e, 0x08, 0x31, 0xc0, 0xc3,
+        ];
+        says(&turns, &["= *(uint64_t*)rdi;", "*(uint64_t*)rsi = ", "*(double*)&rsi->field_0x8 = "]);
+        // sub rsp,8; ..; 1: call rcx; xor eax,eax; add rsp,8; ret: who does not say what it takes
+        // may be passed it, and that is no reader either.
+        let passed = [&[0x48, 0x83, 0xec, 0x08], &turns[..25], &[0xff, 0xd1, 0x31, 0xc0, 0x48, 0x83, 0xc4, 0x08, 0xc3]].concat();
+        says(&passed, &["= *(uint64_t*)rdi;", "*(uint64_t*)rsi = ", " in xmm1"]);
+    }
+
+    /// `double x = a; if (p) x += *p;` kept in the frame: the slot is declared as the number
+    /// it holds, and what takes its bits says that it does.
+    #[test]
+    fn a_slot_that_holds_a_number_is_declared_as_one() {
+        // sub rsp,0x18; movsd [rsp+8],xmm0; test rdi,rdi; je 1f; addsd xmm0,[rdi]; movsd [rsp+8],xmm0; 1:
+        let kept = [0x48, 0x83, 0xec, 0x18, 0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0x48, 0x85, 0xff, 0x74, 0x0a, 0xf2, 0x0f, 0x58, 0x07, 0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08];
+        // movsd xmm0,[rsp+8]; mulsd xmm0,[rsp+8]; add rsp,0x18; ret
+        let product = [&kept[..], &[0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x59, 0x44, 0x24, 0x08, 0x48, 0x83, 0xc4, 0x18, 0xc3]].concat();
+        says(&product, &["    double local_8;", "    local_8 = xmm0;", "__mulsd(local_8, local_8)"]);
+        // mov rax,[rsp+8]; and rax,15; add rsp,0x18; ret
+        let bits = [&kept[..], &[0x48, 0x8b, 0x44, 0x24, 0x08, 0x48, 0x83, 0xe0, 0x0f, 0x48, 0x83, 0xc4, 0x18, 0xc3]].concat();
+        says(&bits, &["    double local_8;", "    local_8 = xmm0;", "(*(uint64_t*)&local_8 & 0xf)"]);
+        // mov rax,[rsp+8]; add rax,1; ..: a sum of integers, and the slot is one.
+        let sum = [&kept[..], &[0x48, 0x8b, 0x44, 0x24, 0x08, 0x48, 0x83, 0xc0, 0x01, 0x48, 0x83, 0xc4, 0x18, 0xc3]].concat();
+        says(&sum, &["    uint64_t local_8;", "    *(double*)&local_8 = xmm0;", "(local_8 + 0x1)"]);
     }
 }

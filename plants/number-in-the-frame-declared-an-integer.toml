@@ -1,0 +1,6 @@
+why = "uint64_t local_8 = xmm0 keeps the number's whole part in C, and the slot keeps the number."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_slot_that_holds_a_number_is_declared_as_one"
+message = "double local_8;"
+breaks = ["crates/n0xis-core/src/floats.rs: Numbers::declare"]

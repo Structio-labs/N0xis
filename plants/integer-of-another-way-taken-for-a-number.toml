@@ -1,0 +1,6 @@
+why = "A register that is a sum of two doubles on one way and a product of integers on another holds bytes, and so does what a third way loads into it."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_value_is_a_number_on_every_way_or_on_none"
+message = "= *(uint64_t*)rdi;"
+breaks = ["crates/n0xis-core/src/floats.rs: Walk::settle"]

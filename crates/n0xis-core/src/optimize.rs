@@ -482,13 +482,19 @@ pub(crate) fn drop_unseen_bits(blocks: &mut [SsaBlock], sp: Option<&'static str>
     }
 }
 
+fn holds_a_quotient(e: &MicroExpr) -> bool {
+    matches!(e, MicroExpr::Binary(BinOp::UDiv | BinOp::SDiv, ..)) || crate::typeinfer::expr_children(e).any(holds_a_quotient)
+}
+
 /// A multiply and shift that is a division for every operand, said as one
 /// ([`crate::divide`]).
 fn division_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> bool {
     let defs = crate::divide::pure_defs(blocks);
     let mut changed = false;
+    let quotients = blocks.iter().any(|b| b.stmts.iter().flat_map(|s| stmt_read_exprs(&s.stmt)).chain(&b.condition).any(holds_a_quotient));
     for_each_block_expr_mut(blocks, |e| {
-        crate::divide::as_division(e, &defs).inspect(|d| {
+        let remainder = || quotients.then(|| crate::divide::as_remainder(e, &defs)).flatten();
+        crate::divide::as_division(e, &defs).or_else(remainder).inspect(|d| {
             delta.push(OptDeltaEntry { pass: "divide", at: None, summary: format!("{e:?} -> {d:?}") });
             changed = true;
         })

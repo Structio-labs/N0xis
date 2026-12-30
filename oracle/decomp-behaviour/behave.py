@@ -15,9 +15,14 @@ Level 1: the same text through one mechanical layer, each rule counted per body:
   star     unary * on an integer: reads as *(uint64_t*)
   bits     double/float in a signature mean the register bits the intrinsics return
            and /*unknown*/ in one is a word
-  float    a floating literal (1024.0, 0.5f) is its bits, which the registers hold and the intrinsics take
+  float    a floating literal (1024.0, 0.5f) and what is read through a pointer to `double` or `float` are numbers: their bits, which
+           the registers hold and the intrinsics take
+  as_said  an access of an integer's type is of an integer, and so is the variable it gives: where a number is wanted (an operand of a
+           floating operation or relational, a `double` returned, passed or stored) its value is converted, as C does it, and a number
+           stored through a pointer to an integer is cut to one. Nothing is known of an access but what the text says
   number_rel a relational with a floating number on a side compares numbers: a floating literal, a `double` parameter, what an
-           operation on numbers gives, a name of a floating register
+           operation on numbers gives, what is read as `double`, a register that no line gives an integer. A side that says it is an
+           integer is converted
   callee   a callee is bound by address in the image; imports by name
   untyped_ptr `struct_x_0 *x` with no printed definition: x points at 24 bytes, and a step from it goes that far, as C has it;
            x->field_0xN reads 64 bits, N bytes from x
@@ -230,7 +235,7 @@ def typed_call(name, address, prototype):
     An `int` in a 64-bit register is cut and extended by the callee's type, as its caller did before the call, and a double goes where a double
     goes. A call that lists another number of arguments than the callee has does not compile: one of the two is wrong."""
     params, ret, variadic = prototype
-    fp = {"double": ("bh_b2d((uint64_t)({}))", "bh_d2b"), "float": ("bh_b2f((uint32_t)({}))", "bh_f2b")}
+    fp = {"double": ("bh_b2d(bh_given_sd({}))", "bh_d2b"), "float": ("bh_b2f(bh_given_ss({}))", "bh_f2b")}
     named = [f"a{i}" for i, t in enumerate(params) if t != "pad"]
     names = iter(named)
     given = ["0" if t == "pad" else fp[t][0].format(next(names)) if t in fp else f"({'uint64_t' if t == 'word' else t})({next(names)})" for t in params]
@@ -261,7 +266,12 @@ def bindings(text, own, table, rules):
             rules.add("callee")
             continue
         m = re.fullmatch(r"(?:lib\w*_so(?:_\d+)*|extern)__(\w+)", n)
-        if m and m[1] in LIBRARY and not LIBRARY[m[1]][2]:
+        if m and m[1] in LIBRARY and LIBRARY[m[1]][2]:
+            # What the dots take goes where C puts it: a number in a floating register, an integer in one of the others.
+            out.append(f'extern uint64_t bh_imp_{m[1]}() __asm__("{m[1]}");\n#define {n}(...) bh_imp_{m[1]}(BH_EACH(bh_dots, __VA_ARGS__))')
+            rules.add("callee")
+            continue
+        if m and m[1] in LIBRARY:
             out.append(f'extern uint64_t bh_imp_{m[1]}() __asm__("{m[1]}");\n' + typed_call(n, f"&bh_imp_{m[1]}", LIBRARY[m[1]]))
             rules.add("callee")
             continue
@@ -380,41 +390,232 @@ def depth0(pattern, text):
 
 COMPUTES = r"__v?(?:(?:add|sub|mul|div|min|max|sqrt|round)s|cvt\w+?2s)([sd])\("
 FLOAT_RELATIONS = {"<": "olt", "<=": "ole", ">": "ogt", ">=": "oge", "==": "oeq", "!=": "une"}
+# The operations that read a floating number, and the letter of its width: `s` or `d`. `__cvtsi2sd` reads an integer.
+READS = re.compile(r"\b__v?(?:(?:add|sub|mul|div|min|max|sqrt|round)s([sd])|cvtt?s([sd])2\w+|fcmp(?:mask)?_\w+?_s([sd]))\(")
+
+# What an expression says it is: a floating number, by its width; else one of these.
+ACCESS = "access"  # memory read as an integer: through a pointer to one, a local declared one, or a variable given nothing else
+INTEGER = "integer"  # an integer otherwise: a parameter declared one, arithmetic, a constant
+BITS = "bits"  # what a register holds, of what the text does not say
+ZERO = "zero"  # nothing but the constant, or nothing at all
+ACCESSES = re.compile(r"\*\s*\((u?int(?:8|16|32|64)_t|double|float)\s*\*\)|\(\((u?int(?:8|16|32|64)_t|double|float)\s*\*\)")
+NUMBER = {"double": 64, "float": 32}
+SUFFIX = {64: "sd", 32: "ss"}
 
 
-def numbers_named(head, body):
-    """The names that hold a floating number, and its width where the text says one: a parameter by its type, a variable by
-    what is computed into it, any other `xmm` one by its name alone."""
-    out = {m[2]: 64 if m[1] == "double" else 32 for m in re.finditer(r"\b(double|float)\s+(\w+)", head.partition("(")[2])}
-    for m in re.finditer(rf"\b([A-Za-z_]\w*) = {COMPUTES}", body):
-        out[m[1]] = 64 if m[2] == "d" else 32
-    for m in re.finditer(r"\b(xmm\w+) = \*\(uint(32|64)_t\*\)", body):
-        out.setdefault(m[1], int(m[2]))
+def access_at(text, m):
+    """Where the access that ACCESSES found ends: `*(T*)rdi`, `*(T*)(rdi + 8)`, `*(T*)&rdi->field_0x8`, `*(T*)&local_0[0x8]`, `((T*)rdi)[i]`."""
+    if m[2]:
+        end = closing(text, m.start())
+        return closing(text, end, "[]") if end and text[end:end + 1] == "[" else None
+    at = m.end()
+    if text[at:at + 1] == "(":
+        return closing(text, at)
+    q = re.compile(r"\s*&?\s*[A-Za-z_]\w*(?:->\w+)*").match(text, at)
+    if not q:
+        return None
+    return closing(text, q.end(), "[]") if text[q.end():q.end() + 1] == "[" else q.end()
+
+
+def typed_reads(text, rules):
+    """What is read as `double` or `float`: its bits, known for a number's. The access itself reads as many."""
+    out, at = "", 0
+    while m := ACCESSES.search(text, at):
+        ty, end = m[1] or m[2], access_at(text, m)
+        if ty not in NUMBER or end is None:
+            out, at = out + text[at:m.end()], m.end()
+            continue
+        rules.add("float")
+        whole = text[m.start():m.end()].replace(ty, f"uint{NUMBER[ty]}_t") + typed_reads(text[m.end():end], rules)
+        out, at = out + text[at:m.start()] + f"bh_{SUFFIX[NUMBER[ty]]}({whole})", end
+    return out + text[at:]
+
+
+def unwrapped(e):
+    """`e` without the parentheses around the whole of it."""
+    e = e.strip()
+    while e.startswith("(") and closing(e, 0) == len(e):
+        e = e[1:-1].strip()
+    return e
+
+
+def choice(e):
+    """`c ? a : b` at the top of `e`, as its three parts."""
+    q = depth0(re.compile(r"\?"), e)
+    c = q and depth0(re.compile(r":"), e)
+    return (e[:q.start()], e[q.end():c.start()], e[c.end():]) if c else None
+
+
+def join(kinds):
+    """What a variable is that is given each of these, or a choice between them. Zero is a number and an integer alike."""
+    kinds = [k for k in kinds if k != ZERO]
+    if not kinds:
+        return ZERO
+    numbers = {k for k in kinds if k in SUFFIX}
+    if numbers:
+        return numbers.pop() if len(numbers) == 1 else BITS
+    return BITS if BITS in kinds else ACCESS if set(kinds) == {ACCESS} else INTEGER
+
+
+def kind_of(e, names):
+    """What the text says `e` is."""
+    e = unwrapped(strip_comments(e))
+    if e in names:
+        return names[e]
+    m = re.fullmatch(r"-?(?:\(long long\))?(0x[0-9a-f]+|\d+)(?:LL)?", e)
+    if m:
+        return INTEGER if int(m[1], 0) else ZERO
+    parts = choice(e)
+    if parts:
+        return join([kind_of(p, names) for p in parts[1:]])
+    m = re.match(r"bh_s([sd])\(", e) or re.match(COMPUTES, e)
+    if m and closing(e, m.end() - 1) == len(e):
+        return 64 if m[1] == "d" else 32
+    m = ACCESSES.match(e)
+    if m and access_at(e, m) == len(e):
+        return NUMBER.get(m[1] or m[2], ACCESS)
+    m = re.match(r"\(\s*u?int\d+_t\s*\)", e)
+    if m:
+        # A register cut to its low half is still a register's bits.
+        inner = kind_of(e[m.end():], names)
+        return BITS if inner in SUFFIX else INTEGER if inner == ACCESS else inner
+    return INTEGER if depth0(re.compile(r"(?<=\s)(?:[-+*/%]|<<|>>)(?=\s)"), e) else BITS
+
+
+ASSIGNS = re.compile(r"(?<![=!<>])=(?!=)")
+
+
+def statement(line):
+    """(what stands before, the place written, the value, what stands after) of `place = value;` or, with no place, of `return value;`."""
+    m = re.match(r"^(\s*)(return\b\s*)?(.*?);(\s*(?://.*)?)$", line)
+    if not m or not m[3]:
+        return None
+    if m[2]:
+        return m[1] + m[2], None, m[3], ";" + m[4]
+    eq = depth0(ASSIGNS, m[3])
+    return (m[1], m[3][:eq.start()].strip(), m[3][eq.end():].strip(), ";" + m[4]) if eq else None
+
+
+def names_said(head, body):
+    """What the text says each name is: a parameter and a local by the type they are declared with, any other by what the lines give it."""
+    out = {}
+    for m in re.finditer(r"\b(double|float|u?int\d+_t|bool)\s+(\w+)\s*(?=[,)])", head.partition("(")[2]):
+        out[m[2]] = NUMBER.get(m[1], INTEGER)
+    for m in re.finditer(r"^\s*(double|float|u?int\d+_t)\s+(\w+);", body, re.M):
+        out[m[2]] = NUMBER.get(m[1], ACCESS)
+    declared, given = set(out), {}
+    for line in body.split("\n"):
+        s = statement(line)
+        if s and s[1] and re.fullmatch(r"[A-Za-z_]\w*", s[1]) and s[1] not in declared:
+            given.setdefault(s[1], []).append(s[2])
+    # A variable given another is what that one is, so round again until nothing changes; once for each is enough.
+    out.update(dict.fromkeys(given, ZERO))
+    for _ in given:
+        was = dict(out)
+        out.update({n: join([kind_of(e, was) for e in values]) for n, values in given.items()})
+        if out == was:
+            break
     return out
 
 
-def number_width(e, numbers):
-    """64 or 32 for an operand that is a floating number of that width, 0 for one of a width it does not say, None for no number."""
-    while e.startswith("(") and e.endswith(")") and depth0(re.compile(r"\)$"), e[1:]) is None and e.count("(") == e.count(")"):
-        e = e[1:-1].strip()
-    if e in numbers:
-        return numbers[e]
-    if re.fullmatch(r"xmm\w+", e):
-        return 0
-    if e.startswith(("bh_d2b(", "bh_f2b(")):
-        return 64 if e[3] == "d" else 32
-    m = re.match(COMPUTES, e)
-    return None if not m else 64 if m[1] == "d" else 32
+def as_number(e, width, names, rules, of=(ACCESS, INTEGER)):
+    """`e` where a number of `width` is wanted. Each side of a choice for itself."""
+    parts = choice(unwrapped(e))
+    if parts and any(kind_of(p, names) in of for p in parts[1:]):
+        return f"({parts[0]}? {as_number(parts[1], width, names, rules, of)} : {as_number(parts[2], width, names, rules, of)})"
+    if kind_of(e, names) not in of:
+        return e
+    rules.add("as_said")
+    return f"bh_{SUFFIX[width]}({'bh_d2b((double)' if width == 64 else 'bh_f2b((float)'}({e})))"
 
 
-def float_relation(a, op, b, numbers, rules):
+def float_relation(a, op, b, names, rules):
     """`xmm0 > 1.0` compares numbers and not the bits this layer holds them in. None where neither side is one."""
-    widths = [number_width(e, numbers) for e in (a, b)]
-    if widths == [None, None]:
+    kinds = [kind_of(e, names) for e in (a, b)]
+    widths = [k for k in kinds if k in SUFFIX]
+    # A register no line says anything of is a number by its name.
+    if not widths and not any(k in (BITS, ZERO) and re.fullmatch(r"xmm\w+", unwrapped(e)) for k, e in zip(kinds, (a, b))):
         return None
-    said = [w for w in widths if w] or [32 if "*(uint32_t*)" in a + b else 64]
+    width = widths[0] if widths else 32 if "(uint32_t*)" in a + b else 64
     rules.add("number_rel")
-    return f"__fcmp_{FLOAT_RELATIONS[op]}_{'sd' if said[0] == 64 else 'ss'}({a}, {b})"
+    return f"__fcmp_{FLOAT_RELATIONS[op]}_{SUFFIX[width]}({as_number(a, width, names, rules)}, {as_number(b, width, names, rules)})"
+
+
+def arguments(text):
+    """The arguments of a call, the text between its parentheses, cut at the commas."""
+    out, d, cur = [], 0, ""
+    for c in text:
+        d += (c in "([") - (c in ")]")
+        if c == "," and d == 0:
+            out, cur = out + [cur.strip()], ""
+        else:
+            cur += c
+    return out + [cur.strip()] if cur.strip() else out
+
+
+CALL = re.compile(r"(?<![\w>])([A-Za-z_]\w*)\(|(?<=\))\(")
+
+
+def operands(text, names, rules):
+    """What each operation and each call in `text` is given: an operation reads a number, so an access that says it is an integer's gives the
+    number it converts to; a call passes a number, or that integer, as such ([`typed_call`])."""
+    out, at = "", 0
+    while m := CALL.search(text, at):
+        end = closing(text, m.end() - 1)
+        name = m[1]
+        if end is None or name in KEYWORDS or not name and not re.search(r"\(\*[^()]*(?:\([^()]*\)[^()]*)*\)$", text[:m.start()]):
+            out, at = out + text[at:m.end()], m.end()
+            continue
+        given = [operands(a, names, rules) for a in arguments(text[m.end():end - 1])]
+        reads = READS.match(name + "(") if name else None
+        if reads:
+            given = [as_number(a, 64 if "d" in reads.groups() else 32, names, rules, (ACCESS,)) for a in given]
+        elif not name or not name.startswith(("__", "bh_", "alloca")):
+            kinds = [kind_of(a, names) for a in given]
+            given = [a if a.startswith("bh_s") else f"bh_{SUFFIX[k]}({a})" if k in SUFFIX else f"bh_int({a})" if k == ACCESS else a for k, a in zip(kinds, given)]
+        out, at = out + text[at:m.end()] + ", ".join(given) + ")", end
+    return out + text[at:]
+
+
+STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+
+
+def without_strings(line):
+    """`line` with a name for each string in it, whose text is no expression, and what puts them back."""
+    strings = STRING.findall(line)
+    names = iter(range(len(strings)))
+    return STRING.sub(lambda m: f"@S{next(names)}@", line), lambda text: re.sub(r"@S(\d+)@", lambda m: strings[int(m[1])], text)
+
+
+def as_said(body, result, names, rules):
+    """Each line with its accesses taken for what they say they are, `result` being what the function's line says it returns."""
+    lines = []
+    for line in body.split("\n"):
+        line, whole = without_strings(line)
+        s = statement(line)
+        if not s:
+            lines.append(whole(operands(typed_reads(line, rules), names, rules)))
+            continue
+        before, place, value, after = s
+        value = operands(typed_reads(value, rules), names, rules)
+        if place is None:
+            value = as_number(value, NUMBER[result], names, rules, (ACCESS,)) if result in NUMBER else value
+            lines.append(whole(before + value + after))
+            continue
+        m = ACCESSES.match(place)
+        if m and access_at(place, m) == len(place):
+            into = NUMBER.get(m[1] or m[2], INTEGER)
+            place = re.sub(r"\b(double|float)\b", lambda q: f"uint{NUMBER[q[1]]}_t", m[0]) + operands(typed_reads(place[m.end():], rules), names, rules)
+        else:
+            into = names.get(place)
+            place = operands(typed_reads(place, rules), names, rules)
+        if into in SUFFIX:
+            value = as_number(value, into, names, rules)
+        elif into in (INTEGER, ACCESS) and kind_of(value, names) in SUFFIX:
+            rules.add("as_said")
+            value = f"bh_cut_{SUFFIX[kind_of(value, names)]}({value})"
+        lines.append(whole(f"{before}{place} = {value}{after}"))
+    return "\n".join(lines)
 
 
 def spell_group(inner, rules, numbers={}):
@@ -433,12 +634,7 @@ def number_rels(text, rules, numbers={}):
     first operand's width, and so passed `(uint16_t)x == -0x1`, which nothing is."""
     out = []
     for line in text.split("\n"):
-        # A string's text is not an expression.
-        strings = []
-        def hide(m):
-            strings.append(m[0])
-            return f"@S{len(strings) - 1}@"
-        masked = re.sub(r'"(?:[^"\\\n]|\\.)*"', hide, line)
+        masked, whole = without_strings(line)
         stack = [""]
         for ch in masked:
             if ch == "(":
@@ -450,8 +646,7 @@ def number_rels(text, rules, numbers={}):
                 stack[-1] += ch
         # A parenthesis never closed: the line is not an expression this reads.
         res = stack[0] if len(stack) == 1 else masked
-        res = re.sub(r"@S(\d+)@", lambda m: strings[int(m[1])], res)
-        out.append(res)
+        out.append(whole(res))
     return "\n".join(out)
 
 
@@ -464,7 +659,7 @@ def float_bits(text, rules):
         if m[1] is None:
             return m[0]
         rules.add("float")
-        return f"bh_f2b({m[1]}f)" if m[2] else f"bh_d2b({m[1]})"
+        return f"bh_ss(bh_f2b({m[1]}f))" if m[2] else f"bh_sd(bh_d2b({m[1]}))"
     return FLOAT.sub(fix, text)
 
 
@@ -492,7 +687,10 @@ def layer(text, sig, rules):
     h2 = re.sub(r"^\s*/\*unknown\*/\s*", "uint64_t ", h2)
     if h2 != head:
         rules.add("bits")
-    rest = number_rels(rest, rules, numbers_named(head, rest))
+    names = names_said(head, rest)
+    result = re.match(r"\s*(\w*)", head)[1]
+    rest = number_rels(as_said(rest, result, names, rules), rules, names)
+    rest = re.sub(r"^(\s*)(double|float)(\s+\w+;)", lambda m: f"{m[1]}uint{NUMBER[m[2]]}_t{m[3]}", rest, flags=re.M)
     # A floating parameter is its register, which every operation in the body takes as bits.
     h2 = re.sub(r"\b(?:double|float)\s+(xmm\d+)\b", r"bh_u128 \1", h2)
     h2 = words_on_the_stack(h2)

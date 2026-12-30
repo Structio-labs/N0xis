@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::ir::CfgArtifact;
 use crate::optimize::{OptDeltaEntry, OptimizePass};
-use crate::render::{c_type, render_condition, render_stmt, RenderNames};
+use crate::render::{c_number, c_type, render_condition, render_stmt, RenderNames};
 
 /// Process memo for "which class names did RTTI recover a vtable for" — the set
 /// consulted to synthesize a `vftable` field at offset 0.
@@ -345,7 +345,13 @@ impl Pass for DecompPass {
         // the types were read from.
         let printed = if matches!(input.style, DecompStyle::Ssa) { &opt.blocks } else { &ssa.blocks };
         let foreign = || offered.raw_flow.slots.not_the_functions_own(&offered.blocks, &crate::frame::FrameTarget::of(ctx));
-        crate::parts::Parts::of(printed, &names, &types.locals, foreign).declare(&mut types.locals);
+        let parts = crate::parts::Parts::of(printed, &names, &types.locals, foreign);
+        parts.declare(&mut types.locals);
+        // What of the body is a floating-point number is the declarations' to say too.
+        let given_by = |target: &n0xis_arch::CallTarget| crate::callee::float_result(ctx, &cfg, target);
+        let around = crate::floats::Around { types: &types, names: &names, given_by: &given_by, image: ctx.image };
+        let numbers = crate::floats::Numbers::of(&[&ssa.blocks, &opt.blocks], &around);
+        numbers.declare(&mut types.locals);
         // Then the user's names, as the parameters got theirs above.
         let local_keys: Vec<String> = types.locals.iter().map(|l| l.name.clone()).collect();
         let mut renamed_locals: HashMap<String, String> = HashMap::new();
@@ -355,7 +361,7 @@ impl Pass for DecompPass {
                 l.name = u.clone();
             }
         }
-        let mut names = names.with_types(&types);
+        let mut names = names.with_types(&types).with_ends(parts.ends).with_numbers(numbers);
         let mut by_body = std::collections::HashSet::new();
         for c in &cfg.callsites {
             if let (Some(va), Some(name)) = (c.target, c.target_name.as_deref())
@@ -437,9 +443,6 @@ impl Pass for DecompPass {
         // and optimized IR so a string used only in dead code still resolves.
         let numbers_are_numbers = ctx.image.is_some_and(|i| !i.runs_where_stated());
         names = names.with_addresses_only_where_formed(numbers_are_numbers).with_settled_arguments(settled);
-        if let Some(image) = ctx.image {
-            names = names.with_float_constants(crate::floats::FloatConstants::of(&[&ssa.blocks, &opt.blocks], image));
-        }
         let addresses = code_addresses(&[&ssa.blocks, &opt.blocks], !numbers_are_numbers);
         let mut strings = recover_strings(&addresses, &LiteralReader { ctx });
         strings.extend(format_strings);
@@ -808,6 +811,9 @@ fn struct_name_of(ty: &str) -> String {
 /// What is said where a variable is declared by its address alone.
 const ROOM: &str = "    // only its address is used: this is the room up to the next variable";
 
+/// What is said where an index that nothing bounds goes into a variable.
+const UNBOUNDED: &str = "    // nothing here bounds an index into it: this is the room up to the next variable";
+
 /// The typed-locals declaration lines for a function's body — one
 /// `type local_XX;` per recovered stack local that actually appears in the
 /// rendered `body`, in stack-offset order. Filtering on appearance keeps the
@@ -829,9 +835,14 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
     let mut lines: std::collections::BTreeMap<i64, String> = locals
         .iter()
         .map(|l| {
-            let ty = l.type_override.clone().unwrap_or_else(|| c_type(l.size_bits, l.signed).to_string());
+            let inferred = if l.floating { c_number(l.size_bits) } else { c_type(l.size_bits, l.signed) };
+            let ty = l.type_override.as_deref().unwrap_or(inferred);
             let elements = l.elements.map(|n| format!("[0x{n:x}]")).unwrap_or_default();
-            let room = if l.elements.is_some() && l.access_count == 0 { ROOM } else { "" };
+            let room = match l.elements {
+                Some(_) if l.unbounded => UNBOUNDED,
+                Some(_) if l.access_count == 0 => ROOM,
+                _ => "",
+            };
             (l.offset, format!("    {ty} {}{elements};{room}", l.name))
         })
         .collect();
@@ -3195,7 +3206,7 @@ mod tests {
     /// `local_8` is no part of a body that names `local_80`.
     #[test]
     fn a_local_is_declared_where_its_whole_name_is_printed() {
-        let local = |offset: i64, name: &str| crate::typeinfer::LocalVar { offset, name: name.to_string(), size_bits: 32, signed: false, access_count: 1, type_override: None, elements: None };
+        let local = |offset: i64, name: &str| crate::typeinfer::LocalVar { offset, name: name.to_string(), size_bits: 32, signed: false, floating: false, access_count: 1, type_override: None, elements: None, unbounded: false };
         let signature = crate::typeinfer::RecoveredSignature { params: Vec::new(), ret: crate::typeinfer::ReturnType::Unknown, ret_registers: Vec::new(), params_known: true, variadic: false, stack_from: 0 };
         let types = TypeArtifact { locals: vec![local(-0x80, "local_80"), local(-0x8, "local_8")], structs: Vec::new(), signature };
         let named = [(-0x18, "local_18".to_string()), (-0x1, "local_1".to_string())].into();

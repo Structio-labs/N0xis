@@ -162,7 +162,7 @@ mod tests {
     fn names() -> RenderNames {
         let param = |reg, name: Option<&str>| ParamInfo { reg, name: reg.into(), ty: CType { bits: 64, signed: false, name: name.map(str::to_string) } };
         let types = TypeArtifact {
-            locals: vec![LocalVar { offset: 0x10, name: "local_10".into(), size_bits: 64, signed: false, access_count: 1, type_override: Some("item *".into()), elements: None }],
+            locals: vec![LocalVar { offset: 0x10, name: "local_10".into(), size_bits: 64, signed: false, floating: false, access_count: 1, type_override: Some("item *".into()), elements: None, unbounded: false }],
             structs: vec![],
             signature: RecoveredSignature { ret: ReturnType::Unknown, params: vec![param("rdi", Some("item *")), param("rsi", None), param("rdx", Some("void *"))], ret_registers: vec![], params_known: true, variadic: false, stack_from: 0 },
         };

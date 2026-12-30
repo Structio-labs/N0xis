@@ -1590,7 +1590,8 @@ fn what_it_takes(ctx: &Ctx, cfg: &CfgArtifact, blocks: &[SsaBlock], flow: &RawFl
     let (mut single, mut double) = (0, 0);
     for (i, reg) in float_regs.iter().enumerate().filter(|(i, _)| floats & bit(*i) != 0) {
         let entry = format!("{reg}.0");
-        match crate::typeinfer::float_param_bits(blocks, &entry).or_else(|| flow.stored_part.get(&entry).copied()) {
+        let stored = || flow.stored_part.get(&entry).copied().or_else(|| crate::typeinfer::float_param_stored(blocks, &entry));
+        match crate::typeinfer::float_param_bits(blocks, &entry).or_else(stored) {
             Some(32) => single |= bit(i),
             Some(64) => double |= bit(i),
             _ => {}
@@ -2283,7 +2284,7 @@ pub(crate) fn settle_format_calls(ctx: &Ctx, cfg: &CfgArtifact, blocks: &mut [Ss
                         .get(i)
                         .and_then(|r| versions.get_or_init(|| Versions::of(cfg, &snapshot)).before(bi, si, r))
                         // A `float` past the named parameters is passed as a `double`.
-                        .map_or_else(|| MicroExpr::Unknown("vector argument".into()), |v| crate::floats::passed_as(MicroExpr::Var(v), Some(64))),
+                        .map_or_else(|| MicroExpr::Unknown("vector argument".into()), |v| crate::floats::passed_as(MicroExpr::Var(v), Some(crate::floats::Reading::said(64)), None)),
                     Place::Stack(at, c) => {
                         let want = call_sp.map(|o| o + layout.shadow + at);
                         let found = want.zip(raw.get(bi)).and_then(|(want, r)| stored_argument(r, raw_at, &frame, want, &assigns, &raw_assigns));

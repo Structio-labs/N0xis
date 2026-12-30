@@ -1,0 +1,6 @@
+why = "local_8 & 0xf of a double local_8 is no C at all, and what the machine masks is its bits."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_slot_that_holds_a_number_is_declared_as_one"
+message = "*(uint64_t*)&local_8 & 0xf"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::declares_access"]

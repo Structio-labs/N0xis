@@ -1,0 +1,6 @@
+why = "The address a loop's pointer ends at is after its array, and printed as that of the variable there: C puts that one anywhere, and the loop never ended."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_pointer_that_goes_over_an_array_ends_at_the_end_of_it"
+message = "&local_0[0x20]"
+breaks = ["crates/n0xis-core/src/render.rs: render_stmt"]

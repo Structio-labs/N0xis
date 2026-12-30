@@ -1,0 +1,6 @@
+why = "Eight bytes in xmm0 before a call to a function nobody knows are a double, or two floats of a structure passed by value: only how many were loaded is known."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::bytes_that_are_only_copied_stay_bytes"
+message = "in xmm0"
+breaks = ["crates/n0xis-core/src/floats.rs: Reading::by"]

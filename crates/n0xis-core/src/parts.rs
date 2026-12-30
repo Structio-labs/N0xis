@@ -17,8 +17,8 @@
 //!
 //! * two accesses share bytes, or an address is taken of the middle of what is accessed;
 //! * an access or an address is at a computed index: it may be to any of the slots that
-//!   follow the one it starts from without a gap, and into the gap after them; where the
-//!   index has a known greatest value, to exactly the elements up to it;
+//!   follow the one it starts from without a gap, and into the gap after them; where a mask,
+//!   a remainder or a loop bounds the index, to exactly the elements it can name;
 //! * a slot is accessed through a variable that holds the address of another one, by a known
 //!   distance: `v = &local_8; v->field_neg_0x8 = 1;`;
 //! * a slot is read that nothing printed stores to, while the address of one below it is
@@ -26,6 +26,7 @@
 //!   the object the address is of;
 //! * the other way round, a slot is stored to that nothing printed reads: `s.b = 2; f(&s)`
 //!   gives the store a reader only in whoever has the address;
+//! * a loop goes over them with a pointer ([`ends`]), as often as it goes round ([`walks`]);
 //! * the address of a slot is handed out, and no access says how wide the slot is: whoever
 //!   has the address may write up to the next place known, so the object has the room up to
 //!   there. As one byte, it had the callee write over the variables beside it.
@@ -36,13 +37,18 @@
 //!
 //! A slot by itself is a variable of its own type, as it always was.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use n0xis_arch::{BinOp, Bits, CallTarget, MicroExpr, MicroStmt, Repeated};
 
 use crate::render::RenderNames;
 use crate::ssa::SsaBlock;
 use crate::typeinfer::LocalVar;
+use walks::Walks;
+
+mod ends;
+mod walks;
+pub(crate) use ends::Ends;
 
 /// Bytes of the frame by the offsets its slots are named by: the first, and the one after
 /// the last.
@@ -71,6 +77,10 @@ fn aligning(width: i64, at_the_end: bool) -> i64 {
 pub(crate) struct Parts {
     /// In order, and none meets another.
     spans: Vec<Span>,
+    /// Those with an index that nothing bounds, by their first byte: how long they are is what
+    /// the frame has room for.
+    unbounded: BTreeSet<i64>,
+    pub(crate) ends: Ends,
 }
 
 impl Parts {
@@ -80,14 +90,19 @@ impl Parts {
     ///
     /// A slot the user gave a type to is what the user says, and no part takes it in.
     pub(crate) fn of(blocks: &[SsaBlock], names: &RenderNames, declared: &[LocalVar], foreign: impl FnOnce() -> Vec<Span>) -> Parts {
-        let mut seen = Seen::of(blocks, names);
         let by_user: BTreeSet<i64> = declared.iter().filter(|l| l.type_override.is_some()).map(|l| l.offset).collect();
+        let foreign = std::cell::LazyCell::new(foreign);
+        let own = |span: Span| by_user.range(span.0..span.1).next().is_none() && !foreign.iter().any(|f| meet(*f, span));
+        let walks = Walks::of(blocks, names);
+        let (ends, gone) = ends::ends(blocks, names, &walks, own);
+        let mut seen = Seen::of(blocks, names, &walks, &ends, gone);
         seen.accesses.retain(|a| !by_user.contains(&a.bytes.0));
         seen.stepped.retain(|s| !by_user.contains(&s.element.0));
 
         // Each slot at the widest it is accessed at or declared as.
         let mut slots: BTreeMap<i64, i64> = BTreeMap::new();
-        for (from, to) in seen.accesses.iter().map(|a| a.bytes).chain(seen.stepped.iter().map(|s| s.element)) {
+        let elements = seen.stepped.iter().map(|s| s.element).chain(ends.objects.iter().copied());
+        for (from, to) in seen.accesses.iter().map(|a| a.bytes).chain(elements) {
             let end = slots.entry(from).or_insert(to);
             *end = to.max(*end);
         }
@@ -98,8 +113,6 @@ impl Parts {
         }
         let mut spans: Vec<Span> = slots.iter().map(|(from, to)| (*from, *to)).collect();
 
-        let foreign = std::cell::LazyCell::new(foreign);
-        let own = |span: Span| by_user.range(span.0..span.1).next().is_none() && !foreign.iter().any(|f| meet(*f, span));
         // The slots that follow one another from `run`.
         let on_from = |mut run: Span| {
             for (from, to) in slots.range(run.0..) {
@@ -113,15 +126,14 @@ impl Parts {
         // Where something begins that has no end to be seen: an index nothing bounds, or an
         // address and no access.
         let mut open: BTreeSet<i64> = BTreeSet::new();
+        let mut unbounded: BTreeSet<i64> = BTreeSet::new();
         let (mut stored, mut read): (Vec<Span>, Vec<Span>) = Default::default();
         for s in &seen.stepped {
-            let reach = match s.last {
-                Some(last) => Some((s.element.0, s.element.1.saturating_add(last))).filter(|all| own(*all)).unwrap_or(s.element),
-                None => {
-                    open.insert(s.element.0);
-                    on_from(s.element)
-                }
-            };
+            let reach = s.last.map(|last| (s.element.0, s.element.1.saturating_add(last))).filter(|all| own(*all)).unwrap_or_else(|| {
+                open.insert(s.element.0);
+                unbounded.insert(s.element.0);
+                on_from(s.element)
+            });
             spans.push(reach);
             if s.stores { &mut stored } else { &mut read }.push(reach);
         }
@@ -148,6 +160,7 @@ impl Parts {
             let byte = (from, from.saturating_add(1));
             if own(byte) {
                 open.insert(from);
+                unbounded.insert(from);
                 spans.push(on_from(byte));
             }
         }
@@ -176,7 +189,7 @@ impl Parts {
         // What somebody else has the address of may go on up to the next thing known, and does
         // where nothing else says what lies between.
         let begins = std::cell::LazyCell::new(|| {
-            let slots = declared.iter().map(|l| l.offset).chain(seen.addresses.iter().copied());
+            let slots = declared.iter().map(|l| l.offset).chain(seen.addresses.iter().copied()).chain(ends.objects.iter().map(|o| o.1));
             slots.chain(joined.iter().map(|s| s.0)).chain(foreign.iter().map(|f| f.0)).collect::<BTreeSet<i64>>()
         });
         let mut longer: Vec<(usize, i64)> = Vec::new();
@@ -192,7 +205,8 @@ impl Parts {
             }
         }
         drop(begins);
-        let mut rooms: BTreeSet<i64> = BTreeSet::new();
+        // An array has the end a pointer is compared with, if of one element.
+        let mut rooms: BTreeSet<i64> = joined.iter().filter(|s| ends.objects.iter().any(|o| meet(*o, **s))).map(|s| s.0).collect();
         for (i, next) in longer {
             joined[i].1 = next;
             rooms.insert(joined[i].0);
@@ -205,7 +219,9 @@ impl Parts {
             let more = longer || slots.range(inside.clone()).next().is_some() || seen.addresses.range(inside).next().is_some();
             more && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
         });
-        Parts { spans: joined }
+        // Not where a loop goes over all of it, and says how long it is.
+        let unbounded = joined.iter().filter(|s| unbounded.range(s.0..s.1).next().is_some() && !ends.objects.contains(s)).map(|s| s.0).collect();
+        Parts { spans: joined, unbounded, ends }
     }
 
     /// Declare each part once in place of the slots in it.
@@ -219,9 +235,11 @@ impl Parts {
                 name: crate::typeinfer::stack_local_name(from),
                 size_bits: 8,
                 signed: false,
+                floating: false,
                 access_count,
                 type_override: None,
                 elements: u32::try_from(to - from).ok(),
+                unbounded: self.unbounded.contains(&from),
             });
         }
         locals.sort_by_key(|l| l.offset);
@@ -259,20 +277,22 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(blocks: &[SsaBlock], names: &RenderNames) -> Seen {
-        let mut values: HashMap<&str, &MicroExpr> = HashMap::new();
-        for s in blocks.iter().flat_map(|b| &b.stmts) {
-            if let MicroStmt::Assign { dst, value } = &s.stmt {
-                values.insert(dst, value);
+    fn of<'b>(blocks: &'b [SsaBlock], names: &'b RenderNames, walks: &Walks<'b>, ends: &Ends, gone: ends::Gone) -> Seen {
+        let mut reader = Reader { names, ends, walks, at: 0, seen: Seen::default() };
+        for (slot, handed) in gone.starts {
+            reader.seen.addresses.insert(slot);
+            if handed {
+                reader.seen.handed_out.insert(slot);
             }
         }
-        let mut reader = Reader { names, values, seen: Seen::default() };
+        reader.seen.stepped = gone.accesses;
         // The addresses kept in slots, and where.
         let mut kept: Vec<(i64, i64)> = Vec::new();
-        for b in blocks {
+        for (at, b) in blocks.iter().enumerate() {
+            reader.at = at;
             // `mov rax,rsp` before a loop that goes over an array with `rax`: the register is
             // another name of the stack pointer until the loop merges it with what it steps to.
-            for p in b.phis.iter().filter(|p| !names.is_frame_register(&p.dst)) {
+            for p in b.phis.iter().filter(|p| !names.is_frame_register(&p.dst) && !gone.told.contains(&p.dst)) {
                 for slot in p.inputs.iter().filter_map(|i| names.slot_at(&MicroExpr::Var(i.value.clone()))) {
                     reader.seen.addresses.insert(slot);
                     reader.seen.handed_out.insert(slot);
@@ -280,6 +300,7 @@ impl Seen {
             }
             for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
                 match &s.stmt {
+                    MicroStmt::Assign { dst, value } if gone.told.contains(dst) => reader.apart(value),
                     // Where the frame pointer is set, it is no address of an object.
                     MicroStmt::Assign { dst, value } => reader.expr(value, !names.is_frame_register(dst)),
                     MicroStmt::Store { addr, value, bits } => {
@@ -313,14 +334,35 @@ impl Seen {
     }
 }
 
-struct Reader<'b> {
+struct Reader<'b, 'w> {
     names: &'b RenderNames,
-    /// What each variable is given. A merge has no entry: it has no one value.
-    values: HashMap<&'b str, &'b MicroExpr>,
+    ends: &'w Ends,
+    walks: &'w Walks<'b>,
+    /// The block that is read.
+    at: usize,
     seen: Seen,
 }
 
-impl<'b> Reader<'b> {
+impl<'b> Reader<'b, '_> {
+    /// What is computed in `e`, an address [`Ends`] tells of.
+    fn apart(&mut self, e: &'b MicroExpr) {
+        match e {
+            _ if self.names.slot_at(e).is_some() => {}
+            MicroExpr::AddrOf(e) => self.apart(e),
+            MicroExpr::Cast { bits, expr, .. } if self.names.is_word_or_wider(*bits) => self.apart(expr),
+            MicroExpr::Binary(BinOp::Add | BinOp::Sub, l, r) => {
+                self.apart(l);
+                self.apart(r);
+            }
+            MicroExpr::Select { cond, a, b } => {
+                self.expr(cond, false);
+                self.apart(a);
+                self.apart(b);
+            }
+            _ => self.expr(e, true),
+        }
+    }
+
     /// `kept`: whether the value of `e` goes on to somewhere. What a comparison is made of
     /// does not.
     fn expr(&mut self, e: &'b MicroExpr, kept: bool) {
@@ -355,9 +397,12 @@ impl<'b> Reader<'b> {
                 self.expr(b, kept);
             }
             MicroExpr::Binary(op, l, r) => {
-                let kept = kept && !crate::optimize::is_comparison(*op);
-                self.expr(l, kept);
-                self.expr(r, kept);
+                let compares = crate::optimize::is_comparison(*op);
+                for (side, other) in [(l, r), (r, l)] {
+                    if !(compares && self.names.slot_at(side).is_some() && self.ends.beside(other).is_some()) {
+                        self.expr(side, kept && !compares);
+                    }
+                }
             }
             _ => crate::typeinfer::expr_children(e).for_each(|c| self.expr(c, kept)),
         }
@@ -387,7 +432,7 @@ impl<'b> Reader<'b> {
             let most = match self.constant(count, 0) {
                 Some(0) => return,
                 Some(n) => Some(n),
-                None => self.greatest(count, 0).map(|most| most.max(1)),
+                None => self.walks.numbers(count, self.at).map(|(_, most)| i128::from(most.max(1))),
             };
             self.seen.stepped.push(Stepped { element: element(slot), last: most.and_then(last), stores });
         } else if let Some((slot, by)) = stepped_from(addr, self.names) {
@@ -414,14 +459,14 @@ impl<'b> Reader<'b> {
             },
             _ => return None,
         };
-        let of = self.names.slot_at(self.values.get(kept.as_str())?)?;
+        let of = self.names.slot_at(self.walks.value(kept)?)?;
         of.checked_add(by).map(|_| (of, by))
     }
 
     fn constant(&self, e: &MicroExpr, depth: usize) -> Option<i128> {
         match e {
             MicroExpr::Const { value, .. } => Some(*value),
-            MicroExpr::Var(v) if depth < 8 => self.constant(self.values.get(v.as_str())?, depth + 1),
+            MicroExpr::Var(v) if depth < 8 => self.constant(self.walks.value(v)?, depth + 1),
             _ => None,
         }
     }
@@ -431,14 +476,12 @@ impl<'b> Reader<'b> {
         if let Some(slot) = self.names.slot_at(addr) {
             self.seen.accesses.push(Access { bytes: bytes(slot), stores });
         } else if let Some((slot, by)) = stepped_from(addr, self.names) {
-            let last = match by.as_slice() {
-                [one] => {
-                    let (index, stride) = scaled(one);
-                    self.greatest(index, 0).and_then(|most| i64::try_from(most.checked_mul(stride)?).ok())
-                }
-                _ => None,
+            // The text goes from the slot, so that is of the object too.
+            let (from, last) = match self.walks.slots(addr, self.at) {
+                Some((least, most)) => (slot.min(least), Some(most.max(slot) - slot.min(least))),
+                None => (slot, None),
             };
-            self.seen.stepped.push(Stepped { element: bytes(slot), last, stores });
+            self.seen.stepped.push(Stepped { element: bytes(from), last, stores });
             by.into_iter().for_each(|e| self.expr(e, true));
         } else if let Some((of, by)) = self.slot_kept(addr) {
             // `v = &local_8; … v->field_neg_0x8`: C reaches it from there only inside one
@@ -446,23 +489,6 @@ impl<'b> Reader<'b> {
             self.seen.stepped.push(Stepped { element: bytes(of + by.min(0)), last: Some(by.abs()), stores });
         } else {
             self.expr(addr, true);
-        }
-    }
-
-    /// The greatest value `e` can have, where a mask says it.
-    fn greatest(&self, e: &MicroExpr, depth: usize) -> Option<i128> {
-        match e {
-            MicroExpr::Binary(BinOp::And, l, r) => match (l.as_ref(), r.as_ref()) {
-                (_, MicroExpr::Const { value, .. }) | (MicroExpr::Const { value, .. }, _) => Some(*value).filter(|v| *v >= 0),
-                _ => None,
-            },
-            // A cast that keeps every bit such a value has.
-            MicroExpr::Cast { signed, bits, expr } => {
-                let kept = (*bits - Bits::from(*signed)).min(126);
-                self.greatest(expr, depth).filter(|v| *v < 1i128 << kept)
-            }
-            MicroExpr::Var(v) if depth < 8 => self.greatest(self.values.get(v.as_str())?, depth + 1),
-            _ => None,
         }
     }
 }
@@ -547,6 +573,124 @@ mod tests {
 
     /// `movups [rsp],xmm0; mov eax,[rsp+8]`.
     const WIDE: &str = "4883ec180f1104248b4424084883c418c3";
+
+    /// ```text
+    /// mov rsi,rsp; lea r9,[rsp+0x20]; again: mov [rsi],rdi; add rsi,8; cmp rsi,r9; jne again
+    /// ```
+    /// between `sub rsp,0x28; mov [rsp+0x20],rcx` and `mov rax,[rsp+0x18]; add rax,[rsp+0x20]`:
+    /// the address after the array is another variable's, and C puts that one anywhere.
+    #[test]
+    fn a_pointer_that_goes_over_an_array_ends_at_the_end_of_it() {
+        let text = printed("4883ec2848894c24204889e64c8d4c242048893e4883c6084c39ce75f4488b44241848034424204883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "uint64_t local_20;", "= &local_0;", "&local_0[0x20]", "*(uint64_t*)&local_0[0x18]"]);
+        assert!(!text.contains("&local_20"), "{text}");
+    }
+
+    /// The same loop under `test edi,edi; je` past it: what `r9` holds meets there what it held
+    /// before, and nobody reads it.
+    #[test]
+    fn an_end_that_meets_another_value_nobody_reads_is_an_end() {
+        let text = printed("4883ec2848894c24204889e685ff74114c8d4c242048893e4883c6084c39ce75f4488b44241848034424204883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "&local_0[0x20]"]);
+        assert!(!text.contains("&local_20"), "{text}");
+    }
+
+    /// `lea r9,[rsp+0x18]; again: mov [rsi],rdi; cmp rsi,r9; je out; add rsi,8; jmp again`: the
+    /// last element is stored to before it is compared, and is of the array.
+    #[test]
+    fn a_pointer_compared_after_it_is_used_goes_over_that_element_too() {
+        let text = printed("4883ec284889e64c8d4c241848893e4c39ce74064883c608ebf2488b4424184883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "&local_0[0x18]", "= *(uint64_t*)&local_0[0x18];"]);
+    }
+
+    /// `again: mov rax,[rsi]; add rdx,rax; add rdx,[rsi+8]; add rsi,8; cmp rsi,r9; jne again` up
+    /// to `rsp+0x18`: each round reads the element after its own, and the last one at the end.
+    #[test]
+    fn an_array_goes_on_to_what_the_last_round_reads() {
+        let text = printed("4883ec284889e64c8d4c241831d2488b064801c2480356084883c6084c39ce75ed4889d04883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "&local_0[0x18]"]);
+    }
+
+    /// The compare stands before the loop's body, `jmp test; again: mov [rsi],rdi; add rsi,8;
+    /// test: cmp rsi,r9; jne again`: where it is equal nothing is stored.
+    #[test]
+    fn a_pointer_used_after_its_comparison_has_ended_there() {
+        let text = printed("4883ec2848894c24204889e64c8d4c2420eb0748893e4883c6084c39ce75f4488b44241848034424204883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "uint64_t local_20;", "&local_0[0x20]"]);
+    }
+
+    /// `mov rcx,rsp; xor eax,eax; again: mov [rcx],edx; add eax,1; add rcx,4; cmp eax,11; jne
+    /// again` between `mov [rsp+0x2c],r8d` and the read of it: how often the loop goes round
+    /// says how many elements the array has, and the slot behind them is another variable.
+    #[test]
+    fn a_loop_that_counts_says_how_long_the_array_is() {
+        let text = printed("4883ec38448944242c4889e131c0891183c0014883c10483f80b75f28b4424280344242c4883c438c3");
+        says(&text, &["uint8_t local_0[0x2c];\n", "uint32_t local_2c;", "*(uint32_t*)&local_0[0x28]"]);
+        // `mov [rsp+rax*4],edx; add rax,1; cmp rax,8; jne again`: the same of an index.
+        let text = printed("4883ec384c8944242031c08914844883c0014883f80875f38b44240c48034424204883c438c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "((uint32_t*)&local_0)["]);
+    }
+
+    /// `lea rcx,[rsp+0x1c]; lea r9,[rsp-4]; again: mov [rcx],edx; sub rcx,4; cmp rcx,r9; jne
+    /// again`: it ends one element before the first, which is no variable below the array.
+    #[test]
+    fn a_pointer_that_goes_down_ends_before_the_first_element() {
+        let text = printed("4883ec38488d4c241c4c8d4c24fc89114883e9044c39c975f58b44240c4883c438c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "&local_0[0x1c]", "&local_0[-0x4]"]);
+        assert!(!text.contains("local_neg_4"), "{text}");
+        // From the element after a slot of its own, down to it.
+        let text = printed("4883ec3844890424488d4c241c4989e189114883e9044c39c975f58b44240c0304244883c438c3");
+        says(&text, &["uint32_t local_0;", "uint8_t local_4[0x1c];\n", "&local_4[-0x4]", "local_0 = "]);
+        // `lea rcx,[rsp+0x20]; mov r9,rsp; again: sub rcx,4; mov [rcx],edx; cmp rcx,r9; jne
+        // again`: it starts after the last one.
+        let text = printed("4883ec384c89442420488d4c24204989e14883e90489114c39c975f58b44240c48034424204883c438c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "= &local_0[0x20];"]);
+    }
+
+    /// `lea r9,[rsp+0x10]; lea r10,[rsp+0x20]; test cl,1; cmovne r10,r9`: the loop ends in the
+    /// middle of the array or at its end, and each is said from its start.
+    #[test]
+    fn an_end_chosen_of_two_is_of_the_array_as_well() {
+        let text = printed("4883ec484c894424204c8d4c24104c8d542420f6c1014d0f45d14889e14889114883c1084c39d175f4488b44240848034424204883c448c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "&local_0[0x10]", "&local_0[0x20]"]);
+        assert!(!text.contains("&local_20"), "{text}");
+    }
+
+    /// `and ecx,3; lea rax,[rsp+rcx*4]; lea r9,[rsp+rcx*4+0x78]; again: mov [rax],edx; add
+    /// rax,0x14; cmp rax,r9; jne again`: one column of six rows. Where it starts is one of four
+    /// elements, and it ends six rows on whichever it is.
+    #[test]
+    fn a_pointer_that_starts_at_an_index_ends_as_many_steps_on() {
+        let text = printed("4881ec880000004c8944247883e103488d048c4c8d4c8c7889104883c0144c39c875f58b44241448034424784881c488000000c3");
+        says(&text, &["uint8_t local_0[0x74];\n", "uint64_t local_78;", "(&local_0[0x78] + "]);
+        assert!(!text.contains("&local_78"), "{text}");
+    }
+
+    /// `mov rcx,rsp; lea r9,[rsp+0x1c]; again: … add rcx,4; sub r9,4; cmp rcx,r9; jb again`.
+    #[test]
+    fn two_pointers_that_go_towards_each_other_are_of_one_array() {
+        let text = printed("4883ec384c894424204889e14c8d4c241c8b01458b114489114189014883c1044983e9044c39c972e88b44240c48034424204883c438c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "= &local_0[0x1c];"]);
+    }
+
+    /// `lea r9,[rsp+0x20]` is where a loop over the first array ends and one over the second
+    /// starts. C has one address for both only inside of one variable.
+    #[test]
+    fn an_end_that_another_loop_starts_from_joins_the_two() {
+        let text = printed("4883ec484c8d4c24204889e04889104883c0084c39c875f44c8d5424404989094983c1084d39d175f4488b44240848034424284883c448c3");
+        says(&text, &["uint8_t local_0[0x40];\n", "= &local_0[0x20];", "*(uint64_t*)&local_0[0x28]"]);
+        assert!(!text.contains("local_20"), "{text}");
+    }
+
+    /// `mov [rsp+rcx*4],edx`, and `lea r9,[rsp+rcx*4]` as the end of a loop: nothing bounds
+    /// `rcx`, so how long the array is stays unknown, and its declaration says so.
+    #[test]
+    fn an_array_that_nothing_bounds_says_so() {
+        for code in ["4883ec384c8944242089148c8b44240c48034424204883c438c3", "4883ec384c894424204889e04c8d0c8c89104883c0044c39c875f58b44240c48034424204883c438c3"] {
+            let text = printed(code);
+            says(&text, &["uint8_t local_0[0x20];    // nothing here bounds an index into it", "uint64_t local_20;"]);
+        }
+    }
 
     /// The four bytes read were stored as the third quarter of sixteen, and the text named
     /// them as a variable nothing sets.
@@ -740,13 +884,13 @@ mod tests {
         assert!(!text.contains("local_0"), "{text}");
     }
 
-    /// `for (i = 0; i < 16; i++) a[i] = 1; … (uint8_t)a[13]`: nothing bounds the index in the
-    /// text and nothing else stores to the element read, so it is one of those the loop stores.
-    /// It was a variable nobody gives a value, and the array ended where it stood.
+    /// `for (i = 0; i < 16; i++) a[i] = 1; … (uint8_t)a[13]`: nothing else stores to the element
+    /// read, so it is one of those the loop stores, which are sixteen. It was a variable nobody
+    /// gives a value, and the array ended where it stood.
     #[test]
     fn an_element_read_by_itself_is_of_the_array_a_loop_fills() {
         let text = printed("4881ec9800000031c048c744c4080100000048ffc04883f81075ee0fb64424704881c498000000c3");
-        says(&text, &["uint8_t local_8[0x90];", "((uint64_t*)&local_8)[", "*(uint8_t*)&local_8[0x68]"]);
+        says(&text, &["uint8_t local_8[0x80];\n", "((uint64_t*)&local_8)[", "*(uint8_t*)&local_8[0x68]"]);
         assert!(!text.contains("local_70"), "{text}");
     }
 

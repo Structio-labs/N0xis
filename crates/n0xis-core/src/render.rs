@@ -14,12 +14,15 @@ use n0xis_arch::{BinOp, CallTarget, FloatRelation, MicroExpr, MicroStmt, UnOp, F
 use n0xis_contracts::Va;
 
 use crate::demangle::demangle;
+use crate::floats::{Numbers, Reading};
 use crate::ir::Callsite;
 use crate::interface::as_possible;
 use crate::signatures::{known_signature, KnownSignature};
 use crate::typeinfer::{is_stack_base, stack_local_name, TypeArtifact};
 
+mod in_c;
 mod sums;
+use in_c::{Side, TypeInC};
 use sums::{signature_of, InC};
 
 /// Before a read of what a register held when the function was called, which its
@@ -68,6 +71,7 @@ pub struct RenderNames {
     /// The locals that more than one slot is in ([`crate::parts`]), as their declarations
     /// say: the offset of the first byte, and of the one after the last.
     parts: std::collections::BTreeMap<i64, i64>,
+    ends: crate::parts::Ends,
     /// Base SSA var name → (field offset → field name). An empty inner map means a
     /// recovered but un-named struct (renders `field_0x{off}`); a populated one
     /// comes from a user/RTTI struct definition bound to this base (renders the
@@ -163,8 +167,8 @@ pub struct RenderNames {
     /// Whether every number in the code is a number
     /// ([`Self::with_addresses_only_where_formed`]).
     numbers_are_numbers: bool,
-    /// The constants the body reads as floating point ([`Self::with_float_constants`]).
-    floats: crate::floats::FloatConstants,
+    /// What of the body is a floating-point number ([`Self::with_numbers`]).
+    numbers: Numbers,
     /// Whether a call's list is what it passes ([`crate::interface`]) and no longer every
     /// register of the convention.
     settled: bool,
@@ -187,6 +191,8 @@ pub struct RenderNames {
 enum Access {
     Read { bits: n0xis_arch::Bits, signed: bool },
     Write { bits: n0xis_arch::Bits },
+    /// Of one floating-point number, a read or a write.
+    Number { bits: n0xis_arch::Bits },
 }
 
 impl Access {
@@ -194,12 +200,13 @@ impl Access {
         match self {
             Access::Read { bits, signed } => c_type(bits, signed),
             Access::Write { bits } => c_type(bits, false),
+            Access::Number { bits } => c_number(bits),
         }
     }
 
     fn bits(self) -> n0xis_arch::Bits {
         match self {
-            Access::Read { bits, .. } | Access::Write { bits } => bits,
+            Access::Read { bits, .. } | Access::Write { bits } | Access::Number { bits } => bits,
         }
     }
 }
@@ -209,6 +216,8 @@ impl Access {
 enum LocalDecl {
     /// Declared with the type recovered from its accesses.
     Inferred { bits: n0xis_arch::Bits, signed: bool },
+    /// The same, and a floating-point number is what is in it.
+    Number { bits: n0xis_arch::Bits },
     /// Declared with a type the user gave (`annotate vartype`). The user's word
     /// for what the slot is; this renderer cannot read a width out of its text, only
     /// whether it is a pointer.
@@ -259,6 +268,7 @@ impl RenderNames {
             slots: crate::frame::SlotNames::default(),
             named_slots: Default::default(),
             parts: Default::default(),
+            ends: Default::default(),
             structs: HashMap::new(),
             param_names: HashMap::new(),
             params: HashSet::new(),
@@ -277,7 +287,7 @@ impl RenderNames {
             data_refs: HashMap::new(),
             vtable_pointers: HashSet::new(),
             numbers_are_numbers: false,
-            floats: Default::default(),
+            numbers: Numbers::default(),
             settled: false,
             user_names: HashMap::new(),
             printed: RefCell::new(BTreeSet::new()),
@@ -379,6 +389,7 @@ impl RenderNames {
                 .map(|l| {
                     let decl = match &l.type_override {
                         Some(ty) => LocalDecl::ByUser(InC::declared(ty)),
+                        None if l.floating => LocalDecl::Number { bits: l.size_bits },
                         None => LocalDecl::Inferred { bits: l.size_bits, signed: l.signed },
                     };
                     (l.offset, decl)
@@ -478,6 +489,33 @@ impl RenderNames {
         self.parts.range(..=slot).next_back().filter(|(_, end)| slot < **end).map(|(start, _)| *start)
     }
 
+    /// Where the pointers of the text that go over a part end.
+    pub(crate) fn with_ends(mut self, ends: crate::parts::Ends) -> Self {
+        self.ends = ends;
+        self
+    }
+
+    /// `e`, an address of the part that holds the slot `inside`, or one beside it that a
+    /// pointer starts or ends at, said from the part's start: what lies beside it is another
+    /// variable, which C may put anywhere.
+    fn said_from(&self, inside: i64, e: &MicroExpr) -> Option<String> {
+        let first = self.part_with(inside)?;
+        let name = || Place::local_at(first, self).bare();
+        let of = |slot: i64| match slot - first {
+            by if by < 0 => format!("&{}[-0x{:x}]", name(), by.unsigned_abs()),
+            by => format!("&{}[0x{by:x}]", name()),
+        };
+        if let Some(slot) = self.slot_at(e) {
+            return Some(if slot == first { format!("&{}", name()) } else { of(slot) });
+        }
+        if let MicroExpr::Select { cond, a, b } = e {
+            let side = |e| self.said_from(inside, e).unwrap_or_else(|| render_expr(e, self));
+            return Some(format!("({} ? {} : {})", render_expr(cond, self), side(a), side(b)));
+        }
+        let (slot, by) = crate::parts::stepped_from(e, self)?;
+        Some(format!("({} + {})", of(slot), added(&by, self)))
+    }
+
     /// How wide this target's registers are, which is the width the IR computes at
     /// unless a cast says less. Without it (a renderer given no architecture) the
     /// operators print as they are.
@@ -506,7 +544,9 @@ impl RenderNames {
             Some(LocalDecl::Inferred { bits, signed }) => match access {
                 Access::Read { bits: read, signed: extended } => *bits == read && (*signed == extended || read >= 32),
                 Access::Write { bits: written } => *bits == written,
+                Access::Number { .. } => false,
             },
+            Some(LocalDecl::Number { bits }) => matches!(access, Access::Number { bits: read } if read == *bits),
             None => false,
         }
     }
@@ -598,10 +638,10 @@ impl RenderNames {
         self
     }
 
-    /// The constants the body reads as floating point: where one is read as that, its
-    /// value prints and not its address.
-    pub(crate) fn with_float_constants(mut self, floats: crate::floats::FloatConstants) -> Self {
-        self.floats = floats;
+    /// What of the body is a floating-point number: an access to one says so, and a
+    /// constant that is one prints its value and not its address.
+    pub(crate) fn with_numbers(mut self, numbers: Numbers) -> Self {
+        self.numbers = numbers;
         self
     }
 
@@ -780,6 +820,11 @@ pub(crate) fn c_type(bits: n0xis_arch::Bits, signed: bool) -> &'static str {
         (512, _) => "__m512",
         _ => "uint64_t",
     }
+}
+
+/// [`c_type`]'s twin for a floating-point number.
+pub(crate) fn c_number(bits: n0xis_arch::Bits) -> &'static str {
+    if bits == 32 { "float" } else { "double" }
 }
 
 /// A pre-SSA or post-SSA variable name is "the flags bookkeeping var" if it's
@@ -967,7 +1012,12 @@ fn stepped(slot: i64, by: &[&MicroExpr], names: &RenderNames) -> String {
         None if !names.steps_by_bytes(slot) => format!("(uint8_t*)&{place}"),
         _ => format!("&{place}"),
     };
-    format!("{from} + {}", by.iter().map(|e| names.number(e, render_expr(e, names))).collect::<Vec<_>>().join(" + "))
+    format!("{from} + {}", added(by, names))
+}
+
+/// What is added to an address, in bytes.
+fn added(by: &[&MicroExpr], names: &RenderNames) -> String {
+    by.iter().map(|e| names.number(e, render_expr(e, names))).collect::<Vec<_>>().join(" + ")
 }
 
 /// The same for an address that is a value here: `lea rax,[rbp+rcx*4-0x30]` is of the
@@ -1196,114 +1246,11 @@ fn is_comparison(op: BinOp) -> bool {
     opposite_comparison(op).is_some()
 }
 
-/// Does C give this operand fewer bits than a register has, by the cast or the
-/// load it is printed with?
-fn c_narrower_than_word(e: &MicroExpr, word: n0xis_arch::Bits) -> Option<bool> {
-    match e {
-        MicroExpr::Cast { signed, bits, .. } | MicroExpr::Load { signed, bits, .. } if *bits < word => Some(*signed),
-        _ => None,
-    }
-}
-
-/// What C makes of the text of `e`, where the machine computes in `word`.
-struct TypeInC {
-    bits: n0xis_arch::Bits,
-    signed: bool,
-}
-
-/// A constant that fits is an `int`, as is a condition and anything narrower than one.
-fn type_in_c(e: &MicroExpr, word: n0xis_arch::Bits) -> TypeInC {
-    let int = TypeInC { bits: 32, signed: true };
-    match e {
-        MicroExpr::Const { value, .. } if (-0x7fff_ffff..=0x7fff_ffff).contains(value) => int,
-        MicroExpr::Const { value, .. } if (0..=0xffff_ffff).contains(value) => TypeInC { bits: 32, signed: false },
-        MicroExpr::Cast { bits, .. } | MicroExpr::Load { bits, .. } if *bits < 32 => int,
-        MicroExpr::Cast { signed, bits, .. } | MicroExpr::Load { signed, bits, .. } => TypeInC { bits: *bits, signed: *signed },
-        MicroExpr::Unary(_, v) | MicroExpr::Binary(BinOp::Shl | BinOp::Shr | BinOp::Sar, v, _) => type_in_c(v, word),
-        MicroExpr::Binary(BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) | MicroExpr::Select { a, b, .. } => {
-            let (a, b) = (type_in_c(a, word), type_in_c(b, word));
-            let bits = a.bits.max(b.bits);
-            TypeInC { bits, signed: (a.signed || a.bits < bits) && (b.signed || b.bits < bits) }
-        }
-        MicroExpr::Unknown(_) => TypeInC { bits: word, signed: false },
-        _ if is_condition(e) => int,
-        _ => TypeInC { bits: word, signed: false },
-    }
-}
-
-/// The greatest `e` can be, where a mask or a width says so.
-fn at_most(e: &MicroExpr) -> Option<i128> {
-    match e {
-        MicroExpr::Const { value, .. } => Some(*value).filter(|v| *v >= 0),
-        MicroExpr::Load { signed: false, bits, .. } if *bits <= 32 => Some((1 << bits) - 1),
-        MicroExpr::Cast { signed: false, bits, expr } if *bits <= 32 => Some(at_most(expr).unwrap_or(i128::MAX).min((1 << bits) - 1)),
-        MicroExpr::Binary(BinOp::And, l, r) => at_most(l).into_iter().chain(at_most(r)).min(),
-        MicroExpr::Unknown(_) => None,
-        _ if is_condition(e) => Some(1),
-        _ => None,
-    }
-}
-
-/// `((uint32_t)a & (uint32_t)b) << 8` is computed by C in 32 bits, and by the machine in 64.
-/// What fits an `int` whatever the values are is the same in both.
-fn c_loses_bits(op: BinOp, l: &MicroExpr, r: &MicroExpr, word: n0xis_arch::Bits) -> bool {
-    let (of_l, of_r) = (type_in_c(l, word), type_in_c(r, word));
-    let width = if op == BinOp::Shl { of_l.bits } else { of_l.bits.max(of_r.bits) };
-    let result = match (op, at_most(l), at_most(r)) {
-        (BinOp::Add, Some(a), Some(b)) => a.checked_add(b),
-        (BinOp::Mul, Some(a), Some(b)) => a.checked_mul(b),
-        (BinOp::Shl, Some(a), Some(by)) if by < 32 => a.checked_mul(1 << by),
-        (BinOp::Sub, Some(a), Some(b)) if of_l.signed && of_r.signed => Some(a.max(b)),
-        _ => None,
-    };
-    width < word && !result.is_some_and(|most| most <= 0x7fff_ffff)
-}
-
-/// A value the machine extended by its sign and one it extended by zeros, both in fewer bits to
-/// C than to the machine: C would take the first for unsigned.
-fn of_two_kinds(l: &MicroExpr, r: &MicroExpr, word: n0xis_arch::Bits) -> bool {
-    let (of_l, of_r) = (type_in_c(l, word), type_in_c(r, word));
-    let signed = if of_l.signed { l } else { r };
-    of_l.signed != of_r.signed && of_l.bits.max(of_r.bits) < word && at_most(signed).is_none()
-}
-
-/// Which side of `l op r`, an equality or an unsigned order, says the word's width. C compares
-/// in the type of the two: a value extended by its sign beside one of 32 bits extended by zeros
-/// loses its high half there, and two that are both signed to it are ordered by their signs.
-fn compared_at_word(op: BinOp, l: &MicroExpr, r: &MicroExpr, word: n0xis_arch::Bits) -> (bool, bool) {
-    let (of_l, of_r) = (type_in_c(l, word), type_in_c(r, word));
-    if of_two_kinds(l, r, word) {
-        // `cmp edi, -1` holds the literal in 32 bits, and C makes it an `uint32_t` too.
-        let in_32_bits = |e: &MicroExpr| matches!(e, MicroExpr::Const { bits: 32, .. });
-        return (of_l.signed && !in_32_bits(l), of_r.signed && !in_32_bits(r));
-    }
-    let bits = of_l.bits.max(of_r.bits);
-    let signed_to_c = (of_l.signed || of_l.bits < bits) && (of_r.signed || of_r.bits < bits);
-    let by_the_sign = signed_to_c && !(at_most(l).is_some() && at_most(r).is_some());
-    let unsigned_order = matches!(op, BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge);
-    let left = !matches!(l, MicroExpr::Const { .. });
-    (unsigned_order && by_the_sign && left, unsigned_order && by_the_sign && !left)
-}
-
-/// `e` cast to the word as C reads it: with its sign or without.
-fn widened(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
-    format!("({}){}", c_type(word, type_in_c(e, word).signed && at_most(e).is_none()), render_expr(e, names))
-}
-
-/// `4 >> cl` of a register is 0 where `cl` is 40. A shift of 32 bits by 40 is one by 8 or
-/// whatever the compiler makes of it. And `-1` is as signed as an `int` is, whatever the shift.
-fn shifted_in_fewer_bits(e: &MicroExpr, by: &MicroExpr, word: n0xis_arch::Bits) -> bool {
-    word > 32 && (matches!(e, MicroExpr::Const { value, .. } if *value < 0) || type_in_c(e, word).bits < word && !is_less_than_32(by))
-}
-
-/// Does a number or a mask say so?
-fn is_less_than_32(e: &MicroExpr) -> bool {
-    let small = |e: &MicroExpr| matches!(e, MicroExpr::Const { value, .. } if (0..32).contains(value));
-    match e {
-        MicroExpr::Binary(BinOp::And, l, r) => small(l) || small(r),
-        // A cast to a byte or more keeps such a number, and makes none of a larger one.
-        MicroExpr::Cast { bits, expr, .. } => *bits >= 8 && is_less_than_32(expr),
-        _ => small(e),
+/// `e`, cast to `to` where that is asked.
+fn cast_to(to: Option<TypeInC>, e: &MicroExpr, names: &RenderNames) -> String {
+    match to {
+        Some(TypeInC { bits, signed }) => format!("({}){}", c_type(bits, signed), render_expr(e, names)),
+        None => render_expr(e, names),
     }
 }
 
@@ -1312,45 +1259,30 @@ fn is_less_than_32(e: &MicroExpr) -> bool {
 /// printed as `(int32_t)rdi * 0x66666667`, which C multiplies in 32 bits and the
 /// machine in 64. It keeps its extension, since that is what the bytes did to it.
 fn at_word(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
-    match c_narrower_than_word(e, word) {
-        Some(signed) => format!("({}){}", c_type(word, signed), render_expr(e, names)),
-        None => render_expr(e, names),
-    }
+    cast_to(in_c::narrower_than(e, word).map(|signed| TypeInC { bits: word, signed }), e, names)
 }
 
-/// Which operand of `l op r` needs casting up: C's conversions give the operation
-/// the width of its widest operand, so one operand at the register's width is enough
-/// (a variable holds one), and a constant has none to give.
-fn widen_left(l: &MicroExpr, r: &MicroExpr, word: n0xis_arch::Bits) -> (bool, bool) {
-    let narrow = |e: &MicroExpr| c_narrower_than_word(e, word).is_some();
-    let constant = |e: &MicroExpr| matches!(e, MicroExpr::Const { .. });
-    match (narrow(l), narrow(r)) {
-        (true, true) => (true, false),
-        (true, false) => (constant(r), false),
-        (false, true) => (false, constant(l)),
-        (false, false) => (false, false),
-    }
+/// What to cast each of two values to, where one is extended by its sign and one by zeros, and
+/// C gives both of them one type.
+fn one_kind(l: &MicroExpr, r: &MicroExpr, word: Option<n0xis_arch::Bits>) -> (Option<TypeInC>, Option<TypeInC>) {
+    let Some(w) = word else { return (None, None) };
+    let (of_l, of_r) = (Side::of(l, w), Side::of(r, w));
+    let two = in_c::of_two_kinds(&of_l, &of_r, w);
+    let cast = |s: Side| (two && s.c.signed).then(|| s.widened(w));
+    (cast(of_l), cast(of_r))
 }
 
-/// One side of a signed comparison at the word, as C must read it to compare signed:
-/// what is already signed as it is, and so is what C makes an `int` of (a literal, a byte);
-/// anything else cast to the signed word. 32 bits extended by zeros are no negative number.
+/// One side of a signed comparison at the word, as C must read it to compare signed.
 fn signed_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
-    match e {
-        MicroExpr::Cast { signed: true, .. } | MicroExpr::Load { signed: true, .. } => render_expr(e, names),
-        MicroExpr::Cast { bits, .. } | MicroExpr::Load { bits, .. } if *bits < 32 => render_expr(e, names),
-        MicroExpr::Const { value, .. } if (-0x8000_0000..=0x7fff_ffff).contains(value) => render_expr(e, names),
-        _ => format!("({}){}", c_type(word, true), render_expr(e, names)),
-    }
+    cast_to((!in_c::ordered_as_it_is(e)).then_some(TypeInC { bits: word, signed: true }), e, names)
 }
 
 /// [`signed_side`]'s twin: an operand C reads as unsigned for an unsigned operator.
 fn unsigned_side(e: &MicroExpr, word: n0xis_arch::Bits, names: &RenderNames) -> String {
-    match e {
-        MicroExpr::Cast { signed: false, .. } | MicroExpr::Load { signed: false, .. } => names.number(e, render_expr(e, names)),
-        MicroExpr::Const { value, .. } if (0..=0x7fff_ffff).contains(value) => render_expr(e, names),
-        _ => format!("({}){}", c_type(word, false), render_expr(e, names)),
+    if in_c::divided_as_it_is(e) {
+        return names.number(e, render_expr(e, names));
     }
+    cast_to(Some(TypeInC { bits: word, signed: false }), e, names)
 }
 
 /// What a cast to `bits` is printed over, without the casts right under it that change
@@ -1412,10 +1344,8 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         // printed the same line: `emu_sar` and `emu_shr` were one text. A cast says
         // which, unless what it shifts already reads as that kind.
         MicroExpr::Binary(op @ (BinOp::Sar | BinOp::Shr), l, r) => {
-            let signed_already = matches!(l.as_ref(), MicroExpr::Cast { signed: true, .. } | MicroExpr::Load { signed: true, .. });
-            let shift_signed = *op == BinOp::Sar;
             let cast = match names.word_bits {
-                Some(w) if signed_already != shift_signed || shifted_in_fewer_bits(l, r, w) => format!("({})", c_type(w, shift_signed)),
+                Some(w) if in_c::shift_says_its_type(*op, &Side::of(l, w), r, w) => format!("({})", c_type(w, *op == BinOp::Sar)),
                 _ => String::new(),
             };
             let shifted = match l.as_ref() {
@@ -1427,14 +1357,15 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         }
         // A constant is an `int` to C, and `<<` computes in the type of what it shifts:
         // `mov eax,1; shl rax,cl` printed as `0x1 << n`, which C shifts in 32 bits, where
-        // the bytes shift 64. Here the shift is at the word (a narrower one is under its
-        // cast, and has no word to widen to).
-        MicroExpr::Binary(BinOp::Shl, l, r) if word.is_some() => {
-            let w = word.expect("just checked");
+        // the bytes shift 64. Under a narrow cast the high bits do not count, but a shift by
+        // 32 or more leaves none of the low ones either, which 32 bits cannot say.
+        MicroExpr::Binary(BinOp::Shl, l, r) if names.word_bits.is_some_and(|w| !under_narrow_cast || w > 32 && !in_c::is_less_than_32(r)) => {
+            let w = names.word_bits.expect("just checked");
+            let of_l = Side::of(l, w);
             let shifted = match l.as_ref() {
                 MicroExpr::Const { value, .. } if w > 32 => format!("({}){}", c_type(w, false), render_const(*value, w)),
-                _ if c_loses_bits(BinOp::Shl, l, r, w) => widened(l, w, names),
-                _ => names.number(l, at_word(l, w, names)),
+                _ if in_c::shifted_at_word(&of_l, r, w) => cast_to(Some(of_l.widened(w)), l, names),
+                _ => names.number(l, render_expr(l, names)),
             };
             format!("({shifted} << {})", render_expr(r, names))
         }
@@ -1453,19 +1384,14 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         }
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) if word.is_some() => {
             let w = word.expect("just checked");
-            let (cast_l, cast_r) = widen_left(l, r, w);
-            let side = |e, cast| if cast { at_word(e, w, names) } else { render_expr(e, names) };
-            if !cast_l && !cast_r && c_loses_bits(*op, l, r, w) {
-                let left = !matches!(l.as_ref(), MicroExpr::Const { .. });
-                let side = |e, cast| if cast { widened(e, w, names) } else { render_expr(e, names) };
-                return operation(*op, (l, side(l, left)), (r, side(r, !left)), names);
-            }
-            operation(*op, (l, side(l, cast_l)), (r, side(r, cast_r)), names)
+            let (of_l, of_r) = (Side::of(l, w), Side::of(r, w));
+            let (wide_l, wide_r) = in_c::summed_at_word(*op, &of_l, &of_r, w);
+            let side = |s: Side, wide: bool| cast_to(wide.then(|| s.widened(w)), s.e, names);
+            operation(*op, (l, side(of_l, wide_l)), (r, side(of_r, wide_r)), names)
         }
-        MicroExpr::Binary(op @ (BinOp::Or | BinOp::Xor), l, r) if word.is_some_and(|w| of_two_kinds(l, r, w)) => {
-            let w = word.expect("just checked");
-            let side = |e| if type_in_c(e, w).signed { widened(e, w, names) } else { render_expr(e, names) };
-            operation(*op, (l, side(l)), (r, side(r)), names)
+        MicroExpr::Binary(op @ (BinOp::Or | BinOp::Xor), l, r) if word.is_some() => {
+            let (cast_l, cast_r) = one_kind(l, r, word);
+            operation(*op, (l, cast_to(cast_l, l, names)), (r, cast_to(cast_r, r, names)), names)
         }
         MicroExpr::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::And | BinOp::Or | BinOp::Xor), l, r) => {
             let side = |e| render_computed(e, names, under_narrow_cast);
@@ -1475,12 +1401,13 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
         // is how C says that of a truth value.
         MicroExpr::Binary(BinOp::Eq, l, r) if is_zero(r) && is_condition(l) => format!("!{}", render_expr(l, names)),
         MicroExpr::Binary(op, l, r) => {
-            let (cast_l, cast_r) = names.word_bits.map_or((false, false), |w| compared_at_word(*op, l, r, w));
-            let side = |e, cast| match names.word_bits {
-                Some(w) if cast => format!("({}){}", c_type(w, false), render_expr(e, names)),
-                _ => render_expr(e, names),
+            let whole = names.word_bits.map(|bits| TypeInC { bits, signed: false });
+            let (wide_l, wide_r) = names.word_bits.map_or((false, false), |w| in_c::compared_at_word(*op, &Side::of(l, w), &Side::of(r, w), w));
+            let side = |e: &MicroExpr, wide: bool, other: &MicroExpr| {
+                let end = names.ends.beside(other).and_then(|inside| names.said_from(inside, e));
+                end.unwrap_or_else(|| cast_to(whole.filter(|_| wide), e, names))
             };
-            format!("({} {} {})", side(l, cast_l), bin_op_text(*op), side(r, cast_r))
+            format!("({} {} {})", side(l, wide_l, r), bin_op_text(*op), side(r, wide_r, l))
         }
         MicroExpr::Cast { signed, bits, expr } => {
             let (width, expr) = under_a_cast(*signed, *bits, expr);
@@ -1503,7 +1430,7 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
             // which is a claim about the value's *kind*, made confidently and
             // wrongly, in the one place a reader looks.
             MicroExpr::Binary(..) | MicroExpr::Unary(..) | MicroExpr::Cast { .. } => {
-                render_expr(inner, names)
+                render_computed(inner, names, under_narrow_cast)
             }
             other => format!("&{}", render_expr(other, names)),
         },
@@ -1518,12 +1445,8 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 format!("{name}({}, {})", render_expr(l, names), render_expr(r, names))
             } else {
                 // C gives the choice one type, that of a sum of the two.
-                let two_kinds = word.is_some_and(|w| of_two_kinds(a, b, w));
-                let side = |e: &MicroExpr| match word {
-                    Some(w) if two_kinds && type_in_c(e, w).signed => widened(e, w, names),
-                    _ => render_expr(e, names),
-                };
-                format!("({} ? {} : {})", render_expr(cond, names), side(a), side(b))
+                let (cast_a, cast_b) = one_kind(a, b, word);
+                format!("({} ? {} : {})", render_expr(cond, names), cast_to(cast_a, a, names), cast_to(cast_b, b, names))
             }
         }
         MicroExpr::OpaqueFlags { mnemonic } => format!("/*flags after {mnemonic}*/"),
@@ -1533,8 +1456,8 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
                 // An operator is of floats only where one of its sides is: between two
                 // general registers it would order their bits as integers, and there the
                 // relation keeps its name.
-                let bits = crate::floats::operand_bits(name)?;
-                if !names.floats.shows(l, bits) && !names.floats.shows(r, bits) {
+                let reading = Reading::by(name)?;
+                if !names.numbers.shows(l, reading, names) && !names.numbers.shows(r, reading, names) {
                     return None;
                 }
                 render_float_relation(relation, &render_operand(name, l, names), &render_operand(name, r, names))
@@ -1547,19 +1470,24 @@ fn render_computed(e: &MicroExpr, names: &RenderNames, under_narrow_cast: bool) 
 
 /// An operand of the intrinsic `name`, as the number that operation reads.
 fn render_operand(name: &str, e: &MicroExpr, names: &RenderNames) -> String {
-    match crate::floats::operand_bits(name) {
-        Some(bits) => render_floating(e, bits, names),
-        None => render_expr(e, names),
-    }
+    render_read(e, Reading::by(name), names)
 }
 
-/// `e`, which is read as a floating-point number of `bits`.
-fn render_floating(e: &MicroExpr, bits: n0xis_arch::Bits, names: &RenderNames) -> String {
+/// `e`, as what reads it takes it: a floating-point number, or `None` for the bits it is.
+fn render_read(e: &MicroExpr, reading: Option<Reading>, names: &RenderNames) -> String {
+    let Some(reading) = reading else { return render_expr(e, names) };
+    if let Some(number) = names.numbers.constant(e, reading.bits) {
+        return number;
+    }
+    if let Some(number) = names.numbers.under_a_cast(e, reading, names) {
+        return render_read(number, Some(reading), names);
+    }
     match e {
         MicroExpr::Select { cond, a, b } => {
-            format!("({} ? {} : {})", render_expr(cond, names), render_floating(a, bits, names), render_floating(b, bits, names))
+            format!("({} ? {} : {})", render_expr(cond, names), render_read(a, Some(reading), names), render_read(b, Some(reading), names))
         }
-        _ => names.floats.number(e, bits).unwrap_or_else(|| render_expr(e, names)),
+        MicroExpr::Load { addr, bits, .. } if reading.said && *bits == reading.bits => access_text(addr, Access::Number { bits: *bits }, names),
+        _ => render_expr(e, names),
     }
 }
 
@@ -1614,7 +1542,7 @@ fn render_call(target: &CallTarget, args: &[MicroExpr], names: &RenderNames) -> 
             let operand = render_operand(name, a, names);
             // `(*rdi)(5, rax.1)`, the bits of a `double` made in `rax`: the second integer
             // argument to a reader, and the callee takes it as its first floating one.
-            let shows = || crate::floats::operand_bits(name).is_some_and(|bits| names.floats.shows(a, bits));
+            let shows = || Reading::by(name).is_some_and(|reading| names.numbers.shows(a, reading, names));
             return match crate::floats::passed_where(name) {
                 Some(reg) if !shows() => format!("{operand} /* in {reg} */"),
                 _ => operand,
@@ -1718,13 +1646,15 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
     }
     Some(match stmt {
         MicroStmt::Assign { dst, value } => {
-            let value = match names.floats.width_of(dst) {
-                Some(bits) => render_floating(value, bits, names),
-                None => render_expr(value, names),
-            };
+            let said = names.ends.said_from(dst).and_then(|inside| names.said_from(inside, value));
+            let value = said.unwrap_or_else(|| render_read(value, names.numbers.given_to(dst), names));
             format!("{} = {value};", names.display_var(dst))
         }
-        MicroStmt::Store { addr, value, bits } => format!("{} = {};", access_text(addr, Access::Write { bits: *bits }, names), render_expr(value, names)),
+        MicroStmt::Store { addr, value, bits } => {
+            let reading = names.numbers.stored(addr, value, *bits, names);
+            let access = if reading.is_some() { Access::Number { bits: *bits } } else { Access::Write { bits: *bits } };
+            format!("{} = {};", access_text(addr, access, names), render_read(value, reading, names))
+        }
         MicroStmt::Call { target, args, ret } => {
             let call = render_call(target, args, names);
             match ret {
@@ -1745,7 +1675,7 @@ pub fn render_stmt(stmt: &MicroStmt, names: &RenderNames) -> Option<String> {
             if names.returns_nothing(e) {
                 "return;".to_string()
             } else {
-                format!("return {};", render_expr(e, names))
+                format!("return {};", render_read(e, names.numbers.returned(), names))
             }
         }
         MicroStmt::Return(None) => "return;".to_string(),
@@ -1888,9 +1818,12 @@ mod tests {
         // `mov eax,1` gives the constant 32 bits; the shift is still the word's.
         let e = MicroExpr::binary(BinOp::Shl, MicroExpr::constant(1, 32), MicroExpr::var("rcx.1"));
         assert_eq!(render_expr(&e, &names), "((uint64_t)0x1 << rcx.1)");
-        // A 32-bit shift is under its cast, and C's `int` is its width: nothing to say.
+        // A 32-bit shift is under its cast and by less than 32, and C's `int` is its width:
+        // nothing to say.
+        let by = MicroExpr::binary(BinOp::And, MicroExpr::var("rcx.1"), MicroExpr::constant(0x1f, 32));
+        let e = MicroExpr::binary(BinOp::Shl, MicroExpr::constant(1, 32), by);
         let e = MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(e) };
-        assert_eq!(render_expr(&e, &names), "(uint32_t)(0x1 << rcx.1)");
+        assert_eq!(render_expr(&e, &names), "(uint32_t)(0x1 << (rcx.1 & 0x1f))");
     }
 
     /// The machine computes these in 64 bits. C computes in the wider of its operands' types and
@@ -1963,6 +1896,44 @@ mod tests {
         // What is kept of the answer is one bit, and what was compared is the whole register.
         let kept = MicroExpr::Cast { signed: false, bits: 8, expr: Box::new(bin(BinOp::Sle, &whole, &number(0))) };
         assert_eq!(render_expr(&kept, &names), "(uint8_t)((int64_t)rdx <= 0x0)");
+    }
+
+    /// The low 32 bits of `x << n` are zeros from 32 on, and C's `uint32_t << n` says nothing there.
+    #[test]
+    fn a_shift_by_32_or_more_is_at_the_word_under_a_narrow_cast_too() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let low = |bits, e| MicroExpr::Cast { signed: false, bits, expr: Box::new(e) };
+        let by = |mask| MicroExpr::binary(BinOp::And, MicroExpr::var("rcx"), MicroExpr::constant(mask, 64));
+        let shl = |e, by| low(32, MicroExpr::Binary(BinOp::Shl, Box::new(e), Box::new(by)));
+        let edi = || low(32, MicroExpr::var("rdi"));
+        for (e, says) in [
+            (shl(edi(), by(0x3f)), "(uint32_t)((uint64_t)(uint32_t)rdi << (rcx & 0x3f))"),
+            (shl(edi(), by(0x1f)), "(uint32_t)((uint32_t)rdi << (rcx & 0x1f))"),
+            (shl(edi(), MicroExpr::constant(3, 8)), "(uint32_t)((uint32_t)rdi << 0x3)"),
+        ] {
+            assert_eq!(render_expr(&e, &names), says);
+        }
+    }
+
+    /// A cast the text has already is not put there once more.
+    #[test]
+    fn what_was_cast_to_the_word_makes_what_is_around_it_as_wide() {
+        let names = RenderNames::new(&[], &crate::UnnamedFunction::Address).with_word_bits(Some(64));
+        let edi = || MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(MicroExpr::var("rdi")) };
+        let number = |v| MicroExpr::constant(v, 64);
+        let bin = |op, l, r| MicroExpr::Binary(op, Box::new(l), Box::new(r));
+        let four = || bin(BinOp::Mul, edi(), number(4));
+        for (e, says) in [
+            (bin(BinOp::Add, four(), number(2)), "(((uint64_t)(uint32_t)rdi * 0x4) + 0x2)"),
+            (bin(BinOp::Sub, bin(BinOp::Shl, number(1), MicroExpr::var("rcx")), number(1)), "(((uint64_t)0x1 << rcx) - 0x1)"),
+            // `lea eax,[rdi*4+2]`: only the low half is kept, and 32 bits have it.
+            (
+                MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(MicroExpr::AddrOf(Box::new(bin(BinOp::Add, four(), number(2))))) },
+                "(uint32_t)(((uint32_t)rdi * 0x4) + 0x2)",
+            ),
+        ] {
+            assert_eq!(render_expr(&e, &names), says);
+        }
     }
 
     #[test]
@@ -2079,8 +2050,10 @@ mod tests {
             name: stack_local_name(offset),
             size_bits,
             signed,
+            floating: false,
             access_count: 1,
             elements: None,
+            unbounded: false,
             type_override: type_override.map(str::to_string),
         }
     }

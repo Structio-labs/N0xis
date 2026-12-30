@@ -1,12 +1,12 @@
---- a/crates/n0xis-core/src/render.rs
-+++ b/crates/n0xis-core/src/render.rs
-@@ -1256,7 +1256,8 @@
-         (BinOp::Sub, Some(a), Some(b)) if of_l.signed && of_r.signed => Some(a.max(b)),
+--- a/crates/n0xis-core/src/render/in_c.rs
++++ b/crates/n0xis-core/src/render/in_c.rs
+@@ -145,7 +145,8 @@
+         (Some(a), Some(by)) if by < 32 => a.checked_mul(1 << by),
          _ => None,
      };
--    width < word && !result.is_some_and(|most| most <= 0x7fff_ffff)
-+    let _ = (width, result);
-+    false
+-    narrower_than(l.e, word).is_some() || l.c.bits < word && !result.is_some_and(|most| most <= 0x7fff_ffff)
++    let _ = result;
++    narrower_than(l.e, word).is_some()
  }
  
- /// A value the machine extended by its sign and one it extended by zeros, both in fewer bits to
+ /// `>>` is arithmetic or logical by the type of what it shifts. Is a cast needed to say which,

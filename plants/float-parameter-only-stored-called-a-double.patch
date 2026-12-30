@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/typeinfer.rs
++++ b/crates/n0xis-core/src/typeinfer.rs
+@@ -986,7 +986,7 @@
+             }
+         }
+     }
+-    stored.then_some(32)
++    None
+ }
+ 
+ fn infer_expr_type(e: &MicroExpr, word: Bits) -> CType {

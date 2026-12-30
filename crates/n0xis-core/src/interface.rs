@@ -19,6 +19,7 @@ use n0xis_contracts::Va;
 
 use crate::Ctx;
 use crate::callee::{Callee, Read, Regs, Uses, Versions, callee_of};
+use crate::floats::Reading;
 use crate::ir::CfgArtifact;
 use crate::prototypes::{Class, Prototype};
 use crate::ssa::{RawFlow, SsaBlock};
@@ -545,13 +546,13 @@ impl<'b> Values<'b> {
 
     /// How wide a floating-point number `version` is, by what it was set to: a load of so
     /// many bits, what an operation gives, a copy of either.
-    fn float_bits(&self, version: &str) -> Option<n0xis_arch::Bits> {
+    fn float_bits(&self, version: &str) -> Option<Reading> {
         let mut version = version;
         for _ in 0..8 {
             match self.values.get(version)? {
                 MicroExpr::Var(from) => version = from,
-                MicroExpr::Load { bits: bits @ (32 | 64), .. } => return Some(*bits),
-                MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => return crate::floats::result_bits(name),
+                MicroExpr::Load { bits: bits @ (32 | 64), .. } => return Some(Reading::as_loaded(*bits)),
+                MicroExpr::Call { target: CallTarget::Intrinsic(name), .. } => return crate::floats::result_bits(name).map(Reading::said),
                 _ => return None,
             }
         }
@@ -985,20 +986,19 @@ impl AtCall<'_, '_> {
     fn value(&self, float: bool, at: usize) -> MicroExpr {
         let value = self.holds(float, at).map_or_else(|| MicroExpr::Unknown("argument".into()), |(v, _)| MicroExpr::Var(v));
         match self.register(float, at) {
-            Some(reg) if float && self.uses.of(true, at) == Read::Unknown => crate::floats::passed_in(value, self.float_bits(at), reg),
-            _ if float => crate::floats::passed_as(value, self.float_bits(at)),
+            reg if float => crate::floats::passed_as(value, self.float_bits(at), reg.filter(|_| self.uses.of(true, at) == Read::Unknown)),
             _ => value,
         }
     }
 
     /// How wide the callee takes it. A `float` past the named parameters of a variadic
     /// function is passed as a `double`.
-    fn float_bits(&self, at: usize) -> Option<n0xis_arch::Bits> {
+    fn float_bits(&self, at: usize) -> Option<Reading> {
         let of = self.uses.of(true, at);
         let unnamed = self.uses.variadic && of != Read::Yes;
         // One it takes with no width known prints as a `double` in its own line, and does here.
         let as_its_line = unnamed || matches!(of, Read::Yes | Read::Declared);
-        self.uses.float_bits(at).or(as_its_line.then_some(64)).or_else(|| self.values.float_bits(&self.holds(true, at)?.0))
+        self.uses.float_bits(at).or(as_its_line.then_some(64)).map(Reading::said).or_else(|| self.values.float_bits(&self.holds(true, at)?.0))
     }
 
     /// Whether what stands there could have been passed: a value of this body, or one it
@@ -1095,7 +1095,7 @@ impl AtCall<'_, '_> {
             MicroExpr::Var(v) if v.starts_with("xmm") => self.values.float_bits(v),
             _ => None,
         };
-        self.words.get(k).map(|w| crate::floats::passed_as(w.value.clone(), self.uses.word_bits(k).or_else(|| by_value(w))))
+        self.words.get(k).map(|w| crate::floats::passed_as(w.value.clone(), self.uses.word_bits(k).map(Reading::said).or_else(|| by_value(w)), None))
     }
 
     /// How many words of the stack the call certainly passes: the ones its callee takes,
@@ -1198,7 +1198,7 @@ fn vars_of<'e>(e: &'e MicroExpr, out: &mut BTreeSet<&'e str>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Pass;
     use n0xis_arch::X64;
@@ -1228,7 +1228,7 @@ mod tests {
         Convention(Snapshot::builder().region(Va(0x1000), vec![0xc3]).build(), abi)
     }
 
-    const F: u64 = 0x1000;
+    pub(crate) const F: u64 = 0x1000;
     const G: u64 = 0x1100;
 
     /// `strtol` built for one year of the language is `__isoc23_strtol`, and glibc's headers
@@ -1249,7 +1249,7 @@ mod tests {
     }
 
     /// `f` at `F` and what it calls at `G`, and the function at `va` as it prints.
-    fn printed(abi: &'static str, f: &[u8], g: &[u8], va: u64) -> crate::PseudoFunction {
+    pub(crate) fn printed(abi: &'static str, f: &[u8], g: &[u8], va: u64) -> crate::PseudoFunction {
         printed_with(abi, f, g, va, None)
     }
 
@@ -1504,7 +1504,7 @@ mod tests {
         f.extend([0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x48, 0x3b, 0x44, 0x24, 0x08, 0x75, 0x05, 0x48, 0x83, 0xc4, 0x18, 0xc3, 0x0f, 0x0b]);
         let said = printed("sysv", &f, &[0xc3], F);
         let text = said.pseudo.join("\n");
-        assert!(said.signature.starts_with("double ") && text.contains("v1 = *(uint64_t*)rsi;") && text.contains("return v1;"), "{text}");
+        assert!(said.signature.starts_with("double ") && text.contains("v1 = *(double*)rsi;") && text.contains("return v1;"), "{text}");
     }
 
     /// The same with a `ret` for each: `rax` holds what the first was made of, and was what the

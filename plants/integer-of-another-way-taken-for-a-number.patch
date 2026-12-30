@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -582,7 +582,7 @@
+             while let Some(h) = group.get(at) {
+                 for beside in &open[h] {
+                     match says(beside) {
+-                        Some(what) => all = all.or(what),
++                        Some(what) => all = if what.integer { all } else { all.or(what) },
+                         None => group.extend(seen.insert(*beside).then_some(*beside)),
+                     }
+                 }

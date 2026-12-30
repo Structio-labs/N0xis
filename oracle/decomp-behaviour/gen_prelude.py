@@ -40,6 +40,23 @@ static inline R128 bh_lo(R128 a,uint64_t lo){return (a>>64<<64)|lo;}
 #define SS2(n,e) static inline R128 n(R128 a,R128 b){float x=bh_b2f((uint32_t)a),y=bh_b2f((uint32_t)b);(void)x;(void)y;return (a>>32<<32)|bh_f2b(e);}
 SD2(__addsd,x+y) SD2(__subsd,x-y) SD2(__mulsd,x*y) SD2(__divsd,x/y) SD2(__minsd,x<y?x:y) SD2(__maxsd,x>y?x:y)
 SS2(__addss,x+y) SS2(__subss,x-y) SS2(__mulss,x*y) SS2(__divss,x/y) SS2(__minss,x<y?x:y) SS2(__maxss,x>y?x:y)
+/* What the layer reads as a floating number: its bits, in a register of their own; and one cut to the integer it is stored as. */
+static inline R128 bh_sd(uint64_t b){return b;}
+static inline R128 bh_ss(uint32_t b){return b;}
+#define bh_cut_sd(x) ((uint64_t)(int64_t)bh_b2d((uint64_t)(x)))
+#define bh_cut_ss(x) ((uint64_t)(int64_t)bh_b2f((uint32_t)(x)))
+/* An argument the text says is an integer, and a call that takes a number: C converts the one to the other. A type of its own says which. */
+typedef unsigned long long bh_int_t;
+#define bh_int(x) ((bh_int_t)(x))
+#define bh_given_sd(x) _Generic((x),bh_int_t:bh_d2b((double)_Generic((x),bh_int_t:(x),default:0)),default:_Generic((x),bh_int_t:0,default:(uint64_t)(x)))
+#define bh_given_ss(x) _Generic((x),bh_int_t:bh_f2b((float)_Generic((x),bh_int_t:(x),default:0)),default:_Generic((x),bh_int_t:0,default:(uint32_t)(uint64_t)(x)))
+#define bh_dots(x) _Generic((x),R128:bh_b2d(_Generic((x),R128:(uint64_t)(x),default:0)),default:(x))
+#define BH_EACH(f,...) __VA_OPT__(BH_1(BH_1(BH_1(BH_ONE(f,__VA_ARGS__)))))
+#define BH_1(...) BH_2(BH_2(BH_2(__VA_ARGS__)))
+#define BH_2(...) __VA_ARGS__
+#define BH_ONE(f,x,...) f(x)__VA_OPT__(,BH_AGAIN BH_PARENS (f,__VA_ARGS__))
+#define BH_PARENS ()
+#define BH_AGAIN() BH_ONE
 /* A number computed of one lane is that number; __movsd and __movss put it under the rest of a register, __movq under nothing. */
 static inline R128 __sqrtsd(R128 a){return bh_d2b(sqrt(bh_b2d((uint64_t)a)));}
 static inline R128 __sqrtss(R128 a){return bh_f2b(sqrtf(bh_b2f((uint32_t)a)));}

@@ -1,0 +1,10 @@
+--- a/crates/n0xis-core/src/typeinfer.rs
++++ b/crates/n0xis-core/src/typeinfer.rs
+@@ -981,7 +981,6 @@
+         for s in &b.stmts {
+             match &s.stmt {
+                 MicroStmt::Store { value: MicroExpr::Var(v), bits: 32, .. } if v == entry_var => stored = true,
+-                other if crate::optimize::stmt_read_exprs(other).any(is_it) => return None,
+                 _ => {}
+             }
+         }

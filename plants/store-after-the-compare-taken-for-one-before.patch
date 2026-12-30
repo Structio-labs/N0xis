@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -250,7 +250,7 @@
+             if b == at {
+                 return true;
+             }
+-            left.extend(self.goes_to[b].iter().copied().filter(|next| Some(*next) != set && seen.insert(*next)));
++            left.extend(self.goes_to[b].iter().copied().filter(|next| (Some(*next) != set || true) && seen.insert(*next)));
+         }
+         false
+     }

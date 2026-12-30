@@ -1,13 +1,13 @@
---- a/crates/n0xis-core/src/render.rs
-+++ b/crates/n0xis-core/src/render.rs
-@@ -1281,8 +1281,8 @@
-     let signed_to_c = (of_l.signed || of_l.bits < bits) && (of_r.signed || of_r.bits < bits);
-     let by_the_sign = signed_to_c && !(at_most(l).is_some() && at_most(r).is_some());
+--- a/crates/n0xis-core/src/render/in_c.rs
++++ b/crates/n0xis-core/src/render/in_c.rs
+@@ -187,8 +187,8 @@
+     }
+     let by_the_sign = l.c.with(r.c).signed && !(at_most(l.e).is_some() && at_most(r.e).is_some());
      let unsigned_order = matches!(op, BinOp::Ult | BinOp::Ule | BinOp::Ugt | BinOp::Uge);
--    let left = !matches!(l, MicroExpr::Const { .. });
+-    let left = !matches!(l.e, MicroExpr::Const { .. });
 -    (unsigned_order && by_the_sign && left, unsigned_order && by_the_sign && !left)
 +    let _ = (unsigned_order, by_the_sign);
 +    (false, false)
  }
  
- /// `e` cast to the word as C reads it: with its sign or without.
+ /// Is `e` a side of a signed comparison or division as it stands: signed already, or what C

@@ -103,7 +103,7 @@ class Shrinker:
         s = json.load(open(setdir + "/set.json"))
         self.engine, self.fn, self.work, self.n = engine, fn, work, 0
         self.kinds, self.bits = s["held"][fn]
-        cc, opt = build.split("-", 1)
+        cc, opt = build.removesuffix("-fwrapv").split("-", 1)
         self.lib = ("gen", cc, f"-{opt} -fwrapv")
         self.start = open(s["source"]).read().split("\n")
         shutil.rmtree(work, ignore_errors=True)

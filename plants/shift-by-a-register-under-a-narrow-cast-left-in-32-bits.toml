@@ -1,0 +1,6 @@
+why = "The low half of a shift by 32 or more is zeros, and a shift of 32 bits in C by as much is anything."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::a_shift_by_32_or_more_is_at_the_word_under_a_narrow_cast_too"
+message = "(uint32_t)((uint64_t)(uint32_t)rdi << (rcx & 0x3f))"
+breaks = ["crates/n0xis-core/src/render.rs: render_computed"]

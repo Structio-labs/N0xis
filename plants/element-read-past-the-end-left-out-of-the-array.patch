@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -217,7 +217,7 @@
+         while let Some((v, from)) = left.pop() {
+             if let Some(from) = from {
+                 let to = self.through.get(v).into_iter().flatten().filter(|(b, _)| self.precedes(*b, at, v)).map(|(_, to)| from.saturating_add(*to)).max();
+-                walk.beyond = walk.beyond.max(to.unwrap_or(0));
++                let _ = to;
+             }
+             if !seen.insert(v) {
+                 comes_back = true;

@@ -1,0 +1,6 @@
+why = "addsd reads a double where the text said *(uint64_t*)rdi, which to C is an integer to convert: 1.0 in memory was 4.6e18 in the sum."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::an_operand_in_memory_is_the_number_its_operation_reads"
+message = "__addsd(xmm0, *(double*)rdi)"
+breaks = ["crates/n0xis-core/src/render.rs: render_read"]

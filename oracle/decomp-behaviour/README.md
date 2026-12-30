@@ -30,6 +30,13 @@ the engine from every number published before. Integers are compared as C compar
 A comparison with a floating side compares numbers, not the bits that hold them, and a floating argument or result goes in
 the register the convention gives it.
 
+Of an access it takes the text at its word. `*(double*)rdi` reads a number. `*(uint64_t*)rdi`, a local declared `uint64_t`
+and a variable the lines give nothing else are integers, and where a number is wanted (an operand of `__addsd` or of a
+comparison with a number, a `double` returned, passed or stored) such a one is converted, as C converts it; a number stored
+through `uint64_t*` is cut to an integer. What is still read for more than it says: a register is taken for the bits it
+holds, so a parameter in an integer register, a cast, or the result of an `&` or `|` is not converted under an operation, and
+a function whose line says it returns an integer hands a number's bits on.
+
 `--only NAME` runs one set of functions written for one question: `atomics`, `lanes`, `shapes`, `alloca`, `apart`, `copies`,
 `ways` (which register a function returns in, on each way back). Each is one author's, written with the question in mind, and
 was read while the engine was mended: it shows that a fault is gone, not how often there is one.

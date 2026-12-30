@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -1327,7 +1327,7 @@
+         // `mov eax,1; shl rax,cl` printed as `0x1 << n`, which C shifts in 32 bits, where
+         // the bytes shift 64. Under a narrow cast the high bits do not count, but a shift by
+         // 32 or more leaves none of the low ones either, which 32 bits cannot say.
+-        MicroExpr::Binary(BinOp::Shl, l, r) if names.word_bits.is_some_and(|w| !under_narrow_cast || w > 32 && !in_c::is_less_than_32(r)) => {
++        MicroExpr::Binary(BinOp::Shl, l, r) if names.word_bits.is_some_and(|_| !under_narrow_cast) => {
+             let w = names.word_bits.expect("just checked");
+             let of_l = Side::of(l, w);
+             let shifted = match l.as_ref() {

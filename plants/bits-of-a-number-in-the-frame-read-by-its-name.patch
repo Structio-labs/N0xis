@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -515,7 +515,7 @@
+                 Access::Write { bits: written } => *bits == written,
+                 Access::Number { .. } => false,
+             },
+-            Some(LocalDecl::Number { bits }) => matches!(access, Access::Number { bits: read } if read == *bits),
++            Some(LocalDecl::Number { .. }) => true,
+             None => false,
+         }
+     }

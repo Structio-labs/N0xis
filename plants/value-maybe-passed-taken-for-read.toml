@@ -1,0 +1,6 @@
+why = "What stands in xmm1 before a call to a function nobody knows may be passed or left over, and that tied two values the register held by turns."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::values_in_one_register_by_turns_are_not_one_value"
+message = "in xmm1"
+breaks = ["crates/n0xis-core/src/floats.rs: Walk::expr"]

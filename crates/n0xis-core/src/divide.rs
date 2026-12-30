@@ -22,9 +22,13 @@
 //! The compilers choose `m` to meet exactly these bounds, so what they emit
 //! passes; anything that does not pass stays the multiply and shift it is, which
 //! is correct and longer. The forms below are the ones gcc and clang emit at
-//! `-O2` for 32- and 64-bit operands on a 64-bit target; a divisor needing a
-//! multiplier past the word (gcc's add-back form, `x / 7` unsigned) is not
-//! among them and is left alone.
+//! `-O2` for 32- and 64-bit operands on a 64-bit target. For a multiplier of 33
+//! bits (`x / 7` unsigned) gcc adds the operand back, and clang multiplies by it
+//! at 64 bits; the one of 65 bits a 64-bit operand would need is left alone.
+//!
+//! What is left of `x` when the quotient's multiple is taken from it is the
+//! remainder, however the multiple is put together (`x - ((q + q*2) << 2)` for
+//! `x % 12`): both are sums of multiples of the same values, and are compared as such.
 
 use std::collections::HashMap;
 
@@ -73,9 +77,9 @@ pub(crate) fn pure_defs(blocks: &[SsaBlock]) -> HashMap<String, MicroExpr> {
 fn is_pure(e: &MicroExpr) -> bool {
     match e {
         MicroExpr::Const { .. } | MicroExpr::Var(_) => true,
-        MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } => is_pure(v),
+        MicroExpr::Unary(_, v) | MicroExpr::Cast { expr: v, .. } | MicroExpr::AddrOf(v) => is_pure(v),
         MicroExpr::Binary(_, l, r) => is_pure(l) && is_pure(r),
-        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if name == "__mulh" || name == "__umulh" => {
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if matches!(name.as_str(), "__mulh" | "__umulh" | "__cqo" | "__cdq") => {
             args.iter().all(is_pure)
         }
         _ => false,
@@ -102,6 +106,14 @@ fn unsigned_bits(e: &MicroExpr) -> Option<Bits> {
         MicroExpr::Cast { signed: false, bits, expr } => Some(unsigned_bits(expr).map_or(*bits, |b| b.min(*bits))),
         MicroExpr::Load { signed: false, bits, .. } => Some(*bits),
         _ => None,
+    }
+}
+
+/// An operand kept in a variable, `movsxd rax,edi`, as the extension that made it.
+fn extended<'a>(e: &'a MicroExpr, defs: &'a HashMap<String, MicroExpr>) -> &'a MicroExpr {
+    match resolve(e, defs) {
+        of @ MicroExpr::Cast { .. } => of,
+        _ => e,
     }
 }
 
@@ -140,7 +152,7 @@ fn signed_floor<'a>(e: &'a MicroExpr, defs: &'a HashMap<String, MicroExpr>, cut:
         // A 64-bit product of a sign-extended narrower operand: exact while it
         // cannot overflow, `|x| * m < 2^63`.
         MicroExpr::Binary(BinOp::Mul, l, r) if s > 0 && s < 64 => {
-            let (x, m) = times_constant(l, r)?;
+            let (x, m) = times_constant(l, r).map(|(x, m)| (extended(x, defs), m))?;
             let MicroExpr::Cast { signed: true, bits: w, .. } = x else { return None };
             (*w <= 32 && m.checked_shl(*w - 1).is_some_and(|b| b < 1 << 63)).then_some(Floor { x, m, n: s, w: *w, product: inner })
         }
@@ -149,7 +161,7 @@ fn signed_floor<'a>(e: &'a MicroExpr, defs: &'a HashMap<String, MicroExpr>, cut:
             if constant(width)? != 64 {
                 return None;
             }
-            let (x, m) = times_constant(a, b)?;
+            let (x, m) = times_constant(a, b).map(|(x, m)| (extended(x, defs), m))?;
             let w = match x {
                 MicroExpr::Cast { signed: true, bits, .. } => *bits,
                 _ => 64,
@@ -208,9 +220,12 @@ pub(crate) fn as_division(e: &MicroExpr, defs: &HashMap<String, MicroExpr>) -> O
         // product inside the word, or `__umulh(x, m) >> s`.
         MicroExpr::Binary(BinOp::Shr, t, k) => {
             let s = u32::try_from(constant(k)?).ok()?;
+            if let Some((x, m)) = added_back(t, defs) {
+                return Some(divide(BinOp::UDiv, x, divisor((1 << 32) + m, 33 + s, 32, false)?));
+            }
             match resolve(t, defs) {
                 MicroExpr::Binary(BinOp::Mul, l, r) if s < 64 => {
-                    let (x, m) = times_constant(l, r)?;
+                    let (x, m) = times_constant(l, r).map(|(x, m)| (extended(x, defs), m))?;
                     let w = unsigned_bits(x)?;
                     let fits = m.checked_mul((1u128 << w) - 1).is_some_and(|p| p < 1 << 64);
                     (w < 64 && fits).then_some(())?;
@@ -221,13 +236,21 @@ pub(crate) fn as_division(e: &MicroExpr, defs: &HashMap<String, MicroExpr>) -> O
                     if constant(width)? != 64 {
                         return None;
                     }
-                    let (x, m) = times_constant(a, b)?;
+                    let (x, m) = times_constant(a, b).map(|(x, m)| (extended(x, defs), m))?;
                     let w = unsigned_bits(x).map_or(64, |w| w.min(64));
                     Some(divide(BinOp::UDiv, x, divisor(m, 64 + s, w, false)?))
                 }
                 _ => None,
             }
         }
+        // The whole upper half, `__umulh(x, m)`.
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } if name == "__umulh" => {
+            let [a, b, width] = args.as_slice() else { return None };
+            let (x, m) = times_constant(a, b).map(|(x, m)| (extended(x, defs), m))?;
+            (constant(width)? == 64).then_some(())?;
+            Some(divide(BinOp::UDiv, x, divisor(m, 64, unsigned_bits(x).map_or(64, |w| w.min(64)), false)?))
+        }
+        MicroExpr::Call { target: CallTarget::Intrinsic(name), args } => of_one_word(name, args, defs),
         // Signed, gcc: `floor - sign` with the sign as `0`/`-1`, both sides at 64
         // bits or both cut to 32. Either way the difference is the quotient at 64
         // bits: cut, a negative floor is `2^32 + q` and its sign `2^32 - 1`.
@@ -253,6 +276,190 @@ pub(crate) fn as_division(e: &MicroExpr, defs: &HashMap<String, MicroExpr>) -> O
             Some(MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(divide(BinOp::SDiv, f.x, divisor(f.m, f.n, f.w, true)?)) })
         }
         _ => None,
+    }
+}
+
+/// The processor's own division of two words, where the upper one says no more than the lower:
+/// zeros before `div`, copies of the sign before `idiv`.
+fn of_one_word(name: &str, args: &[MicroExpr], defs: &HashMap<String, MicroExpr>) -> Option<MicroExpr> {
+    let (op, signed) = match name {
+        "__udiv" => (BinOp::UDiv, false),
+        "__urem" => (BinOp::UMod, false),
+        "__idiv" => (BinOp::SDiv, true),
+        "__irem" => (BinOp::SMod, true),
+        _ => return None,
+    };
+    let [high, low, by, width] = args else { return None };
+    let w = Bits::try_from(constant(width)?).ok().filter(|w| matches!(w, 32 | 64))?;
+    let says_no_more = match (signed, without_cast32(resolve(without_cast32(high).1, defs)).1) {
+        (false, MicroExpr::Const { value: 0, .. }) => true,
+        (true, MicroExpr::Call { target: CallTarget::Intrinsic(extends), args }) => {
+            extends == if w == 64 { "__cqo" } else { "__cdq" } && args.first().is_some_and(|x| same_word(x, low, w, defs))
+        }
+        _ => false,
+    };
+    let whole = |e: &MicroExpr| match w {
+        64 => e.clone(),
+        _ => canonical(&MicroExpr::Cast { signed, bits: w, expr: Box::new(e.clone()) }),
+    };
+    says_no_more.then(|| MicroExpr::binary(op, whole(low), whole(by)))
+}
+
+/// Are the low `w` bits of these two one value?
+fn same_word(a: &MicroExpr, b: &MicroExpr, w: Bits, defs: &HashMap<String, MicroExpr>) -> bool {
+    low_word(a, w, defs) == low_word(b, w, defs)
+}
+
+/// What the low `w` bits of `e` are of: `e` without the casts that keep them, and without the
+/// names of its copies.
+fn low_word<'a>(mut e: &'a MicroExpr, w: Bits, defs: &'a HashMap<String, MicroExpr>) -> &'a MicroExpr {
+    loop {
+        e = match e {
+            MicroExpr::Cast { bits, expr, .. } if *bits >= w => expr,
+            MicroExpr::Var(v) => match defs.get(v) {
+                Some(of @ (MicroExpr::Var(_) | MicroExpr::Cast { .. })) if !matches!(of, MicroExpr::Cast { bits, .. } if *bits < w) => of,
+                _ => return e,
+            },
+            _ => return e,
+        }
+    }
+}
+
+/// `x` and `m` of `h + ((x - h) >> 1)` with `h = (x * m) >> 32`: half of `x * (2^32 + m) >> 32`,
+/// put so that it fits 32 bits, as gcc does where a multiplier does not.
+fn added_back<'a>(e: &'a MicroExpr, defs: &'a HashMap<String, MicroExpr>) -> Option<(&'a MicroExpr, u128)> {
+    let word = |e: &'a MicroExpr| without_cast32(resolve(without_cast32(e).1, defs));
+    let half_of_the_rest = |e: &'a MicroExpr| match word(e).1 {
+        MicroExpr::Binary(BinOp::Shr, rest, one) if constant(one) == Some(1) && (without_cast32(rest).0 || word(rest).0) => match word(rest).1 {
+            MicroExpr::Binary(BinOp::Sub, x, h) => Some((x.as_ref(), h.as_ref())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let MicroExpr::Binary(BinOp::Add, a, b) = word(e).1 else { return None };
+    let ((x, h), high) = half_of_the_rest(a).map(|r| (r, b)).or_else(|| half_of_the_rest(b).map(|r| (r, a)))?;
+    let MicroExpr::Binary(BinOp::Shr, product, by) = word(high).1 else { return None };
+    let MicroExpr::Binary(BinOp::Mul, l, r) = resolve(product, defs) else { return None };
+    let (of, m) = times_constant(l, r).map(|(x, m)| (extended(x, defs), m))?;
+    let fits = constant(by) == Some(32) && m < 1 << 32 && unsigned_bits(of).is_some_and(|w| w <= 32);
+    (fits && same_word(x, of, 32, defs) && same_word(h, high, 32, defs)).then_some((of, m))
+}
+
+/// `e` as a remainder: a sum in which some `x` stands once and its quotient by `d` minus `d`
+/// times, and nothing else.
+pub(crate) fn as_remainder(e: &MicroExpr, defs: &HashMap<String, MicroExpr>) -> Option<MicroExpr> {
+    let (w, sum) = match e {
+        MicroExpr::Cast { signed: false, bits: 32, expr } => (32, expr.as_ref()),
+        _ => (64, e),
+    };
+    // `lea` adds as `add` does.
+    let sum = if let MicroExpr::AddrOf(sum) = sum { sum } else { sum };
+    if !matches!(sum, MicroExpr::Binary(BinOp::Add | BinOp::Sub, ..)) {
+        return None;
+    }
+    let mut all = Multiples { w, defs, of: Vec::new(), left: 48 };
+    all.add(sum, 1, 0)?;
+    let quotients: Vec<(MicroExpr, u64)> = all.of.iter().filter(|(e, _)| matches!(e, MicroExpr::Binary(BinOp::UDiv | BinOp::SDiv, ..))).cloned().collect();
+    quotients.into_iter().find_map(|(quotient, times)| {
+        let MicroExpr::Binary(op, x, d) = &quotient else { return None };
+        let by = u64::try_from(constant(d)?).ok()?;
+        (times == by.wrapping_neg() & all.mask() && by > 1 && by <= 1 << 32).then_some(())?;
+        let mut rest = Multiples { w, defs, of: all.of.clone(), left: 48 };
+        rest.put(quotient.clone(), by);
+        rest.add(x, u64::MAX, 0)?;
+        rest.of.is_empty().then_some(())?;
+        let signed = *op == BinOp::SDiv;
+        let left = MicroExpr::binary(if signed { BinOp::SMod } else { BinOp::UMod }, x.as_ref().clone(), d.as_ref().clone());
+        Some(if signed && w == 32 { MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(left) } } else { left })
+    })
+}
+
+/// A sum of multiples of other values, as far as its low `w` bits go.
+struct Multiples<'a> {
+    w: Bits,
+    defs: &'a HashMap<String, MicroExpr>,
+    of: Vec<(MicroExpr, u64)>,
+    /// How many expressions more are read: a sum of sums of sums doubles with each.
+    left: u32,
+}
+
+impl Multiples<'_> {
+    fn mask(&self) -> u64 {
+        if self.w == 32 { 0xffff_ffff } else { u64::MAX }
+    }
+
+    fn put(&mut self, e: MicroExpr, times: u64) {
+        let mask = self.mask();
+        match self.of.iter_mut().find(|(of, _)| *of == e) {
+            Some((_, n)) => *n = n.wrapping_add(times) & mask,
+            None => self.of.push((e, times & mask)),
+        }
+        self.of.retain(|(_, n)| *n != 0);
+    }
+
+    fn add(&mut self, e: &MicroExpr, times: u64, depth: u32) -> Option<()> {
+        self.left = self.left.checked_sub(1)?;
+        match e {
+            MicroExpr::Cast { bits, expr, .. } if *bits >= self.w => self.add(expr, times, depth),
+            MicroExpr::AddrOf(e) => self.add(e, times, depth),
+            MicroExpr::Binary(BinOp::Add, l, r) => {
+                self.add(l, times, depth)?;
+                self.add(r, times, depth)
+            }
+            MicroExpr::Binary(BinOp::Sub, l, r) => {
+                self.add(l, times, depth)?;
+                self.add(r, times.wrapping_neg(), depth)
+            }
+            MicroExpr::Binary(BinOp::Mul, l, r) if times_constant(l, r).is_some() => {
+                let (e, by) = times_constant(l, r)?;
+                self.add(e, times.wrapping_mul(by as u64), depth)
+            }
+            MicroExpr::Binary(BinOp::Shl, l, k) if constant(k).is_some_and(|k| k < 64) => self.add(l, times.wrapping_mul(1 << constant(k)?), depth),
+            // `(x / 5) & ~1` is twice `x / 10`.
+            MicroExpr::Binary(BinOp::And, l, m) => {
+                let by = match m.as_ref() {
+                    MicroExpr::Const { value: value @ -0x80..=-2, .. } if value.unsigned_abs().is_power_of_two() => value.unsigned_abs() as i128,
+                    _ => 1,
+                };
+                let quotient = match l.as_ref() {
+                    _ if by == 1 => None,
+                    MicroExpr::Binary(BinOp::UDiv, x, d) => constant(d).map(|d| MicroExpr::binary(BinOp::UDiv, x.as_ref().clone(), MicroExpr::constant(d as i128 * by, 64))),
+                    MicroExpr::Binary(BinOp::Shr, h, k) => {
+                        let k = constant(k)? as i128 + i128::from(by.trailing_zeros());
+                        as_division(&MicroExpr::Binary(BinOp::Shr, h.clone(), Box::new(MicroExpr::constant(k, 8))), self.defs)
+                    }
+                    _ => None,
+                };
+                match quotient {
+                    Some(q) => self.put(q, times.wrapping_mul(by as u64)),
+                    None => self.put(e.clone(), times),
+                }
+                Some(())
+            }
+            MicroExpr::Var(v) if depth < 8 => match self.defs.get(v) {
+                Some(of) if self.goes_on(of) => self.add(of, times, depth + 1),
+                _ => {
+                    self.put(e.clone(), times);
+                    Some(())
+                }
+            },
+            _ => {
+                self.put(e.clone(), times);
+                Some(())
+            }
+        }
+    }
+
+    fn goes_on(&self, e: &MicroExpr) -> bool {
+        match e {
+            MicroExpr::Cast { bits, expr, .. } => *bits >= self.w && self.goes_on(expr),
+            MicroExpr::AddrOf(e) => self.goes_on(e),
+            MicroExpr::Var(_) | MicroExpr::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::UDiv | BinOp::SDiv, ..) => true,
+            MicroExpr::Binary(BinOp::And, l, r) => {
+                matches!((l.as_ref(), r.as_ref()), (MicroExpr::Binary(BinOp::Shr | BinOp::UDiv, ..), MicroExpr::Const { value: ..0, .. }))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -285,7 +492,9 @@ mod tests {
     ];
     /// `int x / 3`: the floor taken with a logical shift by 32, the same low half.
     const GCC_I32_3: &[u8] = &[0x48, 0x63, 0xc7, 0xc1, 0xff, 0x1f, 0x48, 0x69, 0xc0, 0x56, 0x55, 0x55, 0x55, 0x48, 0xc1, 0xe8, 0x20, 0x29, 0xf8, 0xc3];
-    /// `unsigned x / 7`: the multiplier needs 33 bits, and gcc adds back. Not a form read here.
+    /// `unsigned x / 7`: the multiplier needs 33 bits. gcc adds the operand back, and clang
+    /// multiplies at 64 bits.
+    const CLANG_U32_7: &[u8] = &[0x89, 0xf8, 0x48, 0xb9, 0x00, 0x00, 0x00, 0xa0, 0x24, 0x49, 0x92, 0x24, 0x48, 0xf7, 0xe1, 0x48, 0x89, 0xd0, 0xc3];
     const GCC_U32_7: &[u8] =
         &[0x89, 0xf8, 0x48, 0x69, 0xc0, 0x25, 0x49, 0x92, 0x24, 0x48, 0xc1, 0xe8, 0x20, 0x29, 0xc7, 0xd1, 0xef, 0x01, 0xf8, 0xc1, 0xe8, 0x02, 0xc3];
 
@@ -342,7 +551,9 @@ mod tests {
 
     #[test]
     fn a_multiply_and_shift_that_divides_for_every_operand_is_a_division() {
-        let cases: [Case; 7] = [
+        let cases: [Case; 9] = [
+            (GCC_U32_7, "(uint32_t)rdi.0 / 0x7", |x| u64::from(x as u32 / 7)),
+            (CLANG_U32_7, "(uint32_t)rdi.0 / 0x7", |x| u64::from(x as u32 / 7)),
             (GCC_U32_10, "((uint32_t)rdi.0 / 0xa)", |x| u64::from(x as u32 / 10)),
             (GCC_I32_10, "((int32_t)rdi.0 / 0xa)", |x| (x as i32 / 10) as u64),
             (GCC_U64_10, "((uint64_t)rdi.0 / 0xa)", |x| x / 10),
@@ -409,8 +620,59 @@ mod tests {
         let text_near = text(&near);
         assert!(!text_near.contains(" / "), "{text_near}");
         assert!(text_near.contains("0xccccccce"), "{text_near}");
-        let add_back = text(GCC_U32_7);
-        assert!(!add_back.contains(" / "), "{add_back}");
+        // `/ 7` with its multiplier two off.
+        let mut near = GCC_U32_7.to_vec();
+        near[5] = 0x27;
+        let text_near = text(&near);
+        assert!(!text_near.contains(" / "), "{text_near}");
+    }
+
+    /// gcc -O2 and clang -O2 of `x % d`, the text it should say and C's own answer.
+    #[test]
+    fn what_a_multiple_of_the_quotient_leaves_is_the_remainder() {
+        fn unsigned<const D: u64>(x: u64) -> u64 {
+            (x as u32 as u64) % D
+        }
+        fn signed(x: u64) -> u64 {
+            (x as i32 % 10) as u32 as u64
+        }
+        let cases: [(&str, &str, fn(u64) -> u64); 14] = [
+            ("89f8baabaaaaaa480fafc248c1e8238d144089f8c1e20229d0c3", "(uint32_t)rdi.0 % 0xc", unsigned::<12>),
+            ("89fa89f84869d22549922448c1ea2029d0d1e801d0c1e8028d14c50000000029c289f829d0c3", "(uint32_t)rdi.0 % 0x7", unsigned::<7>),
+            ("4863c789fa4869c067666666c1fa1f48c1f82229d08d148089f801d229d0c3", "(int32_t)rdi.0 % 0xa", signed),
+            ("48b8cdcccccccccccccc48f7e74889d048c1e803488d14804889f84801d24829d0c3", "(uint64_t)rdi.0 % 0xa", |x| x % 10),
+            ("48b8676666666666666648f7ef4889d04889fa48c1fa3f48c1f8024829d0488d14804889f84801d24829d0c3", "(int64_t)rdi.0 % 0xa", |x| (x as i64 % 10) as u64),
+            ("89f84869c01f85eb5148c1e8256bd06489f829d0c3", "(uint32_t)rdi.0 % 0x64", unsigned::<100>),
+            ("89f889f9baabaaaaaa480fafd148c1ea23c1e2028d0c5229c8c3", "(uint32_t)rdi.0 % 0xc", unsigned::<12>),
+            ("89f848b9000000a02449922448f7e18d04d50000000029c28d043ac3", "(uint32_t)rdi.0 % 0x7", unsigned::<7>),
+            ("4863c74869c8676666664889ca48c1ea3f48c1f92201d101c98d0c8929c8c3", "(int32_t)rdi.0 % 0xa", signed),
+            ("48b9cdcccccccccccccc4889f848f7e148c1ea024883e2fe488d04924829c74889f8c3", "(uint64_t)rdi.0 % 0xa", |x| x % 10),
+            ("48b967666666666666664889f848f7e94889d048c1e83f48c1fa024801c24801d2488d04924829c74889f8c3", "(int64_t)rdi.0 % 0xa", |x| (x as i64 % 10) as u64),
+            ("89f889f94869c91f85eb5148c1e9256bc96429c8c3", "(uint32_t)rdi.0 % 0x64", unsigned::<100>),
+            // `mov eax,edi; xor edx,edx; mov ecx,10; div ecx; mov eax,edx`, and with `cdq; idiv`.
+            ("89f831d2b90a000000f7f189d0c3", "(uint32_t)rdi.0 % 0xa", unsigned::<10>),
+            ("89f899b90a000000f7f989d0c3", "(int32_t)(uint32_t)rdi.0 % 0xa", signed),
+        ];
+        for (code, says, answer) in cases {
+            let code: Vec<u8> = (0..code.len() / 2).map(|i| u8::from_str_radix(&code[2 * i..2 * i + 2], 16).unwrap()).collect();
+            let printed = text(&code);
+            assert!(printed.contains(says), "`{says}` is not in\n{printed}");
+            assert!(!printed.contains(" / ") && !printed.contains("__"), "{printed}");
+            let blocks = optimized(&code);
+            for x in operands() {
+                assert_eq!(run(&blocks, x), answer(x), "{says} of {x:#x}");
+            }
+        }
+    }
+
+    /// `x - 11 * (x / 10)` and `y - 10 * (x / 10)` are no remainders.
+    #[test]
+    fn a_sum_that_is_no_remainder_stays_a_sum() {
+        for code in ["89f8b9cdcccccc480fafc148c1e8236bc00b29c789f8c3", "89f8b9cdcccccc480fafc148c1e8236bc00a29c689f0c3"] {
+            let code: Vec<u8> = (0..code.len() / 2).map(|i| u8::from_str_radix(&code[2 * i..2 * i + 2], 16).unwrap()).collect();
+            let printed = text(&code);
+            assert!(printed.contains("(uint32_t)rdi.0 / 0xa") && !printed.contains(" % "), "{printed}");
+        }
     }
 
     /// The bound against every operand, at a width small enough to try them all.

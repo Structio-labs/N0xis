@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -174,7 +174,7 @@
+             b.condition.iter().for_each(|e| read.uses(e, at, false));
+         }
+         // A merge takes a value on only where somebody reads what it makes.
+-        let mut merged: Vec<&str> = read.elsewhere.iter().chain(&read.compared).copied().collect();
++        let mut merged: Vec<&str> = read.merges.keys().copied().collect();
+         while let Some(v) = merged.pop() {
+             for input in read.merges.get(v).into_iter().flatten() {
+                 if read.elsewhere.insert(input) {

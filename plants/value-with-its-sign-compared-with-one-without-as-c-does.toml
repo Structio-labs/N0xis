@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "render::tests::what_is_compared_says_its_width_where_c_would_take_another"
 message = "((uint64_t)(int32_t)rsi == (uint32_t)rdi)"
-breaks = ["crates/n0xis-core/src/render.rs: compared_at_word"]
+breaks = ["crates/n0xis-core/src/render/in_c.rs: compared_at_word"]

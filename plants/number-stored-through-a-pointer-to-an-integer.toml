@@ -1,0 +1,6 @@
+why = "*(uint64_t*)rsi = a sum of two doubles is that sum cut to an integer in C, and the instruction stores the double."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_number_is_stored_as_one"
+message = "*(double*)rsi = xmm1.2;"
+breaks = ["crates/n0xis-core/src/render.rs: render_stmt"]

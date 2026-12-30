@@ -1,0 +1,6 @@
+why = "The register that held where a loop ends meets another value after it, as every register does; read by nobody, that is no use of the address."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_end_that_meets_another_value_nobody_reads_is_an_end"
+message = "&local_0[0x20]"
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Read::of"]

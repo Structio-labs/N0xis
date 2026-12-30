@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -242,7 +242,7 @@
+     /// Declare each slot that is a number as one.
+     pub(crate) fn declare(&self, locals: &mut [LocalVar]) {
+         for l in locals.iter_mut().filter(|l| l.elements.is_none()) {
+-            l.floating = self.slots.contains(&(l.offset, l.size_bits));
++            l.floating = false;
+         }
+     }
+ 

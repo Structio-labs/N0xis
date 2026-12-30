@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_constant_read_as_floating_point_prints_as_its_value"
 message = "eight bytes copied"
-breaks = ["crates/n0xis-core/src/floats.rs: ReadAs::width"]
+breaks = ["crates/n0xis-core/src/floats.rs: TakenFor::width"]

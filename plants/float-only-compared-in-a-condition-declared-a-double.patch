@@ -1,0 +1,10 @@
+--- a/crates/n0xis-core/src/typeinfer.rs
++++ b/crates/n0xis-core/src/typeinfer.rs
+@@ -956,7 +956,6 @@
+             }
+         }
+         // `if (limit > x)` may be all that is done with it.
+-        b.condition.iter().for_each(|c| scan(c, entry_var, &mut found));
+     }
+     found
+ }

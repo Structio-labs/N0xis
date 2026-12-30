@@ -1,0 +1,6 @@
+why = "A function that puts its float argument into memory and does nothing else with it had `double xmm0` in its line, and a double stored as four bytes in its body."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_float_that_is_only_stored_is_one_in_the_functions_line"
+message = "one number:"
+breaks = ["crates/n0xis-core/src/typeinfer.rs: float_param_stored"]

@@ -21,15 +21,42 @@ for raw, want in [
     got = behave.number_rels(raw, rules)
     assert got == want, (raw, got, want)
 
-# A relational between floating numbers compares them, not the bits they are held in; between two that nothing says are, the integers.
-head, body = "double f(float xmm1, uint64_t rdi)", "{ v1 = __addsd(a, b); v2 = __cvttsd2si(a); xmm3 = *(uint32_t*)rdi; }"
-named = behave.numbers_named(head, body)
-assert named == {"xmm1": 32, "v1": 64, "xmm3": 32}, named
+# What the text says each name is: a parameter and a local by the type of its declaration, any other by what the lines give it.
+head = "double f(float xmm1, uint64_t rdi, struct_rsi_0 *rsi)"
+body = """{
+    double local_8;
+    uint64_t local_10;
+    v1 = __addsd(a, b);
+    v2 = __cvttsd2si(a);
+    xmm3 = *(uint32_t*)rdi;
+    xmm4 = *(double*)&rsi->field_0x8;
+    xmm5 = xmm3;
+    v3 = (c ? xmm3 : xmm4);
+    v4 = 0x0;
+    v4 = ((uint64_t*)rdi)[v1];
+    v5 = (rdi + 0x8);
+    xmm6 = (xmm4 & *(__m128*)(0x2000));
+    v7 = v8;
+    v8 = v7;
+    v8 = *(uint64_t*)rdi;
+    return v1;
+}"""
+named = behave.names_said(head, body)
+A, I = behave.ACCESS, behave.INTEGER
+assert named == {"xmm1": 32, "rdi": I, "local_8": 64, "local_10": A, "v1": 64, "v2": behave.BITS, "xmm3": A, "xmm4": 64, "xmm5": A, "v3": 64, "v4": A,
+                 "v5": I, "xmm6": behave.BITS, "v7": A, "v8": A}, named
+
+# A relational between floating numbers compares them, not the bits they are held in; between two that nothing says are, the integers. A side that
+# says it is an integer is one, and is converted.
 for raw, want in [
-    ("if ((xmm0_1 > bh_d2b(1.0))) {", "if ((__fcmp_ogt_sd(xmm0_1, bh_d2b(1.0)))) {"),
-    ("if (!(v1 <= rdi)) {", "if (!(__fcmp_ole_sd(v1, rdi))) {"),
-    ("x = ((*(uint64_t*)rdi != xmm1) ? a : b);", "x = ((__fcmp_une_ss(*(uint64_t*)rdi, xmm1)) ? a : b);"),
-    ("if ((xmm0_1 == *(uint32_t*)rdi)) {", "if ((__fcmp_oeq_ss(xmm0_1, *(uint32_t*)rdi))) {"),
+    ("if ((xmm0_1 > bh_sd(bh_d2b(1.0)))) {", "if ((__fcmp_ogt_sd(xmm0_1, bh_sd(bh_d2b(1.0))))) {"),
+    ("if (!(v1 <= rdi)) {", "if (!(__fcmp_ole_sd(v1, bh_sd(bh_d2b((double)(rdi)))))) {"),
+    ("x = ((*(uint32_t*)rdi != xmm1) ? a : b);", "x = ((__fcmp_une_ss(bh_ss(bh_f2b((float)(*(uint32_t*)rdi))), xmm1)) ? a : b);"),
+    ("if ((xmm0_1 == *(uint32_t*)rdi)) {", "if ((__fcmp_oeq_ss(xmm0_1, bh_ss(bh_f2b((float)(*(uint32_t*)rdi)))))) {"),
+    ("if ((bh_sd(*(uint64_t*)rdi) < v1)) {", "if ((__fcmp_olt_sd(bh_sd(*(uint64_t*)rdi), v1))) {"),
+    ("if ((xmm0_1 > 0x0)) {", "if ((__fcmp_ogt_sd(xmm0_1, 0x0))) {"),
+    ("if ((xmm0_1 > -0x80000000LL)) {", "if ((__fcmp_ogt_sd(xmm0_1, bh_sd(bh_d2b((double)(-0x80000000LL)))))) {"),
+    ("if ((xmm3 > xmm5)) {", "if ((xmm3 > xmm5)) {"),
     ("if ((v2 > rdi)) {", "if ((v2 > rdi)) {"),
     ("if ((__cvttsd2si(v1) > rdi)) {", "if ((__cvttsd2si(v1) > rdi)) {"),
 ]:
@@ -37,13 +64,50 @@ for raw, want in [
     assert got == want, (raw, got, want)
 
 for raw, want in [
-    ("x = __mulsd(xmm0_1, 1024.0);", "x = __mulsd(xmm0_1, bh_d2b(1024.0));"),
-    ("x = __mulss(-1.0e-5f, y);", "x = __mulss(bh_f2b(-1.0e-5f), y);"),
+    ("x = __mulsd(xmm0_1, 1024.0);", "x = __mulsd(xmm0_1, bh_sd(bh_d2b(1024.0)));"),
+    ("x = __mulss(-1.0e-5f, y);", "x = __mulss(bh_ss(bh_f2b(-1.0e-5f)), y);"),
     ('p = "pi is 3.14";', 'p = "pi is 3.14";'),
     ("x = xmm1_2 + 0x10;", "x = xmm1_2 + 0x10;"),
 ]:
     got = behave.float_bits(raw, rules)
     assert got == want, (raw, got, want)
+
+# An access is what it says: read as `double` a number, read as an integer one, and C converts it where a number is wanted.
+IS, IN = "bh_sd(bh_d2b((double)({})))", "bh_ss(bh_f2b((float)({})))"
+for raw, want in [
+    ("    x = __addsd(xmm1, *(double*)rdi);", "    x = __addsd(xmm1, bh_sd(*(uint64_t*)rdi));"),
+    ("    x = __addsd(xmm1, *(uint64_t*)rdi);", f"    x = __addsd(xmm1, {IS.format('*(uint64_t*)rdi')});"),
+    ("    x = __cvtss2sd(*(uint32_t*)&rsi->field_0x4);", f"    x = __cvtss2sd({IN.format('*(uint32_t*)&rsi->field_0x4')});"),
+    ("    x = __cvtss2sd(*(float*)&rsi->field_0x4);", "    x = __cvtss2sd(bh_ss(*(uint32_t*)&rsi->field_0x4));"),
+    ("    x = __addsd(((double*)rdi)[v1], *(double*)((rdi + 0x8)));", "    x = __addsd(bh_sd(((uint64_t*)rdi)[v1]), bh_sd(*(uint64_t*)((rdi + 0x8))));"),
+    ("    x = __addsd(local_8, local_10);", f"    x = __addsd(local_8, {IS.format('local_10')});"),
+    # An integer converted is read as one, and a register as its bits.
+    ("    x = __cvtsi2sd(*(uint64_t*)rdi);", "    x = __cvtsi2sd(*(uint64_t*)rdi);"),
+    ("    x = __addsd(rdi, xmm5);", f"    x = __addsd(rdi, {IS.format('xmm5')});"),
+    ("    x = __paddq(xmm5, *(uint64_t*)rdi);", "    x = __paddq(xmm5, *(uint64_t*)rdi);"),
+    # Stored: a number through a pointer to an integer is cut, an integer through one to a number converted.
+    ("    *(uint64_t*)rsi = v1;", "    *(uint64_t*)rsi = bh_cut_sd(v1);"),
+    ("    *(double*)rsi = v1;", "    *(uint64_t*)rsi = v1;"),
+    ("    *(double*)rsi = xmm3;", f"    *(uint64_t*)rsi = {IS.format('xmm3')};"),
+    ("    *(uint64_t*)rsi = xmm3;", "    *(uint64_t*)rsi = xmm3;"),
+    ("    *(uint64_t*)rsi = xmm6;", "    *(uint64_t*)rsi = xmm6;"),
+    ("    *(__m128*)rsi = xmm4;", "    *(__m128*)rsi = xmm4;"),
+    ("    ((float*)rsi)[v5] = xmm1;", "    ((uint32_t*)rsi)[v5] = xmm1;"),
+    ("    local_10 = v1;", "    local_10 = bh_cut_sd(v1);"),
+    ("    local_8 = v1;", "    local_8 = v1;"),
+    ("    local_8 = (c ? *(uint64_t*)rdi : v1);", f"    local_8 = (c ? {IS.format(' *(uint64_t*)rdi ')} :  v1);"),
+    # Returned by a function whose line says `double`.
+    ("    return *(uint64_t*)rdi;", f"    return {IS.format('*(uint64_t*)rdi')};"),
+    ("    return *(double*)rdi;", "    return bh_sd(*(uint64_t*)rdi);"),
+    ("    return v2;", "    return v2;"),
+    # Passed: which of the two it is goes with it, for the prototype of the callee to read.
+    ("    f(rdi, *(double*)rsi, *(uint64_t*)rsi, v1);", "    f(rdi, bh_sd(*(uint64_t*)rsi), bh_int(*(uint64_t*)rsi), bh_sd(v1));"),
+    ('    x = f("a, (b) ? *(double*)c : d", *(double*)rsi);', '    x = f("a, (b) ? *(double*)c : d", bh_sd(*(uint64_t*)rsi));'),
+    ("    if ((v1 > *(double*)rsi)) {", "    if ((v1 > bh_sd(*(uint64_t*)rsi))) {"),
+]:
+    got = behave.as_said(raw, "double", named, rules)
+    assert got == want, (raw, got, want)
+assert behave.as_said("    return *(uint64_t*)rdi;", "uint64_t", named, rules) == "    return *(uint64_t*)rdi;"
 
 for raw, want in [
     ("(*r12_1)(a);", "((bh_fn)r12_1)(a);"),
@@ -146,9 +210,18 @@ with tempfile.TemporaryDirectory() as d:
         ("__fcmpmask_olt_ss(0x1111111100000000ull, bh_f2b(2.0f))", "0x11111111ffffffffull"),
         ("__fcmpmask_uge_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0xffffffffffffffffull"),
         ("__fcmpmask_ord_sd(__double_bits(0x7ff8000000000000), bh_d2b(2.0))", "0ull"),
+        # An argument that says it is an integer is converted for a parameter that is a number; any other is the register it is in.
+        ("bh_given_sd(bh_int(3))", "0x4008000000000000ull"),
+        ("bh_given_sd(bh_sd(0x4008000000000000ull))", "0x4008000000000000ull"),
+        ("bh_given_sd((uint64_t)3)", "3ull"),
+        ("bh_given_ss(bh_int(3))", "0x40400000ull"),
+        ("bh_cut_sd(bh_d2b(-2.5))", "0xfffffffffffffffeull"),
+        ("bh_cut_ss(bh_f2b(2.5f))", "2ull"),
+        ("sizeof(bh_dots(bh_sd(0))) + (bh_dots(bh_sd(bh_d2b(2.5))) == 2.5)", "9ull"),
+        ("strlen(TEXT(5, bh_sd(bh_d2b(2.5)), \"ab\"))", "8ull"),
     ]
     body = "\n".join(f'    if ((uint64_t)({a}) != {b}) {{ puts("{a.replace(chr(34), "")}"); bad++; }}' for a, b in checks)
-    open(src, "w").write('#include <stdio.h>\n#include "prelude.h"\nuint64_t G_BASE, G_RDI, G_RSI, G_RDX, G_RCX, G_R8, G_R9;\nint main(void) {\n    int bad = 0;\n' + body + "\n    return bad;\n}\n")
+    open(src, "w").write('#include <stdarg.h>\n#include <stdio.h>\n#include "prelude.h"\nuint64_t G_BASE, G_RDI, G_RSI, G_RDX, G_RCX, G_R8, G_R9;\nstatic char *text(const char *f, ...) { static char b[64]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); return b; }\n#define TEXT(...) text(BH_EACH(bh_dots, "%d %.1f %s", __VA_ARGS__))\nint main(void) {\n    int bad = 0;\n' + body + "\n    return bad;\n}\n")
     subprocess.run(["gcc", "-std=gnu11", "-w", "-I", d, src, "-o", d + "/t", "-lm"], check=True)
     r = subprocess.run([d + "/t"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout

@@ -69,6 +69,10 @@ pub struct LocalVar {
     pub name: String,
     pub size_bits: Bits,
     pub signed: bool,
+    /// What is in it is a floating-point number ([`crate::floats`]), and it is declared as
+    /// one: a `double` of 64 bits, a `float` of 32.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub floating: bool,
     pub access_count: usize,
     /// A user-asserted C type for this local (`annotate vartype`), rendered in the
     /// declaration verbatim over the inferred width type. `None` = use the inferred
@@ -80,6 +84,10 @@ pub struct LocalVar {
     /// one slot at `offset`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elements: Option<u32>,
+    /// An index that nothing bounds goes into it: `elements` is what the frame has room for,
+    /// and no loop or access says that it is that many.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unbounded: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -631,9 +639,11 @@ fn recover_locals(accesses: &[MemAccess], signed_use: &BTreeSet<i64>, frames: &B
             // A signed use (compared with `jl`, divided with `idiv`, …) is
             // evidence the load encoding alone misses.
             signed: signed || signed_use.contains(&offset),
+            floating: false,
             access_count: count,
             type_override: None,
             elements: None,
+            unbounded: false,
         })
         .collect()
 }
@@ -955,8 +965,35 @@ pub(crate) fn float_param_bits(blocks: &[SsaBlock], entry_var: &str) -> Option<B
                 MicroStmt::Return(None) | MicroStmt::Nop | MicroStmt::Unlifted { .. } => {}
             }
         }
+        // `if (limit > x)` may be all that is done with it.
+        b.condition.iter().for_each(|c| scan(c, entry_var, &mut found));
     }
     found
+}
+
+/// The width of a floating-point **parameter** that is only stored: `movss [rdi],xmm0` takes
+/// four bytes of the register, and nothing takes another. Two `float`s passed in one register
+/// are taken out of it by a second reader, so with one this says nothing. Nor does it of a
+/// store of eight: they are a `double` or those two.
+pub(crate) fn float_param_stored(blocks: &[SsaBlock], entry_var: &str) -> Option<Bits> {
+    fn reads(e: &MicroExpr, entry_var: &str) -> bool {
+        matches!(e, MicroExpr::Var(v) if v == entry_var) || expr_children(e).any(|c| reads(c, entry_var))
+    }
+    let is_it = |e: &MicroExpr| reads(e, entry_var);
+    let mut stored = false;
+    for b in blocks {
+        if b.phis.iter().flat_map(|p| &p.inputs).any(|i| i.value == entry_var) || b.condition.as_ref().is_some_and(is_it) {
+            return None;
+        }
+        for s in &b.stmts {
+            match &s.stmt {
+                MicroStmt::Store { value: MicroExpr::Var(v), bits: 32, .. } if v == entry_var => stored = true,
+                other if crate::optimize::stmt_read_exprs(other).any(is_it) => return None,
+                _ => {}
+            }
+        }
+    }
+    stored.then_some(32)
 }
 
 fn infer_expr_type(e: &MicroExpr, word: Bits) -> CType {
@@ -2069,6 +2106,19 @@ mod tests {
         let art = infer_code(vec![0xf3, 0x0f, 0x5c, 0xc1, 0xc3]);
         assert_eq!(art.signature.params[0].ty.name.as_deref(), Some("float"), "{:#?}", art.signature.params);
         assert_eq!(art.signature.params[0].ty.bits, 32);
+    }
+
+    /// What a branch compares is in no statement of its block.
+    #[test]
+    fn a_float_that_is_only_compared_in_a_condition_is_a_float() {
+        // 0f 2f c1         comiss xmm0,xmm1
+        // 76 03            jbe +3
+        // 31 c0 c3         xor eax,eax; ret
+        // b8 01 00 00 00   mov eax,1
+        // c3               ret
+        let art = infer_code(vec![0x0f, 0x2f, 0xc1, 0x76, 0x03, 0x31, 0xc0, 0xc3, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
+        let types: Vec<_> = art.signature.params.iter().map(|p| (p.reg, p.ty.name.as_deref())).collect();
+        assert_eq!(types, vec![("xmm0", Some("float")), ("xmm1", Some("float"))]);
     }
 
     /// **Win64 shares the positional slot between the two register files.**

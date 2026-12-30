@@ -1,0 +1,12 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -497,9 +497,6 @@
+     /// `e`, whose value the operation around it reads as `how`.
+     fn expr(&mut self, e: &'a MicroExpr, how: TakenFor) {
+         // What a call may be passed is in a register, and that is all that is known of it.
+-        if let Some((_, MicroExpr::Var(_))) = crate::interface::as_possible(e) {
+-            return;
+-        }
+         if let Some(holder) = self.holder(e) {
+             self.reads(holder);
+             let taken = self.taken.entry(holder).or_default();

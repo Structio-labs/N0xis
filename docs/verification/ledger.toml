@@ -410,6 +410,15 @@ test = ["a_constant_prints_as_digits_that_read_back_to_its_bits", "an_operand_is
 measured = "2026-12-23, against 5a20009, random functions: a 245 MB clang-built ELF (private) 151, Qt6Gui 1 200 (seed 4242), libm 1 042, a rustc-built Windows program (private) 602: 120, 397, 4 061 and 30 constants printed as numbers, 0 with other bits than the file's, 0 in a writable segment, 0 read by an instruction that is not scalar floating point or a broadcast of one. Not printed: a constant only stored, returned or passed to a call; packed constants; ARM, whose floating instructions are not lifted."
 
 [[claim]]
+id = "decomp.floating-accesses"
+layer = "the decompiled body"
+says = "On x86-64, an access to memory that a scalar floating-point operation, comparison or conversion reads, that goes back from a function whose line says `double` or `float`, or that stores what such an operation made, says `double` or `float`, and a variable of the frame that holds nothing else is declared so. Bytes that are only copied, or passed to a callee that does not say what it takes, keep the type of an integer."
+oracle = "the processor running the printed bodies beside their source, an access read for what its type says; the types of the fields in the debug information of open-source libraries"
+status = "verified"
+test = ["an_operand_in_memory_is_the_number_its_operation_reads", "what_is_returned_as_a_number_is_read_as_one", "bytes_that_are_only_copied_stay_bytes", "a_number_is_stored_as_one", "a_float_that_is_only_stored_is_one_in_the_functions_line", "a_value_is_a_number_on_every_way_or_on_none", "values_in_one_register_by_turns_are_not_one_value", "a_slot_that_holds_a_number_is_declared_as_one"]
+measured = "2026-12-28. Bodies that differ from their source, before and after, each access read for what it says: 101 and 7 of 182 on values that come by two ways, 28 and 0 of 80 on parts of vector registers, 461 and 80 of 2096 drawn at random from ten seeds; the 87 left are the functions the older reader, which took any access for the bits of a number, found wrong before. Debug information of six libraries, 13 builds: of accesses to a floating field 0 and 2976 say its type, 3519 and 543 an integer; 10 say double over two floats; 2 say a number where the field is declared an integer that holds the bits of one."
+
+[[claim]]
 id = "decomp.goto-switch-cases"
 layer = "the decompiled body"
 says = "In the `goto` style, a recovered switch's dispatch names each case's value with the block it goes to, from the same table the default style prints its cases from."
@@ -662,6 +671,24 @@ says = "`movs`, `stos` and `lods` are the load, the store and the steps of the r
 oracle = "the processor: running each form, and running the source beside the printed bodies"
 status = "verified"
 test = ["a_string_instruction_moves_what_the_processor_moves", "a_string_instruction_is_stated_and_what_is_not_is_text", "a_copy_in_a_function_that_turns_the_direction_stays_as_text", "a_repeated_copy_is_of_as_many_bytes_as_it_says", "a_hint_leaves_memory_as_it_was"]
+measured = "not yet"
+
+[[claim]]
+id = "decomp.computed-as-c-computes"
+layer = "the decompiled body"
+says = "Whole numbers in the text are computed, shifted, compared and chosen between in the width and by the sign the machine does it in, also where C, by the types of the operands, would take another: there a cast says so."
+oracle = "the processor running the source beside the printed bodies, which a C compiler reads by C's own rules: of whole numbers the measurement has none of its own since December 2026"
+status = "verified"
+test = ["what_c_would_compute_in_fewer_bits_says_its_width", "what_is_compared_says_its_width_where_c_would_take_another", "a_shift_by_32_or_more_is_at_the_word_under_a_narrow_cast_too", "a_literal_is_compared_at_the_width_of_the_compare"]
+measured = "not yet"
+
+[[claim]]
+id = "decomp.array-ends"
+layer = "the decompiled body"
+says = "What a loop goes over with a pointer in the frame is one variable, from the lowest place the pointer starts at to the last byte it reaches, and the address it is compared with is said from there. Not so where the pointer goes down, or where the loop's end is one of several addresses."
+oracle = "the processor running the source beside the printed bodies"
+status = "verified"
+test = ["a_pointer_that_goes_over_an_array_ends_at_the_end_of_it", "an_array_goes_on_to_what_the_last_round_reads", "a_pointer_used_after_its_comparison_has_ended_there"]
 measured = "not yet"
 
 [[claim]]

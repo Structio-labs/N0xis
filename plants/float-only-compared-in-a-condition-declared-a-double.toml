@@ -1,0 +1,6 @@
+why = "A `float` a branch compares and nothing else reads was declared a `double`: a branch's condition is in no statement."
+package = "n0xis-core"
+target = "lib"
+test = "typeinfer::tests::a_float_that_is_only_compared_in_a_condition_is_a_float"
+message = "Some(\"float\")"
+breaks = ["crates/n0xis-core/src/typeinfer.rs: float_param_bits"]

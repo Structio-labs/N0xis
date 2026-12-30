@@ -1,0 +1,6 @@
+why = "A register holds two halves put together and later a sum of doubles, and ways meet after both: the store of the halves was printed as one of a double."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::values_in_one_register_by_turns_are_not_one_value"
+message = "= *(uint64_t*)rdi;"
+breaks = ["crates/n0xis-core/src/floats.rs: Walk::settle"]

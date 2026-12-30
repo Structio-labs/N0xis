@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/floats.rs
++++ b/crates/n0xis-core/src/floats.rs
+@@ -562,7 +562,7 @@
+     /// Each holder's one floating-point width, with what reads its copies and what they
+     /// were made by.
+     fn settle(mut self) -> Numbers {
+-        let mut next: Vec<&'a str> = self.read.iter().copied().collect();
++        let mut next: Vec<&'a str> = self.joins.keys().copied().collect();
+         while let Some(dst) = next.pop() {
+             for from in self.joins.remove(dst).unwrap_or_default() {
+                 self.copies.push((Holder::Var(from), Holder::Var(dst)));

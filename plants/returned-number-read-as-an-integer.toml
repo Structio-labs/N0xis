@@ -1,0 +1,6 @@
+why = "movsd xmm0,[rdi]; ret in a function whose own line says double returned *(uint64_t*)rdi, an integer C converts."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::what_is_returned_as_a_number_is_read_as_one"
+message = "return *(double*)rdi;"
+breaks = ["crates/n0xis-core/src/render.rs: render_stmt"]

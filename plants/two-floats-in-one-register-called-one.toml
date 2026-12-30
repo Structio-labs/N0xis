@@ -1,0 +1,6 @@
+why = "Two floats of a structure passed by value are in one register: the first is stored as it came and the second shuffled out of it, so four stored bytes alone do not make the parameter a float."
+package = "n0xis-core"
+target = "lib"
+test = "floats::tests::a_float_that_is_only_stored_is_one_in_the_functions_line"
+message = "two in one register:"
+breaks = ["crates/n0xis-core/src/typeinfer.rs: float_param_stored"]
