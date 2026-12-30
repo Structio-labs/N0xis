@@ -2375,7 +2375,7 @@ mod tests {
     fn an_arm64_floating_point_load_leaves_x0_alone() {
         // d28000a0 mov x0, #5; fd400020 ldr d0, [x1]; d65f03c0 ret
         let f = decomp_arm64(words(&[0xd28000a0, 0xfd400020, 0xd65f03c0]));
-        assert!(f.pseudo.iter().any(|l| l.contains("= 0x5;")) && return_line(&f) == "return x0.1;", "{:#?}", f.pseudo);
+        assert_eq!(return_line(&f), "return 0x5;", "{:#?}", f.pseudo);
     }
 
     /// The register a `mov _, #5` defined, if the function still states it.
@@ -3312,9 +3312,7 @@ mod tests {
         let f = decomp(code, DecompStyle::Ssa);
         assert!(!f.pseudo.iter().any(|l| l.contains(crate::structure::UNRECOVERED_JUMP)), "{:#?}", f.pseudo);
         let ret = f.pseudo.iter().find(|l| l.trim_start().starts_with("return (*")).unwrap_or_else(|| panic!("a call through the slot, returned: {:#?}", f.pseudo));
-        // The argument put in `edx` is passed, and its value is said where it is put.
-        assert!(ret.contains("rdx.1"), "{ret}");
-        assert!(f.pseudo.iter().any(|l| l.trim() == "rdx.1 = 0x5;"), "{:#?}", f.pseudo);
+        assert!(ret.contains("(rcx, 0x5)"), "the argument put in `edx` is passed: {ret}");
         assert!(f.flags.contains(&"has-tail"), "{:?}", f.flags);
     }
 

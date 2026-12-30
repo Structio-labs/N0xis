@@ -1350,7 +1350,7 @@ mod tests {
         call_g(&mut f);
         f.extend([0x59, 0xc3]);
         let text = printed("sysv", &f, &g, F).pseudo.join("\n");
-        assert!(text.contains("(xmm0, rax.1)") && !text.contains("local_"), "{text}");
+        assert!(text.contains("(xmm0, 2.5)") && !text.contains("local_"), "{text}");
     }
 
     /// A clone gcc makes of a variadic function that is always asked for four: it keeps

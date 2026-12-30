@@ -156,6 +156,7 @@ impl Pass for OptimizePass {
                 changed |= division_round(&mut blocks, &mut delta);
             }
             changed |= copy_prop_round(&mut blocks, &mut delta);
+            changed |= constant_round(&mut blocks, &mut delta, ctx.arch.stack_pointer());
             let esc = escape_info(&blocks, &view, &roles, win64);
             let esc = match mem_forward_round(&mut blocks, &mut delta, &alloc_bases, esc) {
                 Some(esc) => esc,
@@ -492,6 +493,50 @@ fn division_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> bo
 // Copy propagation — pure, unrestricted (chases `x = y` chains and
 // single-input phis all the way to their root value).
 // ---------------------------------------------------------------------
+
+/// A constant a compiler puts into a register, where it is read: `sum(&own, 0x70)`, and not
+/// `rsi.1 = 0x70;` some lines above `sum(&own, rsi.1)`. A name is defined once and a number
+/// is the same everywhere, so nothing between the two matters. Where a merge takes the name,
+/// its definition stays with it. What becomes a constant by that is one for what follows.
+fn constant_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>, sp: Option<&'static str>) -> bool {
+    let mut constants: HashMap<String, MicroExpr> = HashMap::new();
+    let mut changed = false;
+    let mut settle = |constants: &HashMap<String, MicroExpr>, e: MicroExpr, delta: &mut Vec<OptDeltaEntry>| match &e {
+        MicroExpr::Var(name) if let Some(value) = constants.get(name) => {
+            changed = true;
+            delta.push(OptDeltaEntry { pass: "constant", at: None, summary: format!("{name} -> {value:?}") });
+            value.clone()
+        }
+        _ => e,
+    };
+    let reads_one = |constants: &HashMap<String, MicroExpr>, e: &MicroExpr| {
+        let mut found = false;
+        walk_expr_vars(e, &mut |v| found |= constants.contains_key(v));
+        found
+    };
+    for b in blocks.iter_mut() {
+        for s in b.stmts.iter_mut() {
+            if !constants.is_empty() && stmt_read_exprs(&s.stmt).any(|e| reads_one(&constants, e)) {
+                s.stmt = map_stmt_exprs(&s.stmt, &mut |e| {
+                    let e = settle(&constants, e, delta);
+                    fold_once(&e).unwrap_or(e)
+                });
+            }
+            if let MicroStmt::Assign { dst, value: value @ MicroExpr::Const { .. } } = &s.stmt {
+                let register = dst.split('.').next().unwrap_or(dst);
+                // A vector register holds more than a number says.
+                if Some(register) != sp && register != n0xis_arch::FLAGS_VAR && !crate::demand::is_vector(register) {
+                    constants.insert(dst.clone(), value.clone());
+                }
+            }
+        }
+    }
+    // A condition, and what stands in a block before the one that defines a name.
+    if !constants.is_empty() {
+        for_each_block_expr_mut(blocks, |e| matches!(e, MicroExpr::Var(v) if constants.contains_key(v)).then(|| settle(&constants, e.clone(), delta)));
+    }
+    changed
+}
 
 fn copy_prop_round(blocks: &mut [SsaBlock], delta: &mut Vec<OptDeltaEntry>) -> bool {
     // A "copy" is a var whose only definition is a bare `Var(other)`.

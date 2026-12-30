@@ -357,7 +357,7 @@ fn defs_of(blocks: &[SsaBlock]) -> HashMap<&str, Def<'_>> {
     defs
 }
 
-fn is_vector(register: &str) -> bool {
+pub(crate) fn is_vector(register: &str) -> bool {
     ["xmm", "ymm", "zmm"].iter().any(|file| register.starts_with(file))
 }
 
