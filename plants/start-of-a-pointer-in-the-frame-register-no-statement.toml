@@ -1,0 +1,6 @@
+why = "`lea rbp,[rsp+4]` before a loop that moves `rbp` over an array was taken for the frame being set up, and the text used a variable nothing gives a value"
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_pointer_in_the_register_of_the_frame_is_given_where_it_starts"
+message = "&local_4"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::is_frame_bookkeeping"]

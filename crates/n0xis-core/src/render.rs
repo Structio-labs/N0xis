@@ -864,7 +864,7 @@ impl RenderNames {
         let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
         !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp)
             || self.slots.is_spent(dst) && !has_call(value)
-            || self.is_kept_frame(dst) && self.slots.split(value).is_some()
+            || !started && self.is_kept_frame(dst) && self.slots.split(value).is_some()
     }
 }
 

@@ -613,8 +613,9 @@ pub(crate) struct SlotNames {
     /// The versions of the stack pointer the text gives as variables, for something
     /// printed reads them ([`Self::said_in`]).
     said: HashSet<String>,
-    /// Versions at a known place that a merge joins into one of those. Where the merge
-    /// has one name with them, what they are is what it starts from.
+    /// Versions at a known place that a merge joins into one of those, or into another register
+    /// that is at none. Where the merge has one name with them, what they are is what it starts
+    /// from.
     joined: HashSet<String>,
     /// Versions of other registers that only moves of the stack pointer read, moves the
     /// text does not give: the size a probe was handed, the `r11` a frame is left through.
@@ -754,13 +755,21 @@ impl SlotNames {
         let mut defs: HashMap<&str, Vec<&str>> = HashMap::new();
         let mut merges: HashSet<&str> = HashSet::new();
         let mut work: Vec<&str> = Vec::new();
+        let mut started: HashSet<String> = HashSet::new();
         for b in blocks {
             for p in b.phis.iter().filter(|p| root(&p.dst) == sp) {
                 merges.insert(&p.dst);
                 defs.entry(&p.dst).or_default().extend(p.inputs.iter().map(|i| i.value.as_str()));
             }
-            // A merge into another register reads what it merges.
-            work.extend(b.phis.iter().filter(|p| root(&p.dst) != sp).flat_map(|p| &p.inputs).map(|i| i.value.as_str()));
+            // A merge into another register reads what it merges, and one that stands at no known
+            // place is a variable: `rbp = &a[1]` before a loop that moves it.
+            for p in b.phis.iter().filter(|p| root(&p.dst) != sp) {
+                let from = p.inputs.iter().map(|i| i.value.as_str());
+                if self.offset(&p.dst, 0).is_none() {
+                    started.extend(from.clone().filter(|v| root(v) != sp && self.offset(v, 0).is_some()).map(str::to_string));
+                }
+                work.extend(from);
+            }
             for s in &b.stmts {
                 let to = match &s.stmt {
                     MicroStmt::Assign { dst, value } if self.is_move(dst, value, sp) => Some(dst),
@@ -781,7 +790,7 @@ impl SlotNames {
             }
         }
         let read: HashSet<&str> = work.iter().copied().collect();
-        let (mut said, mut joined): (HashSet<String>, HashSet<String>) = Default::default();
+        let (mut said, mut joined): (HashSet<String>, HashSet<String>) = (HashSet::new(), started);
         while let Some(v) = work.pop() {
             if root(v) == sp && self.offset(v, 0).is_none() && said.insert(v.to_string()) {
                 let from = defs.get(v).into_iter().flatten().copied();
@@ -820,8 +829,8 @@ impl SlotNames {
     }
 
     /// Is this what a variable of the text starts from, where the two have one name?
-    pub(crate) fn is_joined(&self, sp_version: &str) -> bool {
-        self.joined.contains(sp_version)
+    pub(crate) fn is_joined(&self, version: &str) -> bool {
+        self.joined.contains(version)
     }
 }
 

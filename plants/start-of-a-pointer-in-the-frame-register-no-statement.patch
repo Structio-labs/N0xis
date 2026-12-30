@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -864,7 +864,7 @@
+         let started = self.slots.is_joined(dst) && self.param_names.contains_key(dst);
+         !self.slots.is_said(dst) && !started && self.slots.is_move(dst, value, sp)
+             || self.slots.is_spent(dst) && !has_call(value)
+-            || !started && self.is_kept_frame(dst) && self.slots.split(value).is_some()
++            || self.is_kept_frame(dst) && self.slots.split(value).is_some()
+     }
+ }
+ 

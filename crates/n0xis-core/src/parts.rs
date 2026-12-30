@@ -913,6 +913,15 @@ mod tests {
         assert!(!text.contains("rbp"), "the frame pointer is in\n{text}");
     }
 
+    /// `mov rdi,rsp; call f; lea rbp,[rsp+4]; 1: add eax,[rbp]; add rbp,4; lea rcx,[rsp+0x10];
+    /// cmp rbp,rcx; jne 1b`: the register is a pointer that goes over an array, and where it
+    /// starts is a statement. Nothing gave the variable a value.
+    #[test]
+    fn a_pointer_in_the_register_of_the_frame_is_given_where_it_starts() {
+        let text = printed("554883ec204889e7e800010000488d6c240431c00345004883c504488d4c24104839cd75ef4883c4205dc3");
+        says(&text, &[" = &local_4;\n", " + 0x4);\n"]);
+    }
+
     /// `mov [rsp+8],rcx; and edx,7; movzx eax,[rsp+rdx+8]`: a byte of the eight at 8. It was
     /// said from the slot the stack pointer is at, `(&local_0 + rdx) + 0x8`: past the end of
     /// a variable of one byte, and with no word of the one it reads.
