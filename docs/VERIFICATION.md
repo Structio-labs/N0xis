@@ -71,11 +71,12 @@ The 1 781 are 309 functions of the source, each counted once per build.
   and the like account for the rest; the printed text names the original's data by address, so it is not held to that), and 1 600 of 1 677 bodies with one planted mistake are caught; 65 of the 77 missed
   sit in code that never runs here, 12 are a gap of the inputs.
 
-**Generated functions.** Two programs write small C functions at random, clang (`-O1`, `-O2`) and gcc (`-O2`, `-Os`) build them, and the printed
+**Generated functions.** Two programs write C functions at random, clang (`-O1`, `-O2`) and gcc (`-O2`, `-Os`) build them, and the printed
 text runs beside the source. Each function counts once per build. Four seeds, 180 functions, were run for the first time on the finished code
 of 0.3.11: 710 of 720 behave the same, 492 in 0.3.10. Eight of the ten are two functions that give back a floating number they were given, untouched, in four builds each: the
 bytes do not say it, and the text says `void`. Two do not compile. With the 21 seeds whose faults were read and fixed, 1 146 functions in all, it is 4 503 of
-4 584 (3 226 in 0.3.10), and 24 are wrong with nothing in the text that says so (1 179 in 0.3.10), all of that one kind. These
+4 584 (3 226 in 0.3.10), and 24 are wrong with nothing in the text that says so (1 179 in 0.3.10), all of that one kind. By size, right in 0.3.10 -> now: up to 20
+instructions 2 017 -> 2 445 of 2 474, to 40 363 -> 538 of 548, to 80 325 -> 508 of 512, to 160 306 -> 510 of 528, over 160 215 -> 502 of 522. These
 functions are not what people write; the sets say which faults there are and not how often one meets them. One of the generators is
 `oracle/decomp-behaviour/generate.py` (seeds 20 and 21 are the new ones); the other is not in the repository yet.
 

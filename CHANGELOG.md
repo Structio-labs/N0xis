@@ -5,6 +5,8 @@ All notable changes to N0xis are recorded here. Versions follow
 
 ## [Unreleased]
 
+## [0.3.11] — 2026-12-30
+
 **Read this first: what is better, what to check again, and what is still known to be false.** This release is about
 what 0.3.10 said was still false, and about what a stricter measurement found beside it.
 
@@ -17,14 +19,24 @@ a number, an argument the text does not have). It no longer does, and both versi
 |---|---|---|
 | Seven open-source C programs, `-O0 -O2 -O3`, read while defects were being fixed | 1 749 of 1 781 | 1 762 |
 | The same programs, `-O1 -Os`, only counted | 1 153 of 1 190 | 1 172 |
-| 180 small functions from two generators, in four builds each: first run on the finished code | 492 of 720 | 710 |
+| 180 functions from two generators, in four builds each: first run on the finished code | 492 of 720 | 710 |
 | 966 more from the same generators, whose faults were then fixed | 2 734 of 3 864 | 3 793 |
 
 The generators write what the open-source programs have little of: narrow and signed arithmetic, floating numbers, arrays of the frame,
 loops that hand several values on. That is where 0.3.10 was wrong without a word: 1 179 of those 4 584 texts, 24 now. All 24 are of one
-kind, the function that gives back a floating number it was given, untouched. **What these numbers do not show:** the functions are small, in C, for
-x86-64, built by GCC and clang. They say little of a large function (75 of 83 and 21 of 33 over 80 instructions are right), and nothing of C++, Rust or Windows
-programs. They are counts and no proof.
+kind, the function that gives back a floating number it was given, untouched. By size, both generators together:
+
+| Instructions in the generated function | right in 0.3.10 | right in 0.3.11 | wrong with no mark, 0.3.10 -> 0.3.11 |
+|---|---|---|---|
+| up to 20 | 2 017 of 2 474 | 2 445 | 410 -> 24 |
+| 21 to 40 | 363 of 548 | 538 | 159 -> 0 |
+| 41 to 80 | 325 of 512 | 508 | 175 -> 0 |
+| 81 to 160 | 306 of 528 | 510 | 183 -> 0 |
+| over 160 | 215 of 522 | 502 | 252 -> 0 |
+
+**What these numbers do not show:** all is C for x86-64, built by GCC and clang. What a generator writes has loops, branches, arithmetic and arrays,
+and little of what makes a real function long: calls of libraries, structures, strings. Of the real ones over 80 instructions 75 of 83 and 21 of 33 are right.
+Nothing here is C++, Rust or a Windows program. They are counts and no proof.
 
 **Check again what you concluded from 0.3.10 on:**
 - a variable beside an array or a structure, and what a function was handed the address of: slots are put together, and
