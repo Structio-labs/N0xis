@@ -30,8 +30,8 @@ closed) · **NOT CLAIMED** (needs an input or a platform not available here).
 
 ## December 2026: the numbers in the README
 
-The decompiler's text on x86-64 ELF, measured on 2026-12-26 on `d96ba8c`; what it was on
-2026-12-23, on `cf1372c`, is beside it. [ledger: decomp.open-set-behaviour]
+The decompiler's text on x86-64 ELF, measured on 2026-12-30 on the code of 0.3.11; what it was in 0.3.10
+(`d96ba8c`, 2026-12-26) and on 2026-12-23 (`cf1372c`) is beside it. [ledger: decomp.open-set-behaviour]
 [ledger: decomp.large-cxx-sample]
 
 **The open set.** CodeFuse-DeBench, commit `c956988f`: built by its authors with GCC 11.4 and clang 14, without debug
@@ -41,26 +41,26 @@ to 250 inputs, seeded random and edges. Compared: the return value, the buffers 
 printed, the heap. Of 2 246 functions x builds at `-O0`, `-O2` and `-O3`, 448 cannot be called alone and 17 ran on no
 input; the other 1 781 are scored.
 
-| Builds | Behave like the original | On `cf1372c` | Taken to the letter |
-| --- | --- | --- | --- |
-| `-O0`, `-O2`, `-O3` (read while defects were being fixed) | 1 758 of 1 781 (98.7 %) | 1 680 | 1 654 |
-| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 159 of 1 190 (97.4 %) | 1 113 | 1 091 |
+| Builds | Behave like the original | In 0.3.10 | On `cf1372c` | Taken to the letter | To the letter in 0.3.10 |
+| --- | --- | --- | --- | --- | --- |
+| `-O0`, `-O2`, `-O3` (read while defects were being fixed) | 1 762 of 1 781 (98.9 %) | 1 758 | 1 680 | 1 753 | @@L1@@ |
+| `-O1`, `-Os` (only counted; nobody has read an output on them) | 1 172 of 1 190 (98.5 %) | 1 159 | 1 113 | 1 165 | @@L2@@ |
 
 By the size of the function, which the totals hide: three in four have at most 20 instructions.
 
 | Instructions | `-O0`, `-O2`, `-O3` | `-O1`, `-Os` |
 | --- | --- | --- |
-| up to 20 | 1 333 of 1 335 (99.9 %) | 992 of 999 (99.3 %) |
-| 21 to 40 | 256 of 259 (98.8 %) | 105 of 113 (92.9 %) |
-| 41 to 80 | 97 of 104 (93.3 %) | 42 of 45 (93.3 %) |
-| over 80 | 72 of 83 (86.7 %) | 20 of 33 (60.6 %) |
+| up to 20 | 1 333 of 1 335 (99.9 %) | 997 of 999 (99.8 %) |
+| 21 to 40 | 256 of 259 (98.8 %) | 111 of 113 (98.2 %) |
+| 41 to 80 | 98 of 104 (94.2 %) | 43 of 45 (95.6 %) |
+| over 80 | 75 of 83 (90.4 %) | 21 of 33 (63.6 %) |
 
 The 1 781 are 309 functions of the source, each counted once per build.
 
 - The first column is an upper bound. Where the text leaves the width of a value unsaid, a fixed list of alternatives is
   tried and the best counts; the second column tries none.
-- Of the 23 that differ or crash, the text marks a gap in 16; 7 are silent (33 of 101 on `cf1372c`). Four of the 7 take a
-  block of stack of a size known only as they run [ledger: decomp.run-time-frames].
+- Of the 19 that differ or crash, the text marks a gap in 18; one is silent, a structure passed by value on the stack and
+  printed as its words (7 of 23 in 0.3.10, 33 of 101 on `cf1372c`).
 - What it does not say: the programs are small, in C, for Linux, by two compilers of 2022. The large functions are few, 83
   and 33. Another set, of programs never used for a fix, is the next measurement.
 - Calibration: the source itself taken the same way is right on 1 678 of the 1 781 (static storage, undefined behaviour

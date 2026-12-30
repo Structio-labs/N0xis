@@ -34,9 +34,12 @@ results on measured inputs · **refused**: a typed error · **not yet**: no code
   The countdown loop on A32 and AArch64 is printed in full now, which was checked on bytes and not yet on a processor.
   Its `quality` field counts what a body leaves unsaid; 1.0 is not a statement that the body is right.
   The full list, with counts, is in the [ledger](VERIFICATION.md).
-- **Also wrong with `ok:true`, found in December 2026 on x86-64**: at some calls floating-point and stack arguments are
-  left out or invented; a small number can be printed as a text that happens to lie at that address; a pointer given a
-  type by the user steps in bytes (`items + 0x10`) where C counts elements.
+- **Also wrong with `ok:true` on x86-64, and nothing in the text marks it** (December 2026): a function that returns a
+  structure in two registers prints the first half; a structure whose address goes to another function, and of which the
+  function itself reads or writes several fields, is several variables; a structure passed by value on the stack is
+  printed as its words, one argument each; a floating number whose bits are added to or shifted as an integer's prints as
+  the number (`xmm0.3 + -0x1`); a parameter only a system call reads is missing; some functions that return nothing are
+  said to return what they last worked out (251 of 2 837 measured).
 - **Missed, answered `ok` with less**: without unwind tables, functions reached only through vtables,
   the MSVC-ABI entry point and most of an ELF shared object; references held in absolute immediates,
   AArch64 `adrp`+`add` or `adr`, or the i386 GOT; Itanium secondary vtables, and every Itanium class

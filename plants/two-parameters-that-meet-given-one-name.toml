@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "interface::tests::two_parameters_that_meet_keep_two_names"
 message = "return rdx"
-breaks = ["crates/n0xis-core/src/coalesce.rs: interference"]
+breaks = ["crates/n0xis-core/src/coalesce.rs: coalesce_vars"]

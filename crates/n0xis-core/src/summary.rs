@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use n0xis_arch::MicroStmt;
+use n0xis_arch::{MicroStmt, Repeated};
 use n0xis_contracts::Va;
 use serde::Serialize;
 use crate::typeinfer::ReturnType;
@@ -144,11 +144,13 @@ impl Pass for SummaryPass {
 /// read rather than the raw one because it has forwarded what a slot held: at `-O0`
 /// a pointer into the frame is kept in a slot of its own and loaded back before the
 /// store through it, and only the forwarded address names the frame. An instruction
-/// the lift kept verbatim says it writes but not where, so it counts.
+/// the lift kept verbatim says it writes but not where, so it counts; `rep movs` and
+/// `rep stos` say where they begin.
 fn stores_outside_its_frame(ctx: &Ctx, blocks: &[crate::ssa::SsaBlock]) -> bool {
     let frame = crate::ssa::Frame::of(blocks, ctx.arch);
     blocks.iter().flat_map(|b| &b.stmts).any(|s| match &s.stmt {
         MicroStmt::Store { addr, .. } => frame.offset_of(addr).is_none(),
+        MicroStmt::Call { target, args, .. } if Repeated::of(target).is_some() => args.first().is_none_or(|to| frame.offset_of(to).is_none()),
         MicroStmt::Unlifted { mem, .. } => mem.may_write(),
         _ => false,
     })
@@ -431,6 +433,8 @@ mod tests {
         assert!(writes(&[0x48, 0x8B, 0x05, 0x00, 0x01, 0x00, 0x00, 0x89, 0x38, 0xC3], false), "through a loaded address");
         // xchg [rdi], eax ; ret: kept verbatim by the lift, which says it writes and not where
         assert!(writes(&[0x87, 0x07, 0xC3], false), "an instruction not lifted that writes");
+        // mov rcx, rsi ; xor eax, eax ; rep stosb ; ret
+        assert!(writes(&[0x48, 0x89, 0xF1, 0x31, 0xC0, 0xF3, 0xAA, 0xC3], false), "a fill of what a parameter points to");
         // mov eax, [rdi] ; ret
         assert!(!writes(&[0x8B, 0x07, 0xC3], false), "a load");
     }
@@ -449,6 +453,12 @@ mod tests {
             0xD8, 0x8B, 0x55, 0xCC, 0x89, 0x10, 0x5D, 0xC3,
         ];
         assert!(!writes(&o0, false), "a frame pointer kept in a slot and stored through");
+    }
+
+    /// sub rsp,0x18 ; mov rdi,rsp ; mov ecx,2 ; xor eax,eax ; rep stosq ; add rsp,0x18 ; ret
+    #[test]
+    fn a_fill_of_its_own_frame_is_not_a_write() {
+        assert!(!writes(&[0x48, 0x83, 0xEC, 0x18, 0x48, 0x89, 0xE7, 0xB9, 2, 0, 0, 0, 0x31, 0xC0, 0xF3, 0x48, 0xAB, 0x48, 0x83, 0xC4, 0x18, 0xC3], false));
     }
 
     /// A frame address plus a variable index is not placed at an offset, so it

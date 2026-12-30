@@ -590,8 +590,7 @@ const MAX_SCOPES: u64 = 512;
 /// `__CxxFrameHandler4` stores a *compressed*, undocumented blob rather than the
 /// classic `FuncInfo`; on a 371 250-function C++ target 89 790 handler payloads
 /// are that format and are refused here rather than guessed at. The classic
-/// `FuncInfo` (magic `0x19930520`–`0x19930522`) is recognized so it is never
-/// mistaken for a scope table — its try-block map is a follow-on.
+/// `FuncInfo` (magic `0x19930520`–`0x19930522`) is read by [`cxx_regions`].
 pub fn scan_pdata(src: &dyn MemorySource, image_base: Va, pdata: (Va, u64)) -> Vec<EhFunction> {
     let size = pdata.1.min(MAX_EH_FRAME as u64) as usize;
     let code = src.code_ranges();

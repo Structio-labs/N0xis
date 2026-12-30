@@ -2,5 +2,5 @@ why = "A pointer that goes down ends one element before the first; taken for a p
 package = "n0xis-core"
 target = "lib"
 test = "parts::tests::a_pointer_that_goes_down_ends_before_the_first_element"
-message = "&local_0[-0x4]"
+message = "uint8_t local_0[0x20];"
 breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::object"]

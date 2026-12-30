@@ -593,6 +593,13 @@ mod tests {
         let text = printed("4883ec2848894c24204889e685ff74114c8d4c242048893e4883c6084c39ce75f4488b44241848034424204883c428c3");
         says(&text, &["uint8_t local_0[0x20];", "&local_0[0x20]"]);
         assert!(!text.contains("&local_20"), "{text}");
+        // Merges that only read each other, round a loop. `next: test [rdx],1; je out; mov
+        // rsi,rsp; lea r9,[rsp+0x20]; again: cmp [rsi],rdi; je found; add rsi,8; cmp rsi,r9; jne
+        // again; mov rsi,r9; found: mov [rdx],rsi; out: add rdx,8; sub ecx,1; jne next`: who
+        // looks for a value and has not found it is given the end, which is said as the array's.
+        let text = printed("4883ec280f1104240f11442410f60201741c4889e64c8d4c242048393e740c4883c6084c39ce75f24c89ce4889324883c20883e90175d6488b4424184883c428c3");
+        says(&text, &["uint8_t local_0[0x20];", "= &local_0[0x20];"]);
+        assert!(!text.contains("local_20"), "{text}");
     }
 
     /// `lea r9,[rsp+0x18]; again: mov [rsi],rdi; cmp rsi,r9; je out; add rsi,8; jmp again`: the
@@ -687,6 +694,11 @@ mod tests {
         let text = printed("4881ec880000004c8944247883e103488d048c4c8d4c8c7889104883c0144c39c875f58b44241448034424784881c488000000c3");
         says(&text, &["uint8_t local_0[0x74];\n", "uint64_t local_78;", "(&local_0[0x78] + "]);
         assert!(!text.contains("&local_78"), "{text}");
+        // `lea rax,[rdi+rcx*4]; lea r9,[rdi+rcx*4+0x68]; mov r10,rsp; again: mov edx,[rax]; mov
+        // [r10],edx; add r10,4; add rax,8; cmp rax,r9; jne again`: the column has thirteen rows
+        // wherever it starts, and so many elements are copied from it.
+        let text = printed("4883ec484c8944243883e103488d048f4c8d4c8f684989e28b104189124983c2044883c0084c39c875ee8b44241048034424384883c448c3");
+        says(&text, &["uint8_t local_0[0x34];\n", "uint64_t local_38;"]);
     }
 
     /// `mov rcx,rsp; lea r9,[rsp+0x1c]; again: … add rcx,4; sub r9,4; cmp rcx,r9; jb again`.

@@ -1,0 +1,6 @@
+why = "A short way out of a function is written at each place that takes it, and its label stood at all of them: C has one label of a name, and the text did not compile."
+package = "n0xis-core"
+target = "lib"
+test = "decomp::tests::a_way_out_written_twice_has_its_label_once"
+message = '"    return v1;", "        block_3:    // 0x1010"'
+breaks = ["crates/n0xis-core/src/decomp.rs: strip_unreferenced_block_labels"]

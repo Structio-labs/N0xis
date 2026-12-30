@@ -5,7 +5,7 @@
          let size = i64::from((bits / 8).max(1));
          match self.walks.slots(addr, self.at) {
 -            Some((lo, hi)) => self.groups[of].accesses.push(Stepped { element: (lo, lo.saturating_add(size)), reach: Some((lo, hi.saturating_add(size))), stores }),
-+            Some((lo, hi)) => self.groups[of].accesses.push(Stepped { element: (lo, lo.saturating_add(size)), reach: Some((lo, hi.saturating_add(size).min(lo.saturating_add(0x18)))), stores }),
++            Some((lo, hi)) => self.groups[of].accesses.push(Stepped { element: (lo, lo.saturating_add(size)), reach: Some((lo, hi.saturating_add(size).min(lo.saturating_add(0x10)))), stores }),
              None => {
                  self.groups[of].open.insert(stores);
              }

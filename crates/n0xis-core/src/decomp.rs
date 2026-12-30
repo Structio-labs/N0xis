@@ -862,6 +862,9 @@ fn local_decls(types: &TypeArtifact, named: &std::collections::BTreeMap<i64, Str
 /// jumped to nothing that exists in the text. Anything reading the output,
 /// a person included, had to follow a `goto` into a comment.
 ///
+/// A short way out of the function is written at each place that takes it, and a
+/// jump may go to any of the copies: the first has the label, for C has one of a name.
+///
 /// Pure display transform; the un-stripped form stays available to
 /// [`crate::ProvenancePass`], which maps a line to an address by this comment.
 fn strip_unreferenced_block_labels(lines: Vec<String>) -> Vec<String> {
@@ -881,7 +884,7 @@ fn strip_unreferenced_block_labels(lines: Vec<String>) -> Vec<String> {
             let Some(n) = rest.split(':').next().and_then(|s| s.trim().parse::<usize>().ok()) else {
                 return Some(l);
             };
-            if !targets.contains(&n) {
+            if !targets.remove(&n) {
                 return None;
             }
             // The address the anchor carried stays, as the comment it always
@@ -2993,6 +2996,13 @@ mod tests {
                 assert!(text.contains(line), "`{line}` is not in\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_way_out_written_twice_has_its_label_once() {
+        let lines = ["    // block_3: 0x1010", "    return v1;", "        // block_3: 0x1010", "        return v1;", "    goto block_3;", "    // block_4: 0x1020"];
+        let said = strip_unreferenced_block_labels(lines.map(String::from).to_vec());
+        assert_eq!(said, ["    block_3:    // 0x1010", "    return v1;", "        return v1;", "    goto block_3;"]);
     }
 
     /// One name for a register that holds an integer and then the bits of a `double` is an

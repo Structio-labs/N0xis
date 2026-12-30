@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/decomp.rs
++++ b/crates/n0xis-core/src/decomp.rs
+@@ -884,7 +884,7 @@ fn strip_unreferenced_block_labels(lines: Vec<String>) -> Vec<String> {
+             let Some(n) = rest.split(':').next().and_then(|s| s.trim().parse::<usize>().ok()) else {
+                 return Some(l);
+             };
+-            if !targets.remove(&n) {
++            if !targets.contains(&n) {
+                 return None;
+             }
+             // The address the anchor carried stays, as the comment it always

@@ -2,5 +2,5 @@ why = "The register that held where a loop ends meets another value after it, as
 package = "n0xis-core"
 target = "lib"
 test = "parts::tests::an_end_that_meets_another_value_nobody_reads_is_an_end"
-message = "&local_0[0x20]"
+message = "uint8_t local_0[0x20];"
 breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder<'b,'_>::read"]

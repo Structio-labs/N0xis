@@ -2,5 +2,5 @@ why = "`lea edx,[rbp-1]; cmp dl,6; movzx edx,dl` picks by one byte, and `switch 
 package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_switch_on_a_rebased_index_reads_as_the_value_it_came_from"
-message = "(uint8_t)rdi.0"
+message = "switch ((uint32_t)rdi.0) {"
 breaks = ["crates/n0xis-core/src/structure.rs: rebase"]

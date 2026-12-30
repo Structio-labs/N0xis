@@ -2,5 +2,5 @@ why = "`v1 = (rdi >> 0x2);` on one way and the bits of a `double` on the other w
 package = "n0xis-core"
 target = "lib"
 test = "decomp::tests::a_name_that_holds_an_integer_somewhere_is_no_number"
-message = "return __double_bits(v1);"
-breaks = ["crates/n0xis-core/src/floats.rs: printed_as"]
+message = "`v1 = (v1 | 0x8000000000000000);`"
+breaks = ["crates/n0xis-core/src/floats.rs: Numbers::printed_as"]

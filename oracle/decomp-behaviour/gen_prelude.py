@@ -138,6 +138,14 @@ V2(__pcmpeqb,_mm_cmpeq_epi8) V2(__pcmpeqw,_mm_cmpeq_epi16) V2(__pcmpeqd,_mm_cmpe
 V2(__punpcklbw,_mm_unpacklo_epi8) V2(__punpcklwd,_mm_unpacklo_epi16) V2(__punpckldq,_mm_unpacklo_epi32) V2(__punpcklqdq,_mm_unpacklo_epi64) V2(__punpckhbw,_mm_unpackhi_epi8) V2(__punpckhwd,_mm_unpackhi_epi16) V2(__punpckhdq,_mm_unpackhi_epi32) V2(__punpckhqdq,_mm_unpackhi_epi64)
 V2(__pand,_mm_and_si128) V2(__por,_mm_or_si128) V2(__pxor,_mm_xor_si128) V2(__pandn,_mm_andnot_si128)
 static inline uint64_t __pmovmskb(R128 a){return (uint32_t)_mm_movemask_epi8(bh_x(a));}
+typedef __typeof__(_mm_setzero_ps()) bh_f4; /* `__m128` is a name of the text here */
+static inline bh_f4 bh_xs(R128 a){bh_f4 r;memcpy(&r,&a,16);return r;}
+static inline R128 bh_rs(bh_f4 a){R128 r;memcpy(&r,&a,16);return r;}
+static inline uint64_t __movmskps(R128 a){return (uint32_t)_mm_movemask_ps(bh_xs(a));} static inline uint64_t __movmskpd(R128 a){return (uint32_t)_mm_movemask_pd(bh_xd(a));}
+static inline R128 __unpcklps(R128 a,R128 b){return bh_rs(_mm_unpacklo_ps(bh_xs(a),bh_xs(b)));} static inline R128 __unpckhps(R128 a,R128 b){return bh_rs(_mm_unpackhi_ps(bh_xs(a),bh_xs(b)));}
+static inline R128 __cvtdq2ps(R128 a){return bh_rs(_mm_cvtepi32_ps(bh_x(a)));} static inline R128 __cvtdq2pd(R128 a){return bh_rd(_mm_cvtepi32_pd(bh_x(a)));}
+static inline R128 __cvttps2dq(R128 a){return bh_r(_mm_cvttps_epi32(bh_xs(a)));} static inline R128 __cvttpd2dq(R128 a){return bh_r(_mm_cvttpd_epi32(bh_xd(a)));}
+static inline R128 __cvtps2pd(R128 a){return bh_rd(_mm_cvtps_pd(bh_xs(a)));} static inline R128 __cvtpd2ps(R128 a){return bh_rs(_mm_cvtpd_ps(bh_xd(a)));}
 #define VS(n,e) static inline R128 n(R128 a,uint64_t c){__m128i x=bh_x(a);__m128i co=_mm_cvtsi64_si128((long long)c);return bh_r(e(x,co));}
 VS(__pslld,_mm_sll_epi32) VS(__psrld,_mm_srl_epi32) VS(__psrad,_mm_sra_epi32) VS(__psllq,_mm_sll_epi64) VS(__psrlq,_mm_srl_epi64) VS(__psllw,_mm_sll_epi16) VS(__psrlw,_mm_srl_epi16) VS(__psraw,_mm_sra_epi16)
 static inline R128 __psrldq(R128 a,int c){return c>15?0:a>>(8*c);} static inline R128 __pslldq(R128 a,int c){return c>15?0:a<<(8*c);}

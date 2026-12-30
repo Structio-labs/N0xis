@@ -1,11 +1,10 @@
 --- a/crates/n0xis-core/src/floats.rs
 +++ b/crates/n0xis-core/src/floats.rs
-@@ -298,7 +298,7 @@
+@@ -298,7 +298,6 @@
      pub(crate) fn printed_as(&mut self, shown: &HashMap<String, String>) {
          let integers: HashSet<&String> = self.made.iter().filter(|(_, integer)| **integer).filter_map(|(v, _)| shown.get(v)).collect();
          let is_a_number = |v: &String| self.made.contains_key(v) || !shown.get(v).is_some_and(|name| integers.contains(name));
 -        self.vars.retain(|v, _| is_a_number(v));
-+        
          self.guessed.retain(|v, _| is_a_number(v));
      }
  

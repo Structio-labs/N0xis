@@ -68,6 +68,23 @@ fn extents(binary: &str) -> BTreeMap<u64, u64> {
     map
 }
 
+/// The extents that are a part of a function a compiler put apart (`<name>.cold`): the table says
+/// of the first byte that the frame is made already, which no function finds on entry. It is in
+/// its function's body, and the answer about it alone goes on where it goes back into that.
+fn parts(binary: &str) -> BTreeSet<u64> {
+    let (mut out, mut at) = (BTreeSet::new(), None);
+    for line in objdump(binary, &["--dwarf=frames"]).lines() {
+        if let Some(pos) = line.find("pc=") {
+            at = line[pos + 3..].split_once("..").and_then(|(a, _)| u64::from_str_radix(a.trim(), 16).ok());
+        } else if line.contains(" CIE") || line.contains("DW_CFA_advance_loc") {
+            at = None;
+        } else if line.contains("DW_CFA_def_cfa") {
+            out.extend(at);
+        }
+    }
+    out
+}
+
 /// `(site, mnemonic, target)` for every direct control transfer in `.text`.
 fn transfers(binary: &str) -> Vec<(u64, String, u64)> {
     let mut out = Vec::new();
@@ -190,23 +207,41 @@ fn the_call_graph_holds_every_call_the_disassembly_shows_and_no_others() {
         return;
     };
 
-    let extents = extents(&binary);
+    let (extents, parts) = (extents(&binary), parts(&binary));
     let transfers = transfers(&binary);
     assert!(extents.len() > 100 && transfers.len() > 500, "the reference is broken, not the tool");
+    assert!(parts.len() < extents.len() / 2, "nearly nothing is left to compare: {} parts of {}", parts.len(), extents.len());
     let sites: Vec<u64> = transfers.iter().map(|(s, _, _)| *s).collect();
 
     let mut checked = 0usize;
     let mut compared = 0usize;
     let mut problems = Vec::new();
-    for (&lo, &hi) in extents.iter().filter(|&(&lo, _)| lo > 0) {
+    for (&lo, &hi) in extents.iter().filter(|&(lo, _)| *lo > 0 && !parts.contains(lo)) {
         // Every transfer inside the extent that leaves it — a `call`, or a
         // `jmp`/`j<cc>` whose target is outside. An in-range branch is control
-        // flow, not a call.
-        let start = sites.partition_point(|s| *s < lo);
-        let want: BTreeSet<(u64, u64)> = transfers[start..]
+        // flow, not a call; and so is one into a part of the function put apart,
+        // whose own transfers are the function's then.
+        let mut of_it = vec![(lo, hi)];
+        let mut at = 0;
+        let inside = |of_it: &[(u64, u64)], target: u64| of_it.iter().any(|(lo, hi)| (*lo..*hi).contains(&target));
+        let of = |(lo, hi): (u64, u64)| transfers[sites.partition_point(|s| *s < lo)..].iter().take_while(move |(s, _, _)| *s < hi);
+        while let Some(&extent) = of_it.get(at) {
+            at += 1;
+            for (_, mnemonic, target) in of(extent) {
+                if mnemonic != "call"
+                    && !inside(&of_it, *target)
+                    && let Some((part, end)) = extents.range(..=*target).next_back()
+                    && parts.contains(part)
+                    && target < end
+                {
+                    of_it.push((*part, *end));
+                }
+            }
+        }
+        let want: BTreeSet<(u64, u64)> = of_it
             .iter()
-            .take_while(|(s, _, _)| *s < hi)
-            .filter(|(_, mnemonic, target)| mnemonic == "call" || !(lo..hi).contains(target))
+            .flat_map(|extent| of(*extent))
+            .filter(|(_, mnemonic, target)| mnemonic == "call" || !inside(&of_it, *target))
             .map(|(s, _, t)| (*s, *t))
             .collect();
         // Two calls is where the question starts to mean something; more than
