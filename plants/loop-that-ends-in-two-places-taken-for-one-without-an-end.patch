@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/walks.rs
++++ b/crates/n0xis-core/src/parts/walks.rs
+@@ -478,7 +478,7 @@
+                 let mut alike: Vec<Test<'b>> = Vec::new();
+                 for t in apart {
+                     match alike.iter_mut().find(|a| self.is_the_same(a, &t)) {
+-                        Some(a) => a.blocks.extend(t.blocks),
++                        Some(_) => {}
+                         None => alike.push(t),
+                     }
+                 }

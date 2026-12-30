@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -477,7 +477,7 @@
+             }
+         }
+         if !is_known {
+-            if g.ends.is_empty() {
++            if !is_known {
+                 return None;
+             }
+             g.roots.iter().filter(|(slot, _)| !g.ends.contains(slot)).for_each(|(slot, _)| reach(*slot, slot.saturating_add(1)));

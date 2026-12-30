@@ -685,10 +685,19 @@ measured = "not yet"
 [[claim]]
 id = "decomp.array-ends"
 layer = "the decompiled body"
-says = "What a loop goes over with a pointer in the frame is one variable, from the lowest place the pointer starts at to the last byte it reaches, and the address it is compared with is said from there. Not so where the pointer goes down, or where the loop's end is one of several addresses."
+says = "What a loop goes over with a pointer in the frame is one variable, from the lowest place its pointers start at or reach to the last byte they reach, whichever way they go, and an address beside it that is only where one starts or ends is said from its first byte. How far a loop goes is read from the comparisons it leaves after, where one is of a value stepped by a constant with an end that can be told. Where an index has no bound, the declaration says that the length is the room there is."
 oracle = "the processor running the source beside the printed bodies"
 status = "verified"
-test = ["a_pointer_that_goes_over_an_array_ends_at_the_end_of_it", "an_array_goes_on_to_what_the_last_round_reads", "a_pointer_used_after_its_comparison_has_ended_there"]
+test = ["a_pointer_that_goes_over_an_array_ends_at_the_end_of_it", "an_array_goes_on_to_what_the_last_round_reads", "a_pointer_used_after_its_comparison_has_ended_there", "a_loop_that_counts_says_how_long_the_array_is", "a_pointer_that_goes_down_ends_before_the_first_element", "an_end_chosen_of_two_is_of_the_array_as_well", "a_pointer_that_starts_at_an_index_ends_as_many_steps_on", "two_pointers_that_go_towards_each_other_are_of_one_array", "an_end_that_another_loop_starts_from_joins_the_two", "an_array_that_nothing_bounds_says_so"]
+measured = "not yet"
+
+[[claim]]
+id = "decomp.divisions"
+layer = "the decompiled body"
+says = "A multiply and a shift printed as a division by a constant, and a sum printed as a remainder, are equal to it for every value the operand can hold."
+oracle = "C's own division, asked for operands around every bound, beside the emulator running the bytes gcc and clang make of it"
+status = "verified"
+test = ["a_multiply_and_shift_that_divides_for_every_operand_is_a_division", "a_multiply_and_shift_that_does_not_divide_stays_as_it_is", "what_a_multiple_of_the_quotient_leaves_is_the_remainder", "a_sum_that_is_no_remainder_stays_a_sum"]
 measured = "not yet"
 
 [[claim]]

@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/parts.rs
 +++ b/crates/n0xis-core/src/parts.rs
-@@ -428,7 +428,7 @@
-             };
-             self.seen.stepped.push(Stepped { element: bytes(slot), last, stores });
+@@ -482,7 +482,7 @@
+             let reach = self.walks.slots(addr, self.at).map(|(least, most)| (slot.min(least), bytes(slot.max(most)).1));
+             self.seen.stepped.push(Stepped { element: bytes(slot), reach, stores });
              by.into_iter().for_each(|e| self.expr(e, true));
 -        } else if let Some((of, by)) = self.slot_kept(addr) {
-+        } else if let Some((of, by)) = self.slot_kept(addr).filter(|_| self.values.is_empty()) {
++        } else if let Some((of, by)) = self.slot_kept(addr).filter(|(_, by)| *by == i64::MAX) {
              // `v = &local_8; … v->field_neg_0x8`: C reaches it from there only inside one
              // object, so it goes from the lower of the two to the end of the upper one.
-             self.seen.stepped.push(Stepped { element: bytes(of + by.min(0)), last: Some(by.abs()), stores });
+             let element = bytes(of + by.min(0));

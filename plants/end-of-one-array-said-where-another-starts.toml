@@ -1,0 +1,6 @@
+why = "One address is the end of an array and the start of the next, and one variable holds it: said from the first, the second loop wrote past it."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_end_that_another_loop_starts_from_joins_the_two"
+message = "uint8_t local_0[0x40];"
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::objects"]

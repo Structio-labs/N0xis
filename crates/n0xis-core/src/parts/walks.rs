@@ -108,8 +108,10 @@ impl<'b> Sum<'b> {
     }
 }
 
-/// A comparison a loop goes on after, `l op r`, in a block every round of it runs through.
+/// A comparison a loop goes on after, `l op r`: every round of it runs through one of these
+/// blocks, and `at` is known to have been come to by all of them.
 struct Test<'b> {
+    blocks: Vec<usize>,
     at: usize,
     op: BinOp,
     l: &'b MicroExpr,
@@ -371,12 +373,12 @@ impl<'b> Walks<'b> {
         let (from_start, step) = (start.clone().times(way), step.times(way));
         let mut far = FAR;
         if !self.asking.borrow().contains(&from) {
-            for test in &of.tests {
-                let gone_on = test.at != at && of.body.contains(&at) && self.flow().dom.dominates(test.at, at);
+            for (n, test) in of.tests.iter().enumerate() {
+                let gone_on = of.body.contains(&at) && test.blocks.iter().any(|b| *b != at && self.flow().dom.dominates(*b, at));
                 if let Some(most) = self.stops(v, &from_start, &step, way, test, from, keep, gone_on) {
                     far = far.min(most.max(from_start.hi));
                 }
-                if let Some(rounds) = self.rounds(from, of, test) {
+                if let Some(rounds) = self.rounds(from, of, n) {
                     let steps = (rounds - 1 - i128::from(gone_on)).max(0);
                     far = far.min(from_start.hi.saturating_add(steps.saturating_mul(step.hi)));
                 }
@@ -413,9 +415,10 @@ impl<'b> Walks<'b> {
         None
     }
 
-    /// How many times at the most `test` is come to, once the loop is entered.
-    fn rounds(&self, from: usize, of: &Loop<'b>, test: &Test<'b>) -> Option<i128> {
-        if let Some(rounds) = self.rounds.borrow().get(&(from, test.at)) {
+    /// How many times at the most the test `n` is come to, once the loop is entered.
+    fn rounds(&self, from: usize, of: &Loop<'b>, n: usize) -> Option<i128> {
+        let test = &of.tests[n];
+        if let Some(rounds) = self.rounds.borrow().get(&(from, n)) {
             return *rounds;
         }
         let first = self.asking.borrow().is_empty();
@@ -445,7 +448,7 @@ impl<'b> Walks<'b> {
         });
         self.asking.borrow_mut().pop();
         if first {
-            self.rounds.borrow_mut().insert((from, test.at), rounds);
+            self.rounds.borrow_mut().insert((from, n), rounds);
         }
         rounds
     }
@@ -467,13 +470,28 @@ impl<'b> Walks<'b> {
                         left.extend(&pred[b]);
                     }
                 }
-                let every_round = body.iter().filter(|b| back.iter().all(|last| dom.dominates(**b, *last)));
-                let mut tests: Vec<Test<'b>> = every_round.filter_map(|at| self.test(*at, &body)).collect();
-                tests.sort_by_key(|t| t.at);
+                let mut found: Vec<Test<'b>> = body.iter().filter(|b| back.iter().any(|last| dom.dominates(**b, *last))).filter_map(|at| self.test(*at, &body)).collect();
+                found.sort_by_key(|t| t.at);
+                let all_run = |blocks: &[usize]| back.iter().all(|last| blocks.iter().any(|b| dom.dominates(*b, *last)));
+                let (mut tests, apart): (Vec<_>, Vec<_>) = found.into_iter().partition(|t| all_run(&t.blocks));
+                // A loop with a `continue` compares the same before each way back.
+                let mut alike: Vec<Test<'b>> = Vec::new();
+                for t in apart {
+                    match alike.iter_mut().find(|a| self.is_the_same(a, &t)) {
+                        Some(a) => a.blocks.extend(t.blocks),
+                        None => alike.push(t),
+                    }
+                }
+                tests.extend(alike.into_iter().filter(|t| all_run(&t.blocks)).map(|t| Test { at: from, ..t }));
                 loops.insert(from, Loop { body, tests });
             }
             Flow { dom, loops }
         })
+    }
+
+    /// Do the two compare the same values?
+    fn is_the_same(&self, a: &Test<'b>, b: &Test<'b>) -> bool {
+        b.sides().into_iter().any(|(l, r, op)| op == a.op && self.sum(l) == self.sum(a.l) && self.sum(r) == self.sum(a.r))
     }
 
     /// What the block `at` compares to go on in the loop of `body`.
@@ -488,7 +506,7 @@ impl<'b> Walks<'b> {
             (false, true) => false,
             _ => return None,
         };
-        self.compared(b.condition.as_ref()?, holds, 0).map(|(op, l, r)| Test { at, op, l, r })
+        self.compared(b.condition.as_ref()?, holds, 0).map(|(op, l, r)| Test { blocks: vec![at], at, op, l, r })
     }
 
     /// The comparison `e` is, or, where it `holds` not, the opposite one.

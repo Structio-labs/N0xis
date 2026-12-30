@@ -1,0 +1,6 @@
+why = "A multiplier that divides for 29 bits does not for 32: the text said `/ 11` of an operand for which the bytes give one more."
+package = "n0xis-core"
+target = "lib"
+test = "divide::tests::a_multiply_and_shift_that_does_not_divide_stays_as_it_is"
+message = "/"
+breaks = ["crates/n0xis-core/src/divide.rs: unsigned_bits"]

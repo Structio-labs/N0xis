@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/divide.rs
++++ b/crates/n0xis-core/src/divide.rs
+@@ -376,7 +376,7 @@
+         let mut rest = Multiples { w, defs, of: all.of.clone(), left: 48 };
+         rest.put(quotient.clone(), by);
+         rest.add(x, u64::MAX, 0)?;
+-        rest.of.is_empty().then_some(())?;
++        let _ = rest.of.is_empty();
+         let signed = *op == BinOp::SDiv;
+         let left = MicroExpr::binary(if signed { BinOp::SMod } else { BinOp::UMod }, x.as_ref().clone(), d.as_ref().clone());
+         Some(if signed && w == 32 { MicroExpr::Cast { signed: false, bits: 32, expr: Box::new(left) } } else { left })

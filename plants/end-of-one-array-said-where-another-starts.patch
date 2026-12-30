@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -403,7 +403,7 @@
+                 let object = |i: &Option<usize>| i.and_then(|i| found.get(&i).copied());
+                 let after = uses.iter().all(|(_, i)| object(i).is_some_and(|o| o.1 == slot));
+                 let before = uses.iter().all(|(_, i)| object(i).is_some_and(|o| slot < o.0)) && uses.iter().filter_map(|(_, i)| object(i)).map(|o| o.0).collect::<BTreeSet<i64>>().len() == 1;
+-                if (after || before) && !self.elsewhere.contains(v) {
++                if (after || before || uses.len() > 1) && !self.elsewhere.contains(v) {
+                     continue;
+                 }
+                 for object in uses.iter().filter_map(|(_, i)| *i).collect::<BTreeSet<usize>>() {

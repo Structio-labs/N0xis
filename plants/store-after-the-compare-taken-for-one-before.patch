@@ -1,11 +1,11 @@
---- a/crates/n0xis-core/src/parts/ends.rs
-+++ b/crates/n0xis-core/src/parts/ends.rs
-@@ -250,7 +250,7 @@
-             if b == at {
-                 return true;
-             }
--            left.extend(self.goes_to[b].iter().copied().filter(|next| Some(*next) != set && seen.insert(*next)));
-+            left.extend(self.goes_to[b].iter().copied().filter(|next| (Some(*next) != set || true) && seen.insert(*next)));
-         }
-         false
-     }
+--- a/crates/n0xis-core/src/parts/walks.rs
++++ b/crates/n0xis-core/src/parts/walks.rs
+@@ -374,7 +374,7 @@
+         let mut far = FAR;
+         if !self.asking.borrow().contains(&from) {
+             for (n, test) in of.tests.iter().enumerate() {
+-                let gone_on = of.body.contains(&at) && test.blocks.iter().any(|b| *b != at && self.flow().dom.dominates(*b, at));
++                let gone_on = false;
+                 if let Some(most) = self.stops(v, &from_start, &step, way, test, from, keep, gone_on) {
+                     far = far.min(most.max(from_start.hi));
+                 }

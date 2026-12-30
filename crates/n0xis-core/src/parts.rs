@@ -129,7 +129,7 @@ impl Parts {
         let mut unbounded: BTreeSet<i64> = BTreeSet::new();
         let (mut stored, mut read): (Vec<Span>, Vec<Span>) = Default::default();
         for s in &seen.stepped {
-            let reach = s.last.map(|last| (s.element.0, s.element.1.saturating_add(last))).filter(|all| own(*all)).unwrap_or_else(|| {
+            let reach = s.reach.filter(|all| own(*all)).unwrap_or_else(|| {
                 open.insert(s.element.0);
                 unbounded.insert(s.element.0);
                 on_from(s.element)
@@ -149,7 +149,7 @@ impl Parts {
             let below = seen.handed_out.range(..slot.0).chain(seen.indexed.range(..slot.0)).max().copied();
             // Or that an index nothing bounds steps over: a loop fills an array, and one element
             // of it is read by itself.
-            let stepped = seen.stepped.iter().filter(|s| s.last.is_none() && s.stores != stores && s.element.0 < slot.0).map(|s| s.element.0).max();
+            let stepped = seen.stepped.iter().filter(|s| s.reach.is_none() && s.stores != stores && s.element.0 < slot.0).map(|s| s.element.0).max();
             if let Some(from) = below.max(stepped).filter(|_| !seen.handed_out.contains(&slot.0))
                 && own((from, slot.1))
             {
@@ -189,7 +189,7 @@ impl Parts {
         // What somebody else has the address of may go on up to the next thing known, and does
         // where nothing else says what lies between.
         let begins = std::cell::LazyCell::new(|| {
-            let slots = declared.iter().map(|l| l.offset).chain(seen.addresses.iter().copied()).chain(ends.objects.iter().map(|o| o.1));
+            let slots = declared.iter().map(|l| l.offset).chain(seen.addresses.iter().copied()).chain(ends.whole.iter().map(|o| o.1));
             slots.chain(joined.iter().map(|s| s.0)).chain(foreign.iter().map(|f| f.0)).collect::<BTreeSet<i64>>()
         });
         let mut longer: Vec<(usize, i64)> = Vec::new();
@@ -220,7 +220,7 @@ impl Parts {
             more && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
         });
         // Not where a loop goes over all of it, and says how long it is.
-        let unbounded = joined.iter().filter(|s| unbounded.range(s.0..s.1).next().is_some() && !ends.objects.contains(s)).map(|s| s.0).collect();
+        let unbounded = joined.iter().filter(|s| unbounded.range(s.0..s.1).next().is_some() && !ends.whole.contains(s)).map(|s| s.0).collect();
         Parts { spans: joined, unbounded, ends }
     }
 
@@ -252,12 +252,12 @@ struct Access {
     stores: bool,
 }
 
-/// An access some computed number of bytes up from a slot.
+/// An access some computed number of bytes from a slot.
 struct Stepped {
     /// The bytes it is to where that number is zero.
     element: Span,
-    /// The greatest that number can be, if it is known.
-    last: Option<i64>,
+    /// All the bytes it can be to, and those, if that is known.
+    reach: Option<Span>,
     stores: bool,
 }
 
@@ -434,9 +434,11 @@ impl<'b> Reader<'b, '_> {
                 Some(n) => Some(n),
                 None => self.walks.numbers(count, self.at).map(|(_, most)| i128::from(most.max(1))),
             };
-            self.seen.stepped.push(Stepped { element: element(slot), last: most.and_then(last), stores });
+            let (from, to) = element(slot);
+            let reach = most.and_then(last).map(|last| (from, to.saturating_add(last)));
+            self.seen.stepped.push(Stepped { element: (from, to), reach, stores });
         } else if let Some((slot, by)) = stepped_from(addr, self.names) {
-            self.seen.stepped.push(Stepped { element: element(slot), last: None, stores });
+            self.seen.stepped.push(Stepped { element: element(slot), reach: None, stores });
             by.into_iter().for_each(|e| self.expr(e, true));
         } else {
             self.expr(addr, true);
@@ -477,16 +479,14 @@ impl<'b> Reader<'b, '_> {
             self.seen.accesses.push(Access { bytes: bytes(slot), stores });
         } else if let Some((slot, by)) = stepped_from(addr, self.names) {
             // The text goes from the slot, so that is of the object too.
-            let (from, last) = match self.walks.slots(addr, self.at) {
-                Some((least, most)) => (slot.min(least), Some(most.max(slot) - slot.min(least))),
-                None => (slot, None),
-            };
-            self.seen.stepped.push(Stepped { element: bytes(from), last, stores });
+            let reach = self.walks.slots(addr, self.at).map(|(least, most)| (slot.min(least), bytes(slot.max(most)).1));
+            self.seen.stepped.push(Stepped { element: bytes(slot), reach, stores });
             by.into_iter().for_each(|e| self.expr(e, true));
         } else if let Some((of, by)) = self.slot_kept(addr) {
             // `v = &local_8; … v->field_neg_0x8`: C reaches it from there only inside one
             // object, so it goes from the lower of the two to the end of the upper one.
-            self.seen.stepped.push(Stepped { element: bytes(of + by.min(0)), last: Some(by.abs()), stores });
+            let element = bytes(of + by.min(0));
+            self.seen.stepped.push(Stepped { element, reach: Some((element.0, bytes(of + by.max(0)).1)), stores });
         } else {
             self.expr(addr, true);
         }
@@ -647,6 +647,20 @@ mod tests {
         says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "= &local_0[0x20];"]);
     }
 
+    /// `again: mov eax,[rcx]; test eax,eax; je next; … add rcx,4; cmp rcx,r9; jne again; …; next:
+    /// add rcx,4; cmp rcx,r9; jne again`: a loop with a `continue`, which compares the same before
+    /// each of its two ways back.
+    #[test]
+    fn a_loop_that_ends_in_two_places_ends_at_one_address() {
+        let text = printed("4883ec3848894424204889e14c8d4c24208b0185c0740d01c24883c1044c39c975efeb094883c1044939c975e48b44240c48034424204801d04883c438c3");
+        says(&text, &["uint8_t local_0[0x20];\n", "uint64_t local_20;", "= &local_0[0x20];"]);
+        // One of the two is `cmp rcx,r10`, `rsp+0x10`: a round of the other way goes past that,
+        // and nothing says how far.
+        let text = printed("4883ec3848894424204889e14c8d4c24204c8d5424108b0185c0740d01c24883c1044c39c975efeb094883c1044939ca75e48b44240c48034424204801d04883c438c3");
+        says(&text, &["nothing here bounds an index into it", "= &local_0[0x20];", "= &local_0[0x10];"]);
+        assert!(!text.contains("&local_10") && !text.contains("&local_20"), "{text}");
+    }
+
     /// `lea r9,[rsp+0x10]; lea r10,[rsp+0x20]; test cl,1; cmovne r10,r9`: the loop ends in the
     /// middle of the array or at its end, and each is said from its start.
     #[test]
@@ -680,6 +694,14 @@ mod tests {
         let text = printed("4883ec484c8d4c24204889e04889104883c0084c39c875f44c8d5424404989094983c1084d39d175f4488b44240848034424284883c448c3");
         says(&text, &["uint8_t local_0[0x40];\n", "= &local_0[0x20];", "*(uint64_t*)&local_0[0x28]"]);
         assert!(!text.contains("local_20"), "{text}");
+    }
+
+    /// `mov [rax+rcx*4],edx; add rax,8; cmp rax,r9; jne again`: nothing says how far from the
+    /// pointer the store is, and where the pointer itself goes is still of the array.
+    #[test]
+    fn an_index_from_a_stepped_pointer_leaves_what_that_goes_over() {
+        let text = printed("4883ec384c894424204889e04c8d4c24108914884883c0084c39c875f48b44240c48034424204883c438c3");
+        says(&text, &["uint8_t local_0[0x20];    // nothing here bounds an index into it", "&local_0[0x10]", "uint64_t local_20;"]);
     }
 
     /// `mov [rsp+rcx*4],edx`, and `lea r9,[rsp+rcx*4]` as the end of a loop: nothing bounds

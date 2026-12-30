@@ -3,4 +3,4 @@ package = "n0xis-core"
 target = "lib"
 test = "parts::tests::an_array_ends_where_its_index_does"
 message = "is not in"
-breaks = ["crates/n0xis-core/src/parts.rs: Reader<'b>::greatest"]
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::of_value"]

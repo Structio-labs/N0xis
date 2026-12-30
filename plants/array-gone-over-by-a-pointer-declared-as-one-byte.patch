@@ -1,12 +1,11 @@
 --- a/crates/n0xis-core/src/parts.rs
 +++ b/crates/n0xis-core/src/parts.rs
-@@ -274,8 +274,7 @@
-             // another name of the stack pointer until the loop merges it with what it steps to.
-             for p in b.phis.iter().filter(|p| !names.is_frame_register(&p.dst)) {
-                 for slot in p.inputs.iter().filter_map(|i| names.slot_at(&MicroExpr::Var(i.value.clone()))) {
--                    reader.seen.addresses.insert(slot);
--                    reader.seen.handed_out.insert(slot);
-+                    let _ = slot;
-                 }
-             }
-             for s in b.stmts.iter().filter(|s| !crate::render::is_noise(&s.stmt, names)) {
+@@ -101,7 +101,7 @@
+ 
+         // Each slot at the widest it is accessed at or declared as.
+         let mut slots: BTreeMap<i64, i64> = BTreeMap::new();
+-        let elements = seen.stepped.iter().map(|s| s.element).chain(ends.objects.iter().copied());
++        let elements = seen.stepped.iter().map(|s| s.element).chain(ends.objects.iter().map(|o| (o.0, o.0 + 1)));
+         for (from, to) in seen.accesses.iter().map(|a| a.bytes).chain(elements) {
+             let end = slots.entry(from).or_insert(to);
+             *end = to.max(*end);

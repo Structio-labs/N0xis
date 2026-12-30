@@ -1,0 +1,6 @@
+why = "An array with an index nobody bounds is declared with the room there is for it, and nothing said that this is a guess."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_array_that_nothing_bounds_says_so"
+message = "nothing here bounds an index into it"
+breaks = ["crates/n0xis-core/src/parts.rs: Parts::declare"]

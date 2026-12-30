@@ -100,11 +100,20 @@ fn constant(e: &MicroExpr) -> Option<u128> {
     }
 }
 
-/// How many bits an operand can hold, read from the zero extension that made it.
+/// How many bits an operand can hold, read from what made it: a zero extension, a shift to the
+/// right, a mask.
 fn unsigned_bits(e: &MicroExpr) -> Option<Bits> {
     match e {
         MicroExpr::Cast { signed: false, bits, expr } => Some(unsigned_bits(expr).map_or(*bits, |b| b.min(*bits))),
         MicroExpr::Load { signed: false, bits, .. } => Some(*bits),
+        MicroExpr::Binary(BinOp::Shr, x, by) => {
+            let by = Bits::try_from(constant(by)?).ok().filter(|by| *by < 64)?;
+            Some(unsigned_bits(x).map_or(64, |b| b.min(64)).saturating_sub(by).max(1))
+        }
+        MicroExpr::Binary(BinOp::And, x, mask) => {
+            let mask = (128 - constant(mask)?.leading_zeros()).max(1);
+            Some(unsigned_bits(x).map_or(mask, |b| b.min(mask)))
+        }
         _ => None,
     }
 }
@@ -492,6 +501,9 @@ mod tests {
     ];
     /// `int x / 3`: the floor taken with a logical shift by 32, the same low half.
     const GCC_I32_3: &[u8] = &[0x48, 0x63, 0xc7, 0xc1, 0xff, 0x1f, 0x48, 0x69, 0xc0, 0x56, 0x55, 0x55, 0x55, 0x48, 0xc1, 0xe8, 0x20, 0x29, 0xf8, 0xc3];
+    /// `(x >> 3) / 11`, clang -O2: a multiplier that is right for 29 bits, `shr edi,3; imul
+    /// rax,rdi,0x1745d175; shr rax,32`.
+    const CLANG_U29_11: &[u8] = &[0xc1, 0xef, 0x03, 0x48, 0x69, 0xc7, 0x75, 0xd1, 0x45, 0x17, 0x48, 0xc1, 0xe8, 0x20, 0xc3];
     /// `unsigned x / 7`: the multiplier needs 33 bits. gcc adds the operand back, and clang
     /// multiplies at 64 bits.
     const CLANG_U32_7: &[u8] = &[0x89, 0xf8, 0x48, 0xb9, 0x00, 0x00, 0x00, 0xa0, 0x24, 0x49, 0x92, 0x24, 0x48, 0xf7, 0xe1, 0x48, 0x89, 0xd0, 0xc3];
@@ -551,9 +563,10 @@ mod tests {
 
     #[test]
     fn a_multiply_and_shift_that_divides_for_every_operand_is_a_division() {
-        let cases: [Case; 9] = [
+        let cases: [Case; 10] = [
             (GCC_U32_7, "(uint32_t)rdi.0 / 0x7", |x| u64::from(x as u32 / 7)),
             (CLANG_U32_7, "(uint32_t)rdi.0 / 0x7", |x| u64::from(x as u32 / 7)),
+            (CLANG_U29_11, " / 0xb)", |x| u64::from((x as u32 >> 3) / 11)),
             (GCC_U32_10, "((uint32_t)rdi.0 / 0xa)", |x| u64::from(x as u32 / 10)),
             (GCC_I32_10, "((int32_t)rdi.0 / 0xa)", |x| (x as i32 / 10) as u64),
             (GCC_U64_10, "((uint64_t)rdi.0 / 0xa)", |x| x / 10),
@@ -620,6 +633,10 @@ mod tests {
         let text_near = text(&near);
         assert!(!text_near.contains(" / "), "{text_near}");
         assert!(text_near.contains("0xccccccce"), "{text_near}");
+        // The multiplier for 29 bits, and all 32 of the operand, `mov eax,edi; imul
+        // rax,rax,0x1745d175; shr rax,32`: for 0xfffffffb it gives one more than `/ 11`.
+        let text_near = text(&[0x89, 0xf8, 0x48, 0x69, 0xc0, 0x75, 0xd1, 0x45, 0x17, 0x48, 0xc1, 0xe8, 0x20, 0xc3]);
+        assert!(!text_near.contains(" / "), "{text_near}");
         // `/ 7` with its multiplier two off.
         let mut near = GCC_U32_7.to_vec();
         near[5] = 0x27;

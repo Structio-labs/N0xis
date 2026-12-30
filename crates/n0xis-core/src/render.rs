@@ -1836,6 +1836,7 @@ mod tests {
         let half = |r, signed| MicroExpr::Cast { signed, bits: 32, expr: Box::new(MicroExpr::var(r)) };
         let (n, a, b, s) = (MicroExpr::var("rcx"), half("rdi", false), half("rsi", false), half("rdx", true));
         let less = bin(BinOp::Ult, &MicroExpr::var("rdi"), &MicroExpr::var("rsi"));
+        let byte = MicroExpr::Cast { signed: false, bits: 8, expr: Box::new(MicroExpr::var("rdi")) };
         let both = bin(BinOp::And, &a, &b);
         for (e, says) in [
             // `mov eax,4; shr rax,cl` is 0 for 40, and `4 >> 40` of an `int` is what the compiler makes of it.
@@ -1846,6 +1847,12 @@ mod tests {
             (bin(BinOp::Shr, &a, &bin(BinOp::And, &n, &number(31))), "((uint32_t)rdi >> (rcx & 0x1f))"),
             // `-1` is signed to C, and `shr` brings zeros in.
             (bin(BinOp::Shr, &number(-1), &number(4)), "((uint64_t)-0x1 >> 0x4)"),
+            // So is what `sar` left, and two of `sar` in a row say it once.
+            (bin(BinOp::Shr, &bin(BinOp::Sar, &n, &number(63)), &number(61)), "((uint64_t)((int64_t)rcx >> 0x3f) >> 0x3d)"),
+            (bin(BinOp::Sar, &bin(BinOp::Sar, &n, &number(3)), &number(2)), "(((int64_t)rcx >> 0x3) >> 0x2)"),
+            (bin(BinOp::Shr, &bin(BinOp::Add, &s, &number(1)), &number(1)), "((uint64_t)((int64_t)(int32_t)rdx + 0x1) >> 0x1)"),
+            // The sum of two bytes is no negative number.
+            (bin(BinOp::Shr, &bin(BinOp::Add, &byte, &byte), &number(1)), "(((uint64_t)(uint8_t)rdi + (uint8_t)rdi) >> 0x1)"),
             (bin(BinOp::Shl, &less, &number(40)), "((uint64_t)(rdi < /*u*/ rsi) << 0x28)"),
             (bin(BinOp::Shl, &less, &number(3)), "((rdi < /*u*/ rsi) << 0x3)"),
             (bin(BinOp::Shl, &both, &number(8)), "((uint64_t)((uint32_t)rdi & (uint32_t)rsi) << 0x8)"),

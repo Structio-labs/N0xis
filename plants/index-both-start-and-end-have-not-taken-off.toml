@@ -1,0 +1,6 @@
+why = "A column of a table starts at an index and ends as many rows on from the same one: with each as far as it can be, the rounds came to one more."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_pointer_that_starts_at_an_index_ends_as_many_steps_on"
+message = "uint8_t local_0[0x74];"
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::rounds"]

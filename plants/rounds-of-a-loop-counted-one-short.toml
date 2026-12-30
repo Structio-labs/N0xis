@@ -1,0 +1,6 @@
+why = "A loop compares once more than it goes on, and one round less is an array one element shorter than what is written."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_loop_that_counts_says_how_long_the_array_is"
+message = "uint8_t local_0[0x2c];"
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::rounds"]

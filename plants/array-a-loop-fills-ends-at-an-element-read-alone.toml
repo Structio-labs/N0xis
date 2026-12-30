@@ -2,5 +2,5 @@ why = "An array a loop fills ended where one element of it is read by itself, a 
 package = "n0xis-core"
 target = "lib"
 test = "parts::tests::an_element_read_by_itself_is_of_the_array_a_loop_fills"
-message = "uint8_t local_8[0x90];"
-breaks = ["crates/n0xis-core/src/parts.rs: Parts::of"]
+message = "uint8_t local_8[0x80];"
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::flow"]

@@ -1,0 +1,6 @@
+why = "`x - (x / 12) * 12 + y` is no remainder: read as one, `y` was gone from the text."
+package = "n0xis-core"
+target = "lib"
+test = "divide::tests::a_sum_that_is_no_remainder_stays_a_sum"
+message = "%"
+breaks = ["crates/n0xis-core/src/divide.rs: as_remainder"]

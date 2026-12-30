@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/walks.rs
++++ b/crates/n0xis-core/src/parts/walks.rs
+@@ -429,7 +429,7 @@
+             let end = self.sum(other).minus(&own.minus(&Sum::leaf(Leaf::Var(v))));
+             let mut most = 0;
+             for start in self.starts(inputs, of) {
+-                let way = self.settled(&end.clone().minus(&start), None, test.at)?.times(step.lo.signum());
++                let way = self.settled(&end, None, test.at)?.minus(&self.settled(&start, None, test.at)?).times(step.lo.signum());
+                 let step = step.lo.abs();
+                 if !way.is_number() || !near(way.hi) || way.hi < 0 && goes_on == GoesOn::UnlessAt {
+                     return None;

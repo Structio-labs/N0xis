@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts.rs
++++ b/crates/n0xis-core/src/parts.rs
+@@ -239,7 +239,7 @@
+                 access_count,
+                 type_override: None,
+                 elements: u32::try_from(to - from).ok(),
+-                unbounded: self.unbounded.contains(&from),
++                unbounded: false,
+             });
+         }
+         locals.sort_by_key(|l| l.offset);

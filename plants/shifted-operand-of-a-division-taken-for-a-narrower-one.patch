@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/divide.rs
++++ b/crates/n0xis-core/src/divide.rs
+@@ -108,7 +108,7 @@
+         MicroExpr::Load { signed: false, bits, .. } => Some(*bits),
+         MicroExpr::Binary(BinOp::Shr, x, by) => {
+             let by = Bits::try_from(constant(by)?).ok().filter(|by| *by < 64)?;
+-            Some(unsigned_bits(x).map_or(64, |b| b.min(64)).saturating_sub(by).max(1))
++            Some(unsigned_bits(x).map_or(64, |b| b.min(64)).saturating_sub(by + 3).max(1))
+         }
+         MicroExpr::Binary(BinOp::And, x, mask) => {
+             let mask = (128 - constant(mask)?.leading_zeros()).max(1);

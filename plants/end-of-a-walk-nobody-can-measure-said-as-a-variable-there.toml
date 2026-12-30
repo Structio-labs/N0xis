@@ -1,0 +1,6 @@
+why = "Where a loop goes nobody knows how far, the address its pointer is compared with was printed as that of the variable there: C puts that one anywhere, and the loop never ended."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_loop_that_ends_in_two_places_ends_at_one_address"
+message = "nothing here bounds an index into it"
+breaks = ["crates/n0xis-core/src/parts/ends.rs: Finder::object"]

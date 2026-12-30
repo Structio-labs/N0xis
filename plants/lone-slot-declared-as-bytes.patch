@@ -1,11 +1,11 @@
 --- a/crates/n0xis-core/src/parts.rs
 +++ b/crates/n0xis-core/src/parts.rs
-@@ -210,7 +210,7 @@
+@@ -217,7 +217,7 @@
              let inside = (from + 1)..*to;
              let longer = slots.get(from).map_or(from + 1, |end| *end) < *to || rooms.contains(from);
              let more = longer || slots.range(inside.clone()).next().is_some() || seen.addresses.range(inside).next().is_some();
 -            more && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
 +            (more || true) && by_user.range(*from..*to).next().is_none() && u32::try_from(to - from).is_ok()
          });
-         Parts { spans: joined, ends }
-     }
+         // Not where a loop goes over all of it, and says how long it is.
+         let unbounded = joined.iter().filter(|s| unbounded.range(s.0..s.1).next().is_some() && !ends.whole.contains(s)).map(|s| s.0).collect();

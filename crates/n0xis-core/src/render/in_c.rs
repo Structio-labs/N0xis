@@ -107,6 +107,11 @@ fn at_most(e: &MicroExpr) -> Option<i128> {
         MicroExpr::Load { signed: false, bits, .. } if *bits <= 32 => Some((1 << bits) - 1),
         MicroExpr::Cast { signed: false, bits, expr } if *bits <= 32 => Some(at_most(expr).unwrap_or(i128::MAX).min((1 << bits) - 1)),
         MicroExpr::Binary(BinOp::And, l, r) => at_most(l).into_iter().chain(at_most(r)).min(),
+        MicroExpr::Binary(BinOp::Add, l, r) => at_most(l)?.checked_add(at_most(r)?).filter(|most| *most < 1 << 63),
+        MicroExpr::Binary(BinOp::Shr, l, by) => match by.as_ref() {
+            MicroExpr::Const { value: by @ 0..64, .. } => Some(at_most(l)? >> by),
+            _ => at_most(l),
+        },
         MicroExpr::Unknown(_) => None,
         _ if is_condition(e) => Some(1),
         _ => None,
@@ -152,8 +157,14 @@ pub(super) fn shifted_at_word(l: &Side, by: &MicroExpr, word: Bits) -> bool {
 /// and of how many bits? `4 >> cl` of a register is 0 where `cl` is 40, and a shift of 32 bits
 /// by 40 is one by 8 or whatever the compiler makes of it. And `-1` is as signed as an `int`
 /// is, whatever the shift.
+///
+/// `sar rcx,0x3f; shr rcx,0x3d` is what is added to a negative number divided by eight: the
+/// first of the two makes it signed to C, and the second is no arithmetic one.
 pub(super) fn shift_says_its_type(op: BinOp, l: &Side, by: &MicroExpr, word: Bits) -> bool {
-    let signed_already = matches!(l.e, MicroExpr::Cast { signed: true, .. } | MicroExpr::Load { signed: true, .. });
+    let signed_already = match l.e {
+        MicroExpr::Cast { signed, .. } | MicroExpr::Load { signed, .. } => *signed,
+        _ => l.c.signed && at_most(l.e).is_none(),
+    };
     let in_fewer_bits = word > 32 && (matches!(l.e, MicroExpr::Const { value, .. } if *value < 0) || l.c.bits < word && !is_less_than_32(by));
     signed_already != (op == BinOp::Sar) || in_fewer_bits
 }

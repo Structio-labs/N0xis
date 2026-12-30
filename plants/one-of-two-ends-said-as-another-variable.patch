@@ -1,0 +1,13 @@
+--- a/crates/n0xis-core/src/render.rs
++++ b/crates/n0xis-core/src/render.rs
+@@ -508,7 +508,9 @@
+         if let Some(slot) = self.slot_at(e) {
+             return Some(if slot == first { format!("&{}", name()) } else { of(slot) });
+         }
+-        if let MicroExpr::Select { cond, a, b } = e {
++        if let MicroExpr::Select { cond, a, b } = e
++            && false
++        {
+             let side = |e| self.said_from(inside, e).unwrap_or_else(|| render_expr(e, self));
+             return Some(format!("({} ? {} : {})", render_expr(cond, self), side(a), side(b)));
+         }

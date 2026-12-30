@@ -1,14 +1,12 @@
---- a/crates/n0xis-core/src/parts.rs
-+++ b/crates/n0xis-core/src/parts.rs
-@@ -284,10 +284,7 @@
-     /// The greatest value `e` can have, where a mask says it.
-     fn greatest(&self, e: &MicroExpr, depth: usize) -> Option<i128> {
-         match e {
--            MicroExpr::Binary(BinOp::And, l, r) => match (l.as_ref(), r.as_ref()) {
--                (_, MicroExpr::Const { value, .. }) | (MicroExpr::Const { value, .. }, _) => Some(*value).filter(|v| *v >= 0),
--                _ => None,
--            },
-+            MicroExpr::Binary(BinOp::And, ..) => None,
-             // A cast that keeps every bit such a value has.
-             MicroExpr::Cast { signed, bits, expr } => {
-                 let kept = (*bits - Bits::from(*signed)).min(126);
+--- a/crates/n0xis-core/src/parts/walks.rs
++++ b/crates/n0xis-core/src/parts/walks.rs
+@@ -322,7 +322,8 @@
+                     (e, MicroExpr::Const { value, .. }) | (MicroExpr::Const { value, .. }, e) if *value >= 0 => (e, *value),
+                     _ => return None,
+                 };
+-                Some(Sum::between(0, number(of).map_or(mask, |s| s.hi.min(mask))))
++                let _ = (number(of), mask);
++                None
+             }
+             MicroExpr::Binary(op @ (BinOp::UMod | BinOp::UDiv | BinOp::Shr), l, r) => {
+                 let MicroExpr::Const { value: by, .. } = r.as_ref() else { return None };

@@ -1,0 +1,6 @@
+why = "Where a loop ends at one of two addresses, the one after the array was printed as that of the variable there."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::an_end_chosen_of_two_is_of_the_array_as_well"
+message = "&local_0[0x20]"
+breaks = ["crates/n0xis-core/src/render.rs: RenderNames::said_from"]

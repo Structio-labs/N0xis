@@ -1,0 +1,6 @@
+why = "A loop with a `continue` compares before each way back, and no comparison is run by every round: how long its array is went unsaid."
+package = "n0xis-core"
+target = "lib"
+test = "parts::tests::a_loop_that_ends_in_two_places_ends_at_one_address"
+message = "uint8_t local_0[0x20];"
+breaks = ["crates/n0xis-core/src/parts/walks.rs: Walks::flow"]

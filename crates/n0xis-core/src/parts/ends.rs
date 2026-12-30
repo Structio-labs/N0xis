@@ -28,6 +28,8 @@ use crate::ssa::SsaBlock;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Ends {
     pub(super) objects: BTreeSet<Span>,
+    /// Those that nothing goes into but as far as is known.
+    pub(super) whole: BTreeSet<Span>,
     /// The variables given an address of such an object, and a byte of it.
     given: HashMap<String, i64>,
     /// The pointers that go over one, and a byte of it.
@@ -81,10 +83,14 @@ enum By<'b> {
 struct Group<'b> {
     members: Vec<&'b str>,
     roots: Vec<(i64, By<'b>)>,
+    /// Those of the roots that a pointer is compared with.
+    ends: BTreeSet<i64>,
     accesses: Vec<Stepped>,
     /// Something is done with a pointer but an access, a step or a comparison.
     handed: bool,
-    /// An access goes nobody knows where, or a pointer comes from nobody knows where.
+    /// An access goes nobody knows how far from one: whether it writes.
+    open: BTreeSet<bool>,
+    /// A pointer comes from nobody knows where.
     unknown: bool,
 }
 
@@ -188,8 +194,10 @@ impl<'b> Finder<'b, '_> {
             let of_a = &mut self.groups[a];
             of_a.members.extend(of_b.members);
             of_a.roots.extend(of_b.roots);
+            of_a.ends.extend(of_b.ends);
             of_a.accesses.extend(of_b.accesses);
             of_a.handed |= of_b.handed;
+            of_a.open.extend(of_b.open);
             of_a.unknown |= of_b.unknown;
         }
     }
@@ -299,8 +307,10 @@ impl<'b> Finder<'b, '_> {
         let Some(of) = through else { return };
         let size = i64::from((bits / 8).max(1));
         match self.walks.slots(addr, self.at) {
-            Some((lo, hi)) => self.groups[of].accesses.push(Stepped { element: (lo, lo.saturating_add(size)), last: Some(hi - lo), stores }),
-            None => self.groups[of].unknown = true,
+            Some((lo, hi)) => self.groups[of].accesses.push(Stepped { element: (lo, lo.saturating_add(size)), reach: Some((lo, hi.saturating_add(size))), stores }),
+            None => {
+                self.groups[of].open.insert(stores);
+            }
         }
     }
 
@@ -328,12 +338,12 @@ impl<'b> Finder<'b, '_> {
         }
         // As far as its count says, which is not followed.
         if Repeated::of(target).is_some() {
-            for v in args {
-                pointers(v, self.names, &mut |p| {
+            for (i, a) in args.iter().enumerate() {
+                pointers(a, self.names, &mut |p| {
                     if let Pointer::Var(v) = p
                         && let Some(of) = self.group(v)
                     {
-                        self.groups[of].unknown = true;
+                        self.groups[of].open.insert(i == 0);
                     }
                 });
             }
@@ -357,7 +367,10 @@ impl<'b> Finder<'b, '_> {
         };
         match (one(l, self), one(r, self)) {
             ((Some(of), _), (Some(other), _)) => self.join(of, other),
-            ((Some(of), _), (None, Some(root))) | ((None, Some(root)), (Some(of), _)) => self.groups[of].roots.push(root),
+            ((Some(of), _), (None, Some(root))) | ((None, Some(root)), (Some(of), _)) => {
+                self.groups[of].roots.push(root);
+                self.groups[of].ends.insert(root.0);
+            }
             ((None, l), (None, r)) => {
                 let held = [l, r].into_iter().flatten().filter_map(|(_, by)| if let By::Held(v) = by { Some(v) } else { None });
                 self.elsewhere.extend(held);
@@ -414,7 +427,11 @@ impl<'b> Finder<'b, '_> {
         for (i, g) in self.groups.into_iter().enumerate() {
             let Some(object) = found.get(&i) else { continue };
             ends.objects.insert(*object);
+            if g.open.is_empty() {
+                ends.whole.insert(*object);
+            }
             gone.accesses.extend(g.accesses);
+            gone.accesses.extend(g.open.into_iter().map(|stores| Stepped { element: *object, reach: None, stores }));
             for (slot, by) in &g.roots {
                 if meet(*object, (*slot, slot.saturating_add(1))) {
                     gone.starts.push((*slot, g.handed));
@@ -436,26 +453,44 @@ impl<'b> Finder<'b, '_> {
     }
 
     /// All that the pointers of a group reach, and the addresses they are made of but one after
-    /// the last element or before the first.
+    /// the last element or before the first. Where nobody knows how far they go, that is from
+    /// where they start to what they are compared with.
     fn object(&self, g: &Group<'b>) -> Option<Span> {
         let steps = g.members.iter().filter(|v| self.walks.is_stepped(v)).filter_map(|v| self.walks.step(v)).filter(|by| *by > 0);
-        let element = steps.min().unwrap_or(1);
+        let step = steps.min();
+        let element = step.unwrap_or(1);
         let mut all: Option<Span> = None;
         let mut reach = |lo: i64, hi: i64| all = Some(all.map_or((lo, hi), |a| (a.0.min(lo), a.1.max(hi))));
         for a in &g.accesses {
-            reach(a.element.0, a.element.1.saturating_add(a.last?));
+            let (from, to) = a.reach?;
+            reach(from, to);
         }
-        // Nothing is read or written here: whoever is given the pointer does.
-        if g.accesses.is_empty() {
+        // Nothing is read or written here: whoever is given the pointer does. Or it is not known
+        // where, and at the least that is where the pointers go.
+        let mut is_known = true;
+        if g.accesses.is_empty() || !g.open.is_empty() {
             for v in g.members.iter().filter(|v| self.walks.is_stepped(v)) {
-                let (lo, hi) = self.walks.slots_of(v, self.walks.last_of_round(v)?)?;
-                reach(lo, hi.saturating_add(element));
+                match self.walks.last_of_round(v).and_then(|at| self.walks.slots_of(v, at)) {
+                    Some((lo, hi)) => reach(lo, hi.saturating_add(element)),
+                    None => is_known = false,
+                }
             }
+        }
+        if !is_known {
+            if g.ends.is_empty() {
+                return None;
+            }
+            g.roots.iter().filter(|(slot, _)| !g.ends.contains(slot)).for_each(|(slot, _)| reach(*slot, slot.saturating_add(1)));
         }
         let (first, last) = all?;
         let mut all = (first, last);
         for (slot, by) in &g.roots {
-            if *slot >= last && slot - last < element && !matches!(by, By::Merge) {
+            let is_end = !is_known && g.ends.contains(slot);
+            if is_end && *slot >= last {
+                all.1 = all.1.max(*slot);
+            } else if is_end && *slot < first {
+                all.0 = all.0.min(slot.saturating_add(step.unwrap_or(0)));
+            } else if *slot >= last && slot - last < element && !matches!(by, By::Merge) {
                 // An element whose last bytes nobody reads.
                 all.1 = all.1.max(*slot);
             } else if *slot < first && first - slot < 2 * element && !matches!(by, By::Merge) {

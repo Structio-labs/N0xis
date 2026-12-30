@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/ends.rs
++++ b/crates/n0xis-core/src/parts/ends.rs
+@@ -494,7 +494,7 @@
+                 // An element whose last bytes nobody reads.
+                 all.1 = all.1.max(*slot);
+             } else if *slot < first && first - slot < 2 * element && !matches!(by, By::Merge) {
+-                all.0 = all.0.min(slot + element);
++                all.0 = all.0.min(*slot);
+             } else {
+                 all = (all.0.min(*slot), all.1.max(slot.saturating_add(1)));
+             }

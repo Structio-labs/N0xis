@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/render/in_c.rs
++++ b/crates/n0xis-core/src/render/in_c.rs
+@@ -163,7 +163,7 @@
+ pub(super) fn shift_says_its_type(op: BinOp, l: &Side, by: &MicroExpr, word: Bits) -> bool {
+     let signed_already = match l.e {
+         MicroExpr::Cast { signed, .. } | MicroExpr::Load { signed, .. } => *signed,
+-        _ => l.c.signed && at_most(l.e).is_none(),
++        _ => false,
+     };
+     let in_fewer_bits = word > 32 && (matches!(l.e, MicroExpr::Const { value, .. } if *value < 0) || l.c.bits < word && !is_less_than_32(by));
+     signed_already != (op == BinOp::Sar) || in_fewer_bits

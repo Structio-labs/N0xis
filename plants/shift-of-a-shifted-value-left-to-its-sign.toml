@@ -1,0 +1,6 @@
+why = "What is added to a negative number divided by eight is `sar` and then `shr`, and C read the second as arithmetic: `x % 8` of a negative `x` was another number."
+package = "n0xis-core"
+target = "lib"
+test = "render::tests::what_c_would_compute_in_fewer_bits_says_its_width"
+message = "((uint64_t)((int64_t)rcx >> 0x3f) >> 0x3d)"
+breaks = ["crates/n0xis-core/src/render/in_c.rs: shift_says_its_type"]

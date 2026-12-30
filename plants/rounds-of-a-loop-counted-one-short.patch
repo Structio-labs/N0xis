@@ -1,0 +1,11 @@
+--- a/crates/n0xis-core/src/parts/walks.rs
++++ b/crates/n0xis-core/src/parts/walks.rs
+@@ -436,7 +436,7 @@
+                 }
+                 most = most.max(match goes_on {
+                     _ if way.hi < 0 => 1,
+-                    GoesOn::UnlessAt => way.hi / step + 1,
++                    GoesOn::UnlessAt => way.hi / step,
+                     GoesOn::UpTo => (way.hi + step - 1) / step + 1,
+                     GoesOn::UpToAndAt => way.hi / step + 2,
+                 });
